@@ -1,7 +1,10 @@
 // Dateien - the QuasarOS file manager.
 // Usage: QuasarFiles.exe [folder or file]   (no argument: "This PC")
+//        QuasarFiles.exe --render out.png [--size 1120x700] [--do action ...] [folder]
+//        renders the window headless into a PNG (nothing is shown), see App::render_tick.
 #![windows_subsystem = "windows"]
 
+mod ai;
 mod app;
 mod droptarget;
 mod edit;
@@ -11,6 +14,7 @@ mod i18n;
 mod icons;
 mod menu;
 mod ops;
+mod quicklook;
 mod scroll;
 mod theme;
 
@@ -66,7 +70,7 @@ pub fn defer(f: impl FnOnce() + 'static) {
     DEFERRED.with(|d| d.borrow_mut().push_back(Box::new(f)));
 }
 
-fn run_deferred() {
+pub fn run_deferred() {
     if BUSY.with(|b| b.get()) {
         return;
     }
@@ -264,6 +268,10 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 with_app(|a| a.dir_changed(wp.0 as u64));
                 return LRESULT(0);
             }
+            quicklook::WM_QL => {
+                with_app(|a| a.on_ql_data());
+                return LRESULT(0);
+            }
             icons::WM_ICONS => {
                 let _ = InvalidateRect(hwnd, None, false);
                 return LRESULT(0);
@@ -290,6 +298,7 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 with_app(|a| {
                     a.save_prefs();
                     a.closing = true;
+                    a.ql_destroy();
                 });
                 menu::close_all();
                 if ops::running() > 0 {
@@ -313,9 +322,208 @@ fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
 }
 
+/// Command line arguments that are not options (or values of options).
+fn positional_args() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in std::env::args().skip(1) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if matches!(a.as_str(), "--render" | "--size" | "--do") {
+            skip = true;
+            continue;
+        }
+        if !a.starts_with("--") {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// `--render out.png [--size WxH] [--do action]...`
+fn render_opts() -> Option<(String, u32, u32, Vec<String>)> {
+    let args: Vec<String> = std::env::args().collect();
+    let out = args.iter().position(|a| a == "--render").and_then(|i| args.get(i + 1)).cloned()?;
+    let (mut w, mut h) = (1120u32, 700u32);
+    if let Some(sz) = args.iter().position(|a| a == "--size").and_then(|i| args.get(i + 1)) {
+        if let Some((a, b)) = sz.split_once('x') {
+            w = a.parse().unwrap_or(w);
+            h = b.parse().unwrap_or(h);
+        }
+    }
+    let mut acts = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        if a == "--do" {
+            if let Some(v) = args.get(i + 1) {
+                acts.push(v.clone());
+            }
+        }
+    }
+    Some((out, w, h, acts))
+}
+
+/// Headless render: a hidden window (never shown) drives the App; the scene is drawn into a
+/// WIC bitmap and saved as PNG.
+unsafe fn render_main(out: String, w: u32, h: u32, acts: Vec<String>) {
+    let inst = GetModuleHandleW(None).unwrap();
+    let class = w!("QuasarFilesRender");
+    let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+    RegisterClassExW(&wc);
+    let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW, class, w!("render"), WS_POPUP, -32000, -32000, w as i32, h as i32, None, None, inst, None) else { return };
+    let (loc, select) = start_location();
+    let app = Box::into_raw(Box::new(App::new(hwnd, 1.0, loc)));
+    if let Some(sel) = select {
+        (*app).select_after_load(&sel);
+    }
+    APP.with(|a| a.set(app));
+    with_app(|a| a.start_render(out, w, h, acts));
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    with_app(|a| a.ql_destroy());
+    let _ = DestroyWindow(hwnd);
+    APP.with(|a| a.set(std::ptr::null_mut()));
+    drop(Box::from_raw(app));
+}
+
+// ---- Quick Look windows ----------------------------------------------------------------------
+
+pub extern "system" fn ql_frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let r = ql_frame(hwnd, msg, wp, lp);
+    run_deferred();
+    r
+}
+
+fn ql_frame(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_NCCALCSIZE if wp.0 != 0 => return LRESULT(0),
+            WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, wp, LPARAM(-1)),
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_NCHITTEST => {
+                let mut p = POINT { x: (lp.0 & 0xFFFF) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut p);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let b = (6.0 * GetDpiForWindow(hwnd) as f32 / 96.0) as i32;
+                let (l, t, r, bo) = (p.x < b, p.y < b, p.x >= rc.right - b, p.y >= rc.bottom - b);
+                let ht = match (l, t, r, bo) {
+                    (true, true, _, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, _, true, true) => HTBOTTOMRIGHT,
+                    (true, _, _, _) => HTLEFT,
+                    (_, _, true, _) => HTRIGHT,
+                    (_, true, _, _) => HTTOP,
+                    (_, _, _, true) => HTBOTTOM,
+                    _ => HTNOWHERE,
+                };
+                if ht != HTNOWHERE {
+                    return LRESULT(ht as isize);
+                }
+                if with_app(|a| a.ql_caption_at(p.x as f32, p.y as f32)).unwrap_or(false) {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
+            WM_GETMINMAXINFO => {
+                let mm = &mut *(lp.0 as *mut MINMAXINFO);
+                let s = GetDpiForWindow(hwnd) as f32 / 96.0;
+                // the zoom starts at the size of an icon
+                let anim = quicklook::ANIMATING.load(std::sync::atomic::Ordering::Relaxed);
+                mm.ptMinTrackSize = if anim { POINT { x: 1, y: 1 } } else { POINT { x: (320.0 * s) as i32, y: (200.0 * s) as i32 } };
+                return LRESULT(0);
+            }
+            WM_SIZE => {
+                with_app(|a| a.ql_layout());
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                if wp.0 == quicklook::T_QL {
+                    with_app(|a| a.ql_tick());
+                }
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_CLOSE => {
+                with_app(|a| a.ql_close());
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
+pub extern "system" fn ql_canvas_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let r = ql_canvas(hwnd, msg, wp, lp);
+    run_deferred();
+    r
+}
+
+fn ql_canvas(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_NCHITTEST => {
+                // title bar and edges belong to the frame (move, resize)
+                let mut p = POINT { x: (lp.0 & 0xFFFF) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut p);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let b = (6.0 * GetDpiForWindow(hwnd) as f32 / 96.0) as i32;
+                let edge = p.x < b || p.y < b || p.x >= rc.right - b || p.y >= rc.bottom - b;
+                if edge || with_app(|a| a.ql_caption_at(p.x as f32, p.y as f32)).unwrap_or(false) {
+                    return LRESULT(-1); // HTTRANSPARENT
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                BeginPaint(hwnd, &mut ps);
+                with_app(|a| a.ql_paint());
+                let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_SIZE => {
+                with_app(|a| a.ql_canvas_resized((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32));
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = TrackMouseEvent(&mut tme);
+                let (x, y) = xy(lp);
+                with_app(|a| a.ql_hover(x, y));
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                with_app(|a| a.ql_hover(-1.0, -1.0));
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = xy(lp);
+                with_app(|a| a.ql_click(x, y));
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                with_app(|a| a.ql_wheel(d));
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+}
+
 /// Checks the start argument without hanging on an offline network path.
 fn start_location() -> (fsys::Loc, Option<String>) {
-    let arg = std::env::args().skip(1).find(|a| !a.starts_with("--")).unwrap_or_default();
+    let arg = positional_args().into_iter().next().unwrap_or_default();
     let arg = arg.trim().trim_matches('"').to_string();
     if arg.is_empty() || arg == "::pc" {
         return (fsys::Loc::Pc, None);
@@ -343,6 +551,13 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = OleInitialize(None);
+        if let Some((out, w, h, acts)) = render_opts() {
+            render_main(out, w, h, acts);
+            menu::close_all();
+            gfx::release_factories();
+            OleUninitialize();
+            return;
+        }
         let inst = GetModuleHandleW(None).unwrap();
         let mut sii = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
         let icon = if SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &mut sii).is_ok() { sii.hIcon } else { HICON::default() };
@@ -429,6 +644,8 @@ fn main() {
         }
         APP.with(|a| a.set(std::ptr::null_mut()));
         drop(Box::from_raw(app));
+        menu::close_all();
+        gfx::release_factories();
         OleUninitialize();
     }
 }

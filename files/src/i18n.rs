@@ -475,3 +475,72 @@ pub fn is_rtl_text(s: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // the language is process-wide: tests that switch it run one at a time
+    static L: Mutex<()> = Mutex::new(());
+
+    fn with<R>(l: Lang, f: impl FnOnce() -> R) -> R {
+        let _g = L.lock().unwrap_or_else(|e| e.into_inner());
+        set_lang(l);
+        let r = f();
+        set_lang(Lang::En);
+        r
+    }
+
+    #[test]
+    fn sizes_per_locale() {
+        assert_eq!(with(Lang::En, || size(1)), "1 byte");
+        assert_eq!(with(Lang::En, || size(5_600)), "5.6 KB");
+        assert_eq!(with(Lang::De, || size(5_600)), "5,6 KB");
+        assert_eq!(with(Lang::Ru, || size(2_300_000)), "2,3 МБ");
+        assert_eq!(with(Lang::Ru, || size(3)), "3 байта");
+        assert_eq!(with(Lang::Zh, || size(12)), "12 字节");
+        assert_eq!(with(Lang::Ar, || size(5_600)), "٥٫٦ كيلوبايت");
+    }
+
+    #[test]
+    fn plurals() {
+        assert_eq!(with(Lang::En, || items(1)), "1 item");
+        assert_eq!(with(Lang::Ru, || items(1)), "1 объект");
+        assert_eq!(with(Lang::Ru, || items(3)), "3 объекта");
+        assert_eq!(with(Lang::Ru, || items(11)), "11 объектов");
+        assert_eq!(with(Lang::Ru, || items(22)), "22 объекта");
+        assert_eq!(with(Lang::Ar, || items(2)), "عنصران");
+        assert_eq!(with(Lang::Ar, || items(5)), "٥ عناصر");
+        assert_eq!(with(Lang::De, || items(1234)), "1.234 Objekte");
+        assert_eq!(with(Lang::Hi, || int(1234567)), "12,34,567");
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(with(Lang::En, || date_time(2026, 12, 5, 18, 7)), "Dec 5, 2026 at 6:07 PM");
+        assert_eq!(with(Lang::De, || date_time(2026, 12, 5, 18, 7)), "05.12.2026, 18:07");
+        assert_eq!(with(Lang::Zh, || date_time(2026, 12, 5, 9, 7)), "2026年12月5日 09:07");
+        assert_eq!(with(Lang::En, || relative_day(true, 0, 5)), "Today at 12:05 AM");
+        assert_eq!(with(Lang::Ru, || relative_day(false, 9, 5)), "Вчера, 09:05");
+        assert!(with(Lang::Ar, || time(13, 5)).contains('م'));
+    }
+
+    #[test]
+    fn every_string_exists_in_every_language() {
+        for t in [T::Favorites, T::QuickLook, T::Summarize, T::AiNoModel, T::PreviewCut, T::Yesterday] {
+            for l in [Lang::En, Lang::De, Lang::Ru, Lang::Zh, Lang::Hi, Lang::Ar] {
+                assert!(!with(l, || tr(t)).is_empty());
+            }
+        }
+        assert_eq!(with(Lang::De, || key("Ctrl+Shift+N")), "Strg+Umschalt+N");
+    }
+
+    #[test]
+    fn rtl_detection() {
+        assert!(is_rtl_text("مجلد جديد"));
+        assert!(is_rtl_text("123 ملف"));
+        assert!(!is_rtl_text("file ملف"));
+        assert!(!is_rtl_text("Ordner"));
+    }
+}

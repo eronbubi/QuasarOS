@@ -492,3 +492,13 @@ impl IconCache {
         self.pending.clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn labels_are_cut_by_characters() {
+        // used to panic: truncate(5) inside a multi-byte character
+        assert_eq!(super::category("äöüßéè").label, "ÄÖÜSS");
+        assert_eq!(super::category("png").label, "PNG");
+    }
+}

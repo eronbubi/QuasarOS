@@ -7,6 +7,7 @@ use crate::gfx::*;
 use crate::icons::{self, Glyph, IconCache};
 use crate::menu::{self, MItem};
 use crate::ops;
+use crate::quicklook::{QlHot, QuickLook};
 use crate::scroll::Scroller;
 use crate::theme::*;
 use std::collections::HashMap;
@@ -31,6 +32,7 @@ pub const T_SETTINGS: usize = 4;
 pub const T_TYPE: usize = 5;
 pub const T_SLOW: usize = 7;
 pub const T_TIP: usize = 8;
+pub const T_RENDER: usize = 40;
 
 /// A refresh waits this long for more change notifications, but never longer than RELOAD_MAX
 /// after the first one (continuous writes must not starve it).
@@ -213,6 +215,23 @@ pub struct App {
     label_w: [f32; 3],
     /// Tooltip: element under the mouse and whether its tip is showing.
     tip: Option<(Hot, bool)>,
+    /// Quick Look panel (Space)
+    ql: Option<Box<QuickLook>>,
+    ql_pending: bool,
+    /// the WM_CHAR of a Space that toggled Quick Look is not type-ahead
+    eat_space: bool,
+    /// headless render (`--render`)
+    render: Option<Render>,
+}
+
+/// State of a headless `--render` run.
+pub struct Render {
+    out: String,
+    acts: Vec<String>,
+    step: usize,
+    started: std::time::Instant,
+    wait_until: Option<std::time::Instant>,
+    phase: u8,
 }
 
 type Marks = (Option<String>, Option<String>);
@@ -317,6 +336,10 @@ impl App {
             path_token: 0,
             label_w: [40.0, 60.0, 60.0],
             tip: None,
+            ql: None,
+            ql_pending: false,
+            eat_space: false,
+            render: None,
         };
         i18n::set_lang(i18n::from_settings());
         app.update_label_widths();
@@ -431,6 +454,7 @@ impl App {
             self.fwd.clear();
         }
         self.search_stop.store(true, Ordering::Relaxed);
+        self.ql_close();
         self.loc = loc;
         self.gen += 1;
         self.loading = true;
@@ -2005,6 +2029,7 @@ impl App {
             }
             _ => {}
         }
+        self.ql_follow();
         self.inv();
     }
 
@@ -2119,6 +2144,9 @@ impl App {
             } else {
                 m.push(MItem::new(tr(T::OpenNewWindow), 25));
             }
+        }
+        if single {
+            m.push(MItem::new(tr(T::QuickLook), 24).key(&i18n::key("Space")));
         }
         m.push(MItem::sep());
         m.push(MItem::new(tr(T::MoveToTrash), 3).key(&i18n::key("Del")));
@@ -2326,6 +2354,7 @@ impl App {
                     ops::new_window(&it.path);
                 }
             }
+            24 => self.ql_open(),
             26 => self.refresh(),
             27 => {
                 if let Some(d) = dir {
@@ -2376,6 +2405,7 @@ impl App {
     /// Opens the selection. Uses the listed folder flags (no disk access on the UI thread).
     fn open_selection(&mut self) {
         self.kill_slow_click();
+        self.ql_close();
         let items = self.selected_items();
         if items.len() == 1 && items[0].dir {
             self.go(Loc::Dir(items[0].path.clone()), true);
@@ -2468,6 +2498,20 @@ impl App {
         }
         if !matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU) {
             self.kill_slow_click();
+        }
+        // Quick Look: Space opens and closes, Esc closes, arrows move the selection (below)
+        if self.focus == Focus::Content && !alt {
+            if self.ql.is_some() || self.ql_pending {
+                if vk == VK_SPACE || vk == VK_ESCAPE {
+                    self.eat_space = vk == VK_SPACE;
+                    self.ql_close();
+                    return true;
+                }
+            } else if vk == VK_SPACE && !down(VK_CONTROL) && self.typed.is_empty() && self.selected_count() > 0 {
+                self.eat_space = true;
+                self.ql_open();
+                return true;
+            }
         }
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
@@ -2666,11 +2710,15 @@ impl App {
             }
             _ => return false,
         }
+        self.ql_follow();
         self.inv();
         true
     }
 
     pub fn char(&mut self, c: u16) {
+        if c == 32 && std::mem::take(&mut self.eat_space) {
+            return;
+        }
         if c < 32 {
             return;
         }
@@ -2715,6 +2763,7 @@ impl App {
             T_TYPE => self.typed_timeout(),
             T_SLOW => self.slow_click_timer(),
             T_TIP => self.tip_timer(),
+            T_RENDER => self.render_tick(),
             _ => {}
         }
     }
@@ -2826,6 +2875,9 @@ impl App {
     }
 
     pub fn settings_tick(&mut self) {
+        if self.render.is_some() {
+            return;
+        }
         let stamp = crate::theme::quasar_settings_path().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
         if stamp != self.settings_stamp {
             self.settings_stamp = stamp;
@@ -2844,6 +2896,10 @@ impl App {
     /// Re-reads `language` from settings.ini and rebuilds every text if it changed.
     pub fn apply_language(&mut self) {
         let l = i18n::from_settings();
+        self.set_language(l);
+    }
+
+    fn set_language(&mut self, l: i18n::Lang) {
         if l == i18n::lang() {
             return;
         }
@@ -3172,5 +3228,330 @@ fn cmd_glyph(g: &Gfx, id: u8, cx: f32, cy: f32, c: Color) {
             }
         }
         _ => {}
+    }
+}
+
+// ---- Quick Look -------------------------------------------------------------------------------
+impl App {
+    /// Item Quick Look shows: the cursor row if it is selected, else the first selected one.
+    fn ql_target(&self) -> Option<usize> {
+        if let Some(c) = self.cursor {
+            if self.view.get(c).map(|&i| self.sel[i]).unwrap_or(false) {
+                return Some(c);
+            }
+        }
+        self.view.iter().position(|&i| self.sel[i])
+    }
+
+    fn icon_rect(&self, v: usize) -> Rect {
+        let r = self.item_rect(v);
+        if self.list_mode() {
+            let isz = self.s(18.0);
+            rect(r.left + self.s(8.0), r.top + (self.s(ROW_H) - isz) / 2.0, isz, isz)
+        } else {
+            let isz = self.s(64.0);
+            rect(r.left + (r.right - r.left - isz) / 2.0, r.top + self.s(6.0), isz, isz)
+        }
+    }
+
+    /// Screen rect of a row's icon, if it is visible (Quick Look zooms out of it).
+    fn icon_screen_rect(&self, v: usize) -> Option<RECT> {
+        let r = self.icon_rect(v);
+        let c = self.content();
+        if r.bottom < self.rows_top() || r.top > c.bottom {
+            return None;
+        }
+        let mut p = POINT { x: r.left as i32, y: r.top as i32 };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut p);
+        }
+        Some(RECT { left: p.x, top: p.y, right: p.x + (r.right - r.left).round() as i32, bottom: p.y + (r.bottom - r.top).round() as i32 })
+    }
+
+    pub fn ql_open(&mut self) {
+        if matches!(self.loc, Loc::Pc) || self.ql.is_some() || self.ql_pending {
+            return;
+        }
+        let Some(v) = self.ql_target() else { return };
+        let item = self.items[self.view[v]].clone();
+        if self.render.is_some() {
+            let (w, h) = QuickLook::preferred_size(&item, 1.0, None, 1920.0, 1040.0);
+            self.ql = Some(Box::new(QuickLook::offscreen(item, self.hwnd, w as u32, h as u32)));
+            return;
+        }
+        let from = self.icon_screen_rect(v);
+        let main = self.hwnd;
+        let scale = self.gfx.scale;
+        self.ql_pending = true;
+        // creating the windows sends messages: no App borrow while that happens
+        crate::defer(move || {
+            let q = QuickLook::open(item, main, scale, from);
+            crate::with_app(|a| {
+                a.ql_pending = false;
+                if let Some(q) = q {
+                    a.ql = Some(Box::new(q));
+                    a.ql_follow();
+                }
+            });
+        });
+    }
+
+    /// Zooms the panel back into the item's icon (or shrinks it when the icon is not visible).
+    pub fn ql_close(&mut self) {
+        let to = self.ql.as_ref().and_then(|q| self.view_pos(&q.item.path)).and_then(|v| self.icon_screen_rect(v));
+        if let Some(q) = self.ql.as_mut() {
+            if q.is_window() {
+                if !q.closing() {
+                    q.begin_close(to);
+                }
+            } else {
+                q.destroy();
+                self.ql = None;
+            }
+        }
+    }
+
+    pub fn ql_destroy(&mut self) {
+        if let Some(mut q) = self.ql.take() {
+            q.destroy();
+        }
+    }
+
+    pub fn ql_tick(&mut self) {
+        if let Some(q) = self.ql.as_mut() {
+            if !q.tick() {
+                q.destroy();
+                self.ql = None;
+            }
+        }
+    }
+
+    /// The panel follows the selection (arrow keys, clicks).
+    pub fn ql_follow(&mut self) {
+        let Some(q) = self.ql.as_ref() else { return };
+        if q.closing() {
+            return;
+        }
+        let Some(v) = self.ql_target() else { return };
+        let item = self.items[self.view[v]].clone();
+        if !item.path.eq_ignore_ascii_case(&q.item.path) {
+            if let Some(q) = self.ql.as_mut() {
+                q.show_item(item);
+            }
+        }
+    }
+
+    pub fn on_ql_data(&mut self) {
+        if let Some(q) = self.ql.as_mut() {
+            q.pump();
+        }
+    }
+
+    pub fn ql_handler_ready(&mut self, gen: u64, res: std::result::Result<(IPreviewHandler, HWND), String>) {
+        match self.ql.as_mut() {
+            Some(q) => q.handler_ready(gen, res),
+            None => {
+                if let Ok((ph, host)) = res {
+                    unsafe {
+                        let _ = ph.Unload();
+                        let _ = DestroyWindow(host);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn ql_paint(&mut self) {
+        let t = self.theme.clone();
+        if let Some(q) = self.ql.as_mut() {
+            q.paint(&t);
+        }
+    }
+
+    pub fn ql_layout(&mut self) {
+        if let Some(q) = self.ql.as_mut() {
+            q.layout_children();
+            q.invalidate();
+        }
+    }
+
+    pub fn ql_canvas_resized(&mut self, w: u32, h: u32) {
+        if let Some(q) = self.ql.as_mut() {
+            q.gfx.resize(w, h);
+            q.invalidate();
+        }
+    }
+
+    pub fn ql_caption_at(&self, x: f32, y: f32) -> bool {
+        self.ql.as_ref().map(|q| q.is_caption(x, y)).unwrap_or(false)
+    }
+
+    pub fn ql_hover(&mut self, x: f32, y: f32) {
+        if let Some(q) = self.ql.as_mut() {
+            let h = if x < 0.0 { QlHot::None } else { q.hit(x, y) };
+            if h != q.hot {
+                q.hot = h;
+                q.invalidate();
+            }
+        }
+    }
+
+    pub fn ql_click(&mut self, x: f32, y: f32) {
+        let Some(q) = self.ql.as_mut() else { return };
+        match q.hit(x, y) {
+            QlHot::Close => self.ql_close(),
+            QlHot::Summarize => q.summarize(),
+            QlHot::SummaryClose => q.close_summary(),
+            QlHot::OpenWith => {
+                let it = q.item.clone();
+                self.ql_close();
+                if it.dir {
+                    self.go(Loc::Dir(it.path), true);
+                } else {
+                    let hwnd = self.hwnd;
+                    crate::defer(move || ops::open(hwnd, &it.path));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn ql_wheel(&mut self, d: i32) {
+        if let Some(q) = self.ql.as_mut() {
+            q.wheel(d);
+        }
+    }
+
+    // ---- Headless render (--render) -------------------------------------------------------
+    pub fn start_render(&mut self, out: String, w: u32, h: u32, acts: Vec<String>) {
+        self.gfx = Gfx::offscreen(w, h, 1.0);
+        self.resize(w, h);
+        self.update_label_widths();
+        self.render = Some(Render { out, acts, step: 0, started: std::time::Instant::now(), wait_until: None, phase: 0 });
+        unsafe {
+            SetTimer(self.hwnd, T_RENDER, 150, None);
+        }
+    }
+
+    fn render_action(&mut self, a: &str) {
+        let (cmd, arg) = a.split_once(':').unwrap_or((a, ""));
+        match cmd {
+            "icons" => self.set_mode(Mode::Icons),
+            "list" => self.set_mode(Mode::List),
+            "select" => {
+                if let Some(v) = (0..self.view.len()).find(|&v| self.items[self.view[v]].name.eq_ignore_ascii_case(arg)) {
+                    self.select_only(v);
+                    self.ensure_visible(v);
+                }
+            }
+            "ql" => self.ql_open(),
+            "summarize" => {
+                if let Some(q) = self.ql.as_mut() {
+                    q.summarize();
+                }
+            }
+            "key" => {
+                if let Ok(vk) = u16::from_str_radix(arg.trim_start_matches("0x"), 16) {
+                    self.key(VIRTUAL_KEY(vk), false);
+                }
+            }
+            "wheel" => {
+                let c = self.content();
+                let (x, y) = if arg.starts_with("side") { (self.s(60.0), self.s(300.0)) } else { ((c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0) };
+                let d: i32 = arg.trim_start_matches("side").trim_start_matches(',').parse().unwrap_or(-120);
+                self.wheel(d, x, y);
+            }
+            "wait" => {
+                let ms: u64 = arg.parse().unwrap_or(500);
+                if let Some(r) = self.render.as_mut() {
+                    r.wait_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                }
+            }
+            "lang" => {
+                let l = match arg {
+                    "de" => i18n::Lang::De,
+                    "ru" => i18n::Lang::Ru,
+                    "zh" => i18n::Lang::Zh,
+                    "hi" => i18n::Lang::Hi,
+                    "ar" => i18n::Lang::Ar,
+                    _ => i18n::Lang::En,
+                };
+                self.set_language(l);
+            }
+            "pc" => self.go(Loc::Pc, true),
+            "search" => {
+                self.search.set(arg);
+                self.rebuild_view();
+            }
+            "tip" => {
+                if let Ok(n) = arg.parse::<u8>() {
+                    self.hot = Hot::Cmd(n);
+                    self.tip = Some((Hot::Cmd(n), true));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render_tick(&mut self) {
+        let now = std::time::Instant::now();
+        let Some(r) = self.render.as_ref() else { return };
+        let elapsed = r.started.elapsed().as_secs_f32();
+        if self.loading && elapsed < 8.0 {
+            return;
+        }
+        if let Some(u) = r.wait_until {
+            if now < u {
+                return;
+            }
+            self.render.as_mut().unwrap().wait_until = None;
+        }
+        let r = self.render.as_ref().unwrap();
+        if r.step < r.acts.len() {
+            let a = r.acts[r.step].clone();
+            self.render.as_mut().unwrap().step += 1;
+            self.render_action(&a);
+            return;
+        }
+        // let Quick Look finish loading (and a requested summary stream)
+        if let Some(q) = &self.ql {
+            let ai_wait = q.kind == crate::quicklook::Kind::Text && !q.ai_checked;
+            if (q.loading() || ai_wait || !q.summary_done()) && elapsed < 240.0 {
+                return;
+            }
+        }
+        let phase = self.render.as_ref().unwrap().phase;
+        if phase == 0 {
+            // first paint requests icons and thumbnails; the real picture comes a bit later
+            self.paint();
+            if let Some(q) = self.ql.as_mut() {
+                let t = self.theme.clone();
+                q.paint(&t);
+            }
+            let r = self.render.as_mut().unwrap();
+            r.phase = 1;
+            r.wait_until = Some(now + std::time::Duration::from_millis(1500));
+            return;
+        }
+        let out = self.render.as_ref().unwrap().out.clone();
+        self.paint();
+        let ok = self.gfx.save_png(&out);
+        let mut log = format!("main={} {}\n", ok, out);
+        if let Some(q) = self.ql.as_mut() {
+            let t = self.theme.clone();
+            q.paint(&t);
+            let qo = out.replace(".png", ".ql.png");
+            let ok = q.gfx.save_png(&qo);
+            log.push_str(&format!("quicklook={} {} kind={:?} ai_ready={} handler={} handler_error={:?}\n", ok, qo, q.kind, q.ai_ready, q.handler_active(), q.handler_error));
+            let sum = q.summary_text();
+            if !sum.is_empty() {
+                log.push_str(&format!("summary:\n{sum}\n"));
+            }
+        }
+        let _ = std::fs::write(out.replace(".png", ".txt"), log);
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_RENDER);
+            PostQuitMessage(0);
+        }
     }
 }

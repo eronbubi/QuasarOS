@@ -109,8 +109,15 @@ pub fn quasar_setting(key: &str) -> Option<i32> {
 /// Sets one key in settings.ini. Never writes when the file cannot be read (only a missing
 /// file is created), and replaces the file atomically (temp file + MoveFileEx).
 pub fn write_setting(key: &str, value: &str) -> bool {
+    match quasar_settings_path() {
+        Some(p) => write_setting_at(&p, key, value),
+        None => false,
+    }
+}
+
+pub fn write_setting_at(p: &std::path::Path, key: &str, value: &str) -> bool {
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
-    let Some(p) = quasar_settings_path() else { return false };
+    let p = p.to_path_buf();
     let Some(dir) = p.parent() else { return false };
     if !dir.exists() {
         return false;
@@ -222,5 +229,43 @@ pub fn dlog(msg: &str) {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&t).join("quasarfiles.log")) {
             let _ = writeln!(f, "{:?} {msg}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("dateien-test-theme-{}-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        d.join("settings.ini")
+    }
+
+    #[test]
+    fn write_setting_replaces_one_key_and_keeps_the_rest() {
+        let p = tmp("a");
+        std::fs::write(&p, "accent=3\nfilesMode=0\nlanguage=de\n").unwrap();
+        assert!(write_setting_at(&p, "filesMode", "1"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "accent=3\nfilesMode=1\nlanguage=de\n");
+        assert!(write_setting_at(&p, "newKey", "x"));
+        assert!(std::fs::read_to_string(&p).unwrap().ends_with("newKey=x\n"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn write_setting_never_wipes_an_unreadable_file() {
+        let p = tmp("b");
+        // not UTF-8: must not be rewritten
+        std::fs::write(&p, b"accent=3\n\xff\xfe garbage\n").unwrap();
+        assert!(!write_setting_at(&p, "filesMode", "1"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"accent=3\n\xff\xfe garbage\n");
+        // missing file is created
+        let q = tmp("c");
+        let _ = std::fs::remove_file(&q);
+        assert!(write_setting_at(&q, "filesMode", "1"));
+        assert_eq!(std::fs::read_to_string(&q).unwrap(), "filesMode=1\n");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        let _ = std::fs::remove_dir_all(q.parent().unwrap());
     }
 }

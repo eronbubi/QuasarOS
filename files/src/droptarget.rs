@@ -242,3 +242,18 @@ impl IDropTarget_Impl for DropTarget_Impl {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes() {
+        assert!(same_volume("C:\\a\\b.txt", "c:\\x"));
+        assert!(!same_volume("C:\\a", "D:\\a"));
+        assert!(same_volume("\\\\srv\\share\\a", "\\\\SRV\\Share\\b\\c"));
+        assert!(!same_volume("\\\\srv\\one\\a", "\\\\srv\\two\\a"));
+        assert!(same_volume("\\\\?\\UNC\\srv\\share\\a", "\\\\srv\\share"));
+        assert!(same_volume("\\\\?\\C:\\a", "C:\\b"));
+    }
+}

@@ -220,3 +220,66 @@ impl Scroller {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn run(s: &mut Scroller, max: f32, ms: u64) {
+        for _ in 0..(ms / 8) {
+            std::thread::sleep(Duration::from_millis(8));
+            s.tick(max, 600.0);
+        }
+    }
+
+    #[test]
+    fn notched_wheel_glides_to_the_step() {
+        let mut s = Scroller::default();
+        s.wheel(-120, 78.0, 1000.0, 600.0);
+        run(&mut s, 1000.0, 600);
+        assert!((s.pos - 78.0).abs() < 1.0, "{}", s.pos);
+        assert!(!s.animating());
+    }
+
+    #[test]
+    fn overscroll_springs_back_to_the_end() {
+        let mut s = Scroller::default();
+        // precision input pulling down at the top: shown with resistance (less than pulled)
+        for _ in 0..10 {
+            s.wheel(30, 78.0, 1000.0, 600.0);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(s.pos < 0.0 && s.pos > -195.0, "{}", s.pos);
+        run(&mut s, 1000.0, 1500);
+        assert_eq!(s.pos, 0.0);
+    }
+
+    #[test]
+    fn fling_keeps_moving_after_lift_off_and_stops() {
+        let mut s = Scroller::default();
+        for _ in 0..10 {
+            s.wheel(-40, 78.0, 5000.0, 600.0);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let at_lift = s.pos;
+        run(&mut s, 5000.0, 2500);
+        assert!(s.pos > at_lift + 20.0, "{} {}", s.pos, at_lift);
+        assert!(!s.animating());
+    }
+
+    #[test]
+    fn notched_wheel_bounces_at_the_end() {
+        let mut s = Scroller::default();
+        s.set(990.0);
+        s.wheel(-120, 78.0, 1000.0, 600.0);
+        let mut over = 0.0f32;
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(8));
+            s.tick(1000.0, 600.0);
+            over = over.max(s.pos - 1000.0);
+        }
+        assert!(over > 1.0, "no overshoot");
+        assert_eq!(s.pos, 1000.0);
+    }
+}

@@ -82,6 +82,13 @@ pub fn factories() -> std::rc::Rc<Factories> {
     })
 }
 
+/// Releases the Direct2D/DirectWrite factories of this thread. Call before the process ends:
+/// a factory released by the thread-local teardown after `main` tears down D2D's internal D3D
+/// device while the thread pool is already gone (STATUS_INVALID_PARAMETER crash at exit).
+pub fn release_factories() {
+    FACTORIES.with(|f| f.borrow_mut().take());
+}
+
 fn pick_family(dw: &IDWriteFactory) -> HSTRING {
     let mut coll: Option<IDWriteFontCollection> = None;
     unsafe {
@@ -102,9 +109,46 @@ fn pick_family(dw: &IDWriteFactory) -> HSTRING {
     HSTRING::from("Segoe UI")
 }
 
+thread_local! {
+    static MONO: RefCell<Option<HSTRING>> = const { RefCell::new(None) };
+}
+
+/// Monospace family for code (Cascadia Mono, else Consolas).
+fn mono_family(dw: &IDWriteFactory) -> HSTRING {
+    MONO.with(|m| {
+        if let Some(f) = m.borrow().as_ref() {
+            return f.clone();
+        }
+        let mut pick = HSTRING::from("Consolas");
+        let mut coll: Option<IDWriteFontCollection> = None;
+        unsafe {
+            let _ = dw.GetSystemFontCollection(&mut coll, false);
+        }
+        if let Some(c) = coll {
+            for name in ["Cascadia Mono", "Consolas"] {
+                let mut idx = 0u32;
+                let mut exists = BOOL(0);
+                unsafe {
+                    let _ = c.FindFamilyName(&HSTRING::from(name), &mut idx, &mut exists);
+                }
+                if exists.as_bool() {
+                    pick = HSTRING::from(name);
+                    break;
+                }
+            }
+        }
+        *m.borrow_mut() = Some(pick.clone());
+        pick
+    })
+}
+
 pub struct Gfx {
     pub f: std::rc::Rc<Factories>,
-    pub rt: Option<ID2D1HwndRenderTarget>,
+    pub rt: Option<ID2D1RenderTarget>,
+    hwnd_rt: Option<ID2D1HwndRenderTarget>,
+    /// Offscreen mode (tests, headless renders): draws into this WIC bitmap instead of a window.
+    wic: Option<(windows::Win32::Graphics::Imaging::IWICImagingFactory, windows::Win32::Graphics::Imaging::IWICBitmap)>,
+    offscreen: bool,
     brush: Option<ID2D1SolidColorBrush>,
     formats: RefCell<HashMap<(i32, Weight, Align, bool), IDWriteTextFormat>>,
     /// Locale the cached formats were made for (font fallback picks e.g. Simplified Chinese
@@ -115,7 +159,74 @@ pub struct Gfx {
 
 impl Gfx {
     pub fn new(scale: f32) -> Gfx {
-        Gfx { f: factories(), rt: None, brush: None, formats: RefCell::new(HashMap::new()), locale: RefCell::new(crate::i18n::locale().to_string()), scale }
+        Gfx {
+            f: factories(),
+            rt: None,
+            hwnd_rt: None,
+            wic: None,
+            offscreen: false,
+            brush: None,
+            formats: RefCell::new(HashMap::new()),
+            locale: RefCell::new(crate::i18n::locale().to_string()),
+            scale,
+        }
+    }
+
+    /// Gfx that renders into a bitmap of w x h pixels (nothing appears on screen).
+    pub fn offscreen(w: u32, h: u32, scale: f32) -> Gfx {
+        let mut g = Gfx::new(scale);
+        g.offscreen = true;
+        g.make_wic(w, h);
+        g
+    }
+
+    fn make_wic(&mut self, w: u32, h: u32) {
+        use windows::Win32::Graphics::Imaging::*;
+        use windows::Win32::System::Com::*;
+        self.rt = None;
+        self.brush = None;
+        self.wic = None;
+        unsafe {
+            let Ok(f) = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) else { return };
+            let Ok(bmp) = f.CreateBitmap(w.max(1), h.max(1), &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad) else { return };
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            if let Ok(rt) = self.f.d2d.CreateWicBitmapRenderTarget(&bmp, &props) {
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                self.brush = rt.CreateSolidColorBrush(&Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None).ok();
+                self.rt = Some(rt);
+                self.wic = Some((f, bmp));
+            }
+        }
+    }
+
+    /// Saves the offscreen bitmap as PNG.
+    pub fn save_png(&self, path: &str) -> bool {
+        use windows::Win32::Graphics::Imaging::*;
+        let Some((f, bmp)) = &self.wic else { return false };
+        unsafe {
+            let run = || -> windows::core::Result<()> {
+                let stream = f.CreateStream()?;
+                stream.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
+                let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+                enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+                let mut frame = None;
+                enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+                let frame = frame.ok_or_else(windows::core::Error::empty)?;
+                frame.Initialize(None)?;
+                frame.WriteSource(bmp, std::ptr::null())?;
+                frame.Commit()?;
+                enc.Commit()?;
+                Ok(())
+            };
+            run().is_ok()
+        }
     }
 
     fn check_locale(&self) {
@@ -133,6 +244,9 @@ impl Gfx {
     pub fn ensure(&mut self, hwnd: HWND) -> bool {
         if self.rt.is_some() {
             return true;
+        }
+        if self.offscreen {
+            return false;
         }
         let mut rc = RECT::default();
         unsafe {
@@ -157,15 +271,20 @@ impl Gfx {
                     rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 }
                 self.brush = unsafe { rt.CreateSolidColorBrush(&Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, None).ok() };
-                self.rt = Some(rt);
-                true
+                self.rt = rt.cast::<ID2D1RenderTarget>().ok();
+                self.hwnd_rt = Some(rt);
+                self.rt.is_some()
             }
             Err(_) => false,
         }
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
-        if let Some(rt) = &self.rt {
+        if self.offscreen {
+            self.make_wic(w, h);
+            return;
+        }
+        if let Some(rt) = &self.hwnd_rt {
             unsafe {
                 let _ = rt.Resize(&D2D_SIZE_U { width: w.max(1), height: h.max(1) });
             }
@@ -173,11 +292,15 @@ impl Gfx {
     }
 
     pub fn drop_target(&mut self) {
+        if self.offscreen {
+            return;
+        }
         self.rt = None;
+        self.hwnd_rt = None;
         self.brush = None;
     }
 
-    pub fn rt(&self) -> &ID2D1HwndRenderTarget {
+    pub fn rt(&self) -> &ID2D1RenderTarget {
         self.rt.as_ref().unwrap()
     }
 
@@ -248,6 +371,54 @@ impl Gfx {
             }
         }
         f
+    }
+
+    /// Wrapping paragraph format (Quick Look text): proportional or monospace for code.
+    pub fn fmt_para(&self, size: f32, w: Weight, mono: bool) -> IDWriteTextFormat {
+        self.check_locale();
+        let loc = HSTRING::from(self.locale.borrow().as_str());
+        let fam = if mono { mono_family(&self.f.dw) } else { self.f.family.clone() };
+        let f = unsafe {
+            self.f
+                .dw
+                .CreateTextFormat(&fam, None, w.dw(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &loc)
+                .expect("text format")
+        };
+        unsafe {
+            let _ = f.SetWordWrapping(if mono { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_WRAP });
+            let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.45, size * 1.12);
+        }
+        f
+    }
+
+    pub fn make_layout(&self, s: &str, f: &IDWriteTextFormat, width: f32) -> Option<IDWriteTextLayout> {
+        let ws = wide(s);
+        unsafe {
+            let l = self.f.dw.CreateTextLayout(&ws, f, width.max(1.0), 100000.0).ok()?;
+            if crate::i18n::is_rtl_text(s) {
+                let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
+            Some(l)
+        }
+    }
+
+    pub fn layout_height(l: &IDWriteTextLayout) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let _ = l.GetMetrics(&mut m);
+        }
+        m.height
+    }
+
+    pub fn draw_layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: Color) {
+        unsafe { self.rt().DrawTextLayout(pt(x, y), l, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP) }
+    }
+
+    pub fn set_scale_transform(&self, sx: f32, sy: f32) {
+        let m = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: 0.0, M32: 0.0 };
+        unsafe { self.rt().SetTransform(&m) }
     }
 
     pub fn text(&self, s: &str, r: Rect, size: f32, w: Weight, c: Color, a: Align) {

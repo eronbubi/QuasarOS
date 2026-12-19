@@ -240,10 +240,6 @@ pub fn exists(p: &str) -> bool {
     unsafe { GetFileAttributesW(&HSTRING::from(p)) != INVALID_FILE_ATTRIBUTES }
 }
 
-pub fn is_unc(p: &str) -> bool {
-    p.starts_with("\\\\")
-}
-
 pub fn parent(p: &str) -> Option<String> {
     let t = p.trim_end_matches('\\');
     if t.len() <= 2 {
@@ -375,4 +371,19 @@ pub fn fmt_date(ft: u64) -> String {
 
 pub fn explorer_flag(name: &str) -> Option<u32> {
     crate::theme::reg_dword("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parents() {
+        assert_eq!(parent("C:\\a\\b"), Some("C:\\a".into()));
+        assert_eq!(parent("C:\\a"), Some("C:\\".into()));
+        assert_eq!(parent("C:\\"), None);
+        assert_eq!(parent("\\\\srv\\share\\dir"), Some("\\\\srv\\share".into()));
+        assert_eq!(parent("\\\\srv\\share"), None);
+        assert_eq!(leaf("C:\\a\\b.txt"), "b.txt");
+    }
 }
