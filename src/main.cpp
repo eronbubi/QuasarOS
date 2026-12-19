@@ -46,6 +46,8 @@ void SetHelloFont(const std::wstring& f);
 void SetHelloLook(float tube, float lift, float y);
 void SetHelloSkew(float deg);
 bool HelloPng(const std::wstring& file);
+bool RunLangDemo(const std::wstring& what, std::wstring& openFeature);   // langdemo.cpp
+bool DemoSnapshot(const std::wstring& pngPath);
 }
 
 using namespace q;
@@ -68,6 +70,8 @@ struct Args {
     std::vector<std::pair<std::wstring, float>> sets;
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
+    bool demo = false;          // --lang-demo <lang> <what>: UI in one language, no shell (developer)
+    std::wstring demoLang, demoWhat;
 };
 static Args args;
 
@@ -88,7 +92,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kSnapTimer) {
             KillTimer(h, kSnapTimer);
             shell.frame();
-            bool ok = TakeSnapshot(args.snapshot);
+            bool ok = args.demo ? DemoSnapshot(args.snapshot) : TakeSnapshot(args.snapshot);
             Log(L"snapshot %s -> %s", ok ? L"ok" : L"FAILED", args.snapshot.c_str());
             if (args.exitAfterSnapshot) PostMessageW(h, WM_Q_QUIT, 0, 0);
             return 0;
@@ -128,8 +132,12 @@ static void InitGlobals() {
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
     PathRemoveFileSpecW(buf);
     g.exeDir = buf;
-    // Portable mode (developer builds): data lives next to the exe.
-    if (GetFileAttributesW((g.exeDir + L"\\portable.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    // Portable mode (developer builds): data lives next to the exe. The language demo never
+    // touches the real settings.
+    if (args.demo) {
+        g.dataDir = g.exeDir + L"\\demo-data";
+        CreateDirectoryW(g.dataDir.c_str(), nullptr);
+    } else if (GetFileAttributesW((g.exeDir + L"\\portable.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
         g.dataDir = g.exeDir + L"\\data";
         CreateDirectoryW(g.dataDir.c_str(), nullptr);
     } else {
@@ -140,7 +148,7 @@ static void InitGlobals() {
             CreateDirectoryW(g.dataDir.c_str(), nullptr);
         }
     }
-    g.german = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
+    SetLanguage(args.demo ? LangFromCode(args.demoLang) : SavedLanguage());   // English unless chosen in the settings
     g.dark = IsDarkModeSystem();
     g.accent = std::clamp(SettingI(L"accent", 0), 0, kAccentCount - 1);
     HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -181,6 +189,7 @@ static void ParseArgs() {
         else if (a == L"--quit-after" && i + 1 < argc) args.quitAfter = _wtof(argv[++i]);
         else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
         else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
+        else if (a == L"--lang-demo" && i + 2 < argc) { args.demo = true; g.testMode = true; args.demoLang = argv[++i]; args.demoWhat = argv[++i]; }
         else if (a == L"--set" && i + 1 < argc) {
             std::wstring kv = argv[++i];
             size_t eq = kv.find(L'=');
@@ -215,7 +224,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     // One shell instance at a time. The settings window opens inside a running shell.
     HANDLE mutex = nullptr;
-    if (args.lab) {
+    if (args.demo) {
+        // Language demo: its own window class, no mutex, never forwarded to the running shell.
+    } else if (args.lab) {
         if (HWND other = FindWindowW(L"QuasarOSMain", nullptr)) {
             DWORD pid = 0;
             GetWindowThreadProcessId(other, &pid);
@@ -231,8 +242,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     // At sign-in: the "Booting QuasarOS" screen covers Windows starting up (no graphics driver needed).
     if (args.autostart && !args.lab) HelloStart();
-    if (!gfx.init()) { MessageBoxW(nullptr, L"Direct3D 11 konnte nicht gestartet werden.", L"QuasarOS", MB_ICONERROR); return 1; }
-    if (!glass.init()) { MessageBoxW(nullptr, L"Glass-Shader konnte nicht kompiliert werden.", L"QuasarOS", MB_ICONERROR); return 1; }
+    if (!gfx.init()) { MessageBoxW(nullptr, T(L"Direct3D 11 konnte nicht gestartet werden.", L"Direct3D 11 could not be started."), L"QuasarOS", MB_ICONERROR); return 1; }
+    if (!glass.init()) { MessageBoxW(nullptr, T(L"Glass-Shader konnte nicht kompiliert werden.", L"The glass shader could not be compiled."), L"QuasarOS", MB_ICONERROR); return 1; }
     glassParams.load();
     for (auto& [k, v] : args.sets)
         if (!glassParams.set(k, v)) Log(L"unknown --set %s", k.c_str());
@@ -250,7 +261,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     WNDCLASSEXW wc{sizeof(wc)};
-    wc.lpfnWndProc = MainProc; wc.hInstance = inst; wc.lpszClassName = L"QuasarOSMain";
+    wc.lpfnWndProc = MainProc; wc.hInstance = inst; wc.lpszClassName = args.demo ? L"QuasarOSDemo" : L"QuasarOSMain";
     RegisterClassExW(&wc);
     g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"QuasarOS", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
 
@@ -258,12 +269,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
-    bool ok = args.lab ? RunLab() : StartShell();
+    bool ok = args.demo ? RunLangDemo(args.demoWhat, args.openFeature) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
         HelloFinish(false);
     }
-    HangWatchStart();   // only after startup: driver start-up at sign-in is slow, not a hang
+    if (!args.demo) HangWatchStart();   // only after startup: driver start-up at sign-in is slow, not a hang
     if (args.lab && !args.settingsPage.empty()) OpenSettings(args.settingsPage);
     if (!ok) { Log(L"startup failed"); }
     if (!args.snapshot.empty()) SetTimer(g.mainWnd, kSnapTimer, (UINT)(args.snapshotDelay * 1000), nullptr);
@@ -284,7 +295,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (more) DwmFlush();
         else MsgWaitForMultipleObjectsEx(0, nullptr, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
-    if (!args.lab) StopShell();
+    if (!args.lab && !args.demo) StopShell();
     capture.stop();
     Log(L"QuasarOS exit");
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
