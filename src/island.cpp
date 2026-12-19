@@ -1043,11 +1043,30 @@ static void ApplyKeyFlags() {
 namespace q {
 using namespace isl;
 
+// System monitors and the notification reader run only while something needs them.
+static bool g_sysOn = false, g_notifyOn = false;
+static void ApplySources(bool stopAll = false) {
+    if (demo) return;
+    bool sysWant = !stopAll && opt.on;
+    bool notifyWant = !stopAll && opt.on && opt.notify;
+    if (sysWant && !g_sysOn) { SysStart(); SysCapsResync(); }
+    if (!sysWant && g_sysOn) SysStop();
+    g_sysOn = sysWant;
+    if (notifyWant && !g_notifyOn) NotifyStart();
+    if (!notifyWant && g_notifyOn) NotifyStop();
+    g_notifyOn = notifyWant;
+    media::SetIslandPolling(!stopAll && opt.on && opt.music);
+}
+
 void IslandStart() {
     if (g_started) return;
     opt.load();
-    g_island = new Island();
-    if (!g_island->init()) { Log(L"island: layer failed"); return; }
+    if (!g_island) {
+        g_island = new Island();
+        if (!g_island->init()) { Log(L"island: layer failed"); delete g_island; g_island = nullptr; return; }
+    } else {
+        SetTimer(g_island->hwnd, kTickTimer, 250, nullptr);
+    }
     g_started = true;
     if (!demo) {
         HWND fg = GetForegroundWindow();
@@ -1055,12 +1074,7 @@ void IslandStart() {
         if (fg) GetClassNameW(fg, cls, 64);
         g_island->hidden = fg && !IsOwnWindow(fg) && wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && sys::IsFullscreenWindow(fg);
     }
-    if (!demo) {
-        SysStart();
-        NotifyStart();
-        media::SetIslandPolling(opt.on && opt.music);
-        SysCapsResync();
-    }
+    ApplySources();
     ApplyKeyFlags();
     g_island->refresh();
     if (menubar) menubar->applySettings();
@@ -1071,11 +1085,7 @@ void IslandStop() {
     if (!g_started) return;
     g_swallowVol = false;
     g_capsTrack = false;
-    if (!demo) {
-        NotifyStop();
-        SysStop();
-        media::SetIslandPolling(false);
-    }
+    ApplySources(true);
     FloatersClear();
     if (g_island) {
         KillTimer(g_island->hwnd, kTickTimer);
@@ -1087,13 +1097,8 @@ void IslandStop() {
 
 void IslandApplySettings() {
     if (!g_started) return;
-    bool wasOn = opt.on;
     opt.load();
-    if (!demo) {
-        media::SetIslandPolling(opt.on && opt.music);
-        if (opt.on && !wasOn) { SysStart(); NotifyStart(); SysCapsResync(); }
-        if (!opt.on && wasOn) { NotifyStop(); SysStop(); }
-    }
+    ApplySources();
     if (!opt.on || !opt.banners) FloatersClear();
     ApplyKeyFlags();
     if (g_island) g_island->refresh();
