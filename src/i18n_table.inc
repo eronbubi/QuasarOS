@@ -308,6 +308,8 @@
 {L"Ask Quasar: “", L"Спросить Quasar: «", L"询问 Quasar：“", L"Quasar से पूछें: “", L"اسأل Quasar: «"},
 {L"”", L"»", L"”", L"”", L"»"},
 {L"Press Ctrl twice", L"Дважды нажмите Ctrl", L"按两下 Ctrl 键", L"Ctrl दो बार दबाएँ", L"اضغط Ctrl مرتين"},
+{L"Assistant: press Ctrl twice", L"Ассистент: дважды нажать Ctrl", L"助理：按两下 Ctrl 键", L"सहायक: Ctrl दो बार दबाएँ", L"المساعد: اضغط Ctrl مرتين"},
+{L"Not in fullscreen apps and games.", L"Не в полноэкранных приложениях и играх.", L"全屏应用和游戏中不可用。", L"फ़ुलस्क्रीन ऐप और गेम में नहीं।", L"لا يعمل في التطبيقات والألعاب بملء الشاشة."},
 {L"Ctrl + Alt + W", L"Ctrl + Alt + W", L"Ctrl + Alt + W", L"Ctrl + Alt + W", L"Ctrl + Alt + W"},
 {L"Tab", L"Tab", L"Tab", L"Tab", L"Tab"},
 {L"Model", L"Модель", L"模型", L"मॉडल", L"النموذج"},

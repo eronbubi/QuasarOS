@@ -53,6 +53,9 @@ enum KeyAction : int {
     KA_SCREENSHOT_AREA = 6,
     KA_SHOWDESKTOP = 7,
     KA_SHAKECURSOR = 8,
+    // Quasar Intelligence (ai.h)
+    KA_AI_WRITE = 20,             // Ctrl+Alt+W: Writing Tools
+    KA_AI_ASSIST = 21,            // Ctrl pressed twice: assistant
 };
 
 namespace q {

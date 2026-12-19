@@ -20,6 +20,8 @@
 //   langmenu                   open the language pop-up of the settings window (General page)
 //   island <tokens> | island-move/-down/-up <x> <y> | island-leave | island-outside | island-copy <text> ...
 //                              Dynamic Island (see IslandHeadlessCommand in island.cpp)
+//   Quasar Intelligence (aidemo.cpp; actions are only logged):
+//   glow on|off | writing <text> | writing-run <action> | assistant <question> | ai-wait <seconds>
 #include "shell.h"
 #include "capture.h"
 #include "snapshot.h"
@@ -27,6 +29,7 @@
 #include "dock.h"
 #include "windowfx.h"
 #include "island.h"
+#include "ai.h"
 #include <sstream>
 
 namespace q {
@@ -136,6 +139,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op.rfind(L"island", 0) == 0) {   // Dynamic Island
             if (!IslandHeadlessCommand(op, rest())) { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
         }
+        else if (AiHeadlessCommand(op, rest(), fails)) {}   // Quasar Intelligence (ai.h)
         else { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
     }
     Log(L"headless: done, %d problem(s)", fails);

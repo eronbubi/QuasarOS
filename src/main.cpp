@@ -49,6 +49,8 @@ void SetHelloLook(float tube, float lift, float y);
 int RunHeadless(const std::wstring& script, const std::wstring& outDir, const std::wstring& background);
 void SetHelloSkew(float deg);
 bool HelloPng(const std::wstring& file);
+// Quasar Intelligence developer scenarios (ai.h)
+bool AiDemoStart(const std::wstring& scenario, const std::wstring& text, const std::wstring& option);
 }
 
 using namespace q;
@@ -75,6 +77,8 @@ struct Args {
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
     std::wstring islandDemo;    // --island-demo <scenario>: only the Dynamic Island layers (developer)
+    // Quasar Intelligence developer flag (no window): --ai-demo <scenario> ["text"] [--ai-option x]
+    std::wstring aiDemo, aiText, aiOption;
 };
 static Args args;
 
@@ -201,6 +205,11 @@ static void ParseArgs() {
         else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
         else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
         else if (a == L"--island-demo" && i + 1 < argc) args.islandDemo = argv[++i];
+        else if (a == L"--ai-demo" && i + 1 < argc) {
+            args.aiDemo = argv[++i];
+            if (i + 1 < argc && wcsncmp(argv[i + 1], L"--", 2) != 0) args.aiText = argv[++i];
+        }
+        else if (a == L"--ai-option" && i + 1 < argc) args.aiOption = argv[++i];
         else if (a == L"--set" && i + 1 < argc) {
             std::wstring kv = argv[++i];
             size_t eq = kv.find(L'=');
@@ -266,7 +275,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             PostMessageW(other, WM_Q_OPENSETTINGS, 0, 0);
             return 0;
         }
-    } else if (args.islandDemo.empty()) {
+    } else if (args.aiDemo.empty() && args.islandDemo.empty()) {   // developer demos run next to a normal QuasarOS
         mutex = CreateMutexW(nullptr, TRUE, L"Local\\QuasarOS.Shell");
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log(L"already running"); return 0; }
     }
@@ -310,7 +319,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
     if (args.lab) g.autostart = AutostartEnabled();   // the settings page shows the cached value
-    bool ok = !args.islandDemo.empty() ? IslandDemo(args.islandDemo) : args.lab ? RunLab() : StartShell();
+    bool ok = !args.aiDemo.empty() ? AiDemoStart(args.aiDemo, args.aiText, args.aiOption)
+            : !args.islandDemo.empty() ? IslandDemo(args.islandDemo) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
         HelloFinish(false);
@@ -323,6 +333,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!args.lab) StopShell();
         capture.stop();
         if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        gfx.wic.Reset();   // COM object: release before CoUninitialize
         CoUninitialize();
         return 1;
     }
@@ -359,6 +370,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             CloseHandle(pi.hProcess);
         }
     }
+    gfx.wic.Reset();   // COM object: release before CoUninitialize (crashed in ~Gfx at exit)
     CoUninitialize();
     return 0;
 }
