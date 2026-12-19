@@ -1,4 +1,4 @@
-// QuasarOS - entry point.
+﻿// QuasarOS - entry point.
 #include "layer.h"
 #include "update.h"
 #include "capture.h"
@@ -233,7 +233,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, hc.lpszClassName, L"QuasarOS headless", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
         std::wstring bg = args.headlessBackground.empty() ? sys::QuasarWallpaperFile() : args.headlessBackground;
         int rc = RunHeadless(args.headlessScript, args.headlessOut, bg);
-        CoUninitialize();
+        // Nothing to clean up that matters; skip teardown of half-used objects.
+        TerminateProcess(GetCurrentProcess(), (UINT)rc);
         return rc;
     }
     if (args.helloTest > 0) {
