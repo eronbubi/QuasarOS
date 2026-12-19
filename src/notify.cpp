@@ -24,6 +24,7 @@
 namespace q::isl {
 
 std::wstring notifySource;
+bool notifyForceDb = false;   // --island-demo ...,db: test the database reader
 static std::atomic<bool> g_run{false};
 static std::atomic<int> g_gen{0};
 static bool g_answered = false;
@@ -210,7 +211,12 @@ static void DbWorker(int gen) {
                     }
                 }
                 last = maxOrder;
+                if (baseline) Log(L"island: database baseline %d toast(s), order %lld", (int)found.size(), last);
                 if (!found.empty() && !baseline) Log(L"island: %d new notification(s)", (int)found.size());
+                if (notifyForceDb)
+                    for (auto& f : found)
+                        Log(L"island:   %s | title %d chars | text %d chars | icon %s", f.first.app.c_str(), (int)f.first.title.size(),
+                            (int)f.first.text.size(), f.first.icon.empty() ? L"-" : (f.first.icon.rfind(L"shell:", 0) == 0 ? L"app" : L"picture"));
                 for (auto& [n, popup] : found) {
                     int g0 = gen;
                     PostToMain([n, popup, g0] { if (g0 == g_gen && g_run) OnNotification(n, popup); });
@@ -274,6 +280,7 @@ static void ListenerWorker(int gen) {
                 n.at = NowSeconds() - std::max(0.0, age);
                 found.push_back({n, !first && age < 120});
             }
+            if (first) Log(L"island: notification listener works (%u toasts)", list.Size());
             if (first && found.size() > 5) found.erase(found.begin(), found.end() - 5);
             for (auto& [n, popup] : found) {
                 int g0 = gen;
@@ -310,6 +317,7 @@ void NotifyStart() {
     notifySource.clear();
     using namespace winrt::Windows::UI::Notifications::Management;
     using namespace winrt::Windows::Foundation;
+    if (notifyForceDb) { g_answered = true; StartDb(gen); return; }
     try {
         auto l = UserNotificationListener::Current();
         auto op = l.RequestAccessAsync();

@@ -53,7 +53,8 @@ void ThumbShow(const std::wstring& pngPath);
 void FloatersHide(bool hidden);
 void FloatersClear();
 void FloatersSettle();          // demo: jump to the end of the slide animations
-extern std::wstring notifySource;   // "listener", "database" or "" (for the log/report)
+extern std::wstring notifySource;
+extern bool notifyForceDb;   // "listener", "database" or "" (for the log/report)
 
 // ---- Pictures ----
 // Decoded picture scaled to fit maxPx (cached by path); nullptr while missing.

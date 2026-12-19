@@ -928,6 +928,7 @@ public:
 
 static Island* g_island = nullptr;
 static bool g_started = false;
+static double g_unhiddenAt = 0;
 static int g_pollCount = 0;
 
 void Island::tick() {
@@ -950,6 +951,7 @@ void Island::tick() {
         int W = Si(kMaxW + 2 * kPad);
         if (x != (m.left + m.right) / 2 - W / 2 || y != m.top) layoutWindow();
     }
+    if (hovered && cur.kind == K_NOTIFY) st.notifUntil = std::max(st.notifUntil, now + 1.0);
     View wv = wanted();
     bool timeShown = cur.kind == K_TIMER || cur.kind == K_STOPWATCH || cur.kind == K_EXPANDED || (cur.kind == K_MUSIC);
     if (!(wv == cur) || timeShown) refresh();
@@ -1028,7 +1030,7 @@ void OnNotification(const NotifyItem& n, bool popup) {
 }
 
 static void ApplyKeyFlags() {
-    bool live = g_started && !demo && opt.on;
+    bool live = g_started && !demo && opt.on && g_island && !g_island->hidden;
     g_swallowVol = live && opt.volume;
     g_capsTrack = live && opt.keys;
 }
@@ -1045,6 +1047,12 @@ void IslandStart() {
     g_island = new Island();
     if (!g_island->init()) { Log(L"island: layer failed"); return; }
     g_started = true;
+    if (!demo) {
+        HWND fg = GetForegroundWindow();
+        wchar_t cls[64] = {};
+        if (fg) GetClassNameW(fg, cls, 64);
+        g_island->hidden = fg && !IsOwnWindow(fg) && wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && sys::IsFullscreenWindow(fg);
+    }
     if (!demo) {
         SysStart();
         NotifyStart();
@@ -1092,7 +1100,9 @@ void IslandApplySettings() {
 
 void IslandSetHidden(bool hidden) {
     if (!g_island) return;
+    if (g_island->hidden && !hidden) g_unhiddenAt = NowSeconds();
     g_island->hidden = hidden;
+    ApplyKeyFlags();
     g_island->refresh();
     if (!hidden) g_island->raise();   // stay above the menu bar that was just shown again
     FloatersHide(hidden);
@@ -1184,7 +1194,9 @@ void IslandBrightness(float level) {
 
 void IslandFocusMode(bool on) {
     st.focus = on;
-    if (opt.on && opt.keys) ShowHud(H_FOCUS, 1.8);
+    // Quiet while hidden or right after a full-screen app: Windows turns Focus on and off by itself then.
+    bool quiet = g_island && (g_island->hidden || NowSeconds() - g_unhiddenAt < 4.0);
+    if (opt.on && opt.keys && !quiet) ShowHud(H_FOCUS, 1.8);
 }
 
 void IslandScreenshot(const std::wstring& path) {
@@ -1365,6 +1377,7 @@ bool IslandDemo(const std::wstring& scenario) {
     opt = Options();   // defaults, not the settings file
     if (Has(L"notch")) opt.style = 1;
     if (Has(L"live")) {
+        notifyForceDb = Has(L"db");
         demo = false;   // real monitors, read only (no volume keys: no hook in the demo)
         SysStart();
         NotifyStart();
