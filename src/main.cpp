@@ -118,6 +118,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTypeTimer) {
             KillTimer(h, kTypeTimer);
             HWND fg = GetForegroundWindow();
+            if (args.demo && !IsOwnWindow(fg)) return 0;   // the demo never types into other apps
             for (wchar_t c : args.typeText) SendMessageW(fg, WM_CHAR, c, 0);
             return 0;
         }
