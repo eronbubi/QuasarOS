@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-0.2.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.0.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -22,6 +22,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
 </p>
 
+<a href="#neu-in-20">Neu in 2.0</a> ·
 <a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
@@ -38,6 +39,19 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.0
+
+| | |
+|---|---|
+| **Dynamic Island oder MacBook-Notch** | Schwarz, oben in der Mitte, mit Feder-Animationen: Musik mit Cover und Steuerung, Lautstärke und Helligkeit, Laden, Audiogeräte, Bildschirmfotos, Kopieren in „Dateien“, Timer und Stoppuhr, Mikrofon- und Kamera-Punkte, Caps Lock, Fokus und Windows-Benachrichtigungen (dazu Banner oben rechts). Stil und jede Anzeige sind einzeln einstellbar. |
+| **Quasar Intelligence** | Lokal mit dem Modell Quasar-1.0 über Ollama: Schreibwerkzeuge für markierten Text in jeder App (Strg+Alt+W), ein Assistent (zweimal Strg), „Quasar fragen“ in Spotlight, Zusammenfassungen in Quick Look und von mehreren Benachrichtigungen, der leuchtende Bildschirmrand. Nichts geht ins Internet. |
+| **Animationen** | Genie beim Minimieren ins Dock und zurück, Zoom aus dem Dock beim App-Start, „Schreibtisch zeigen“ mit Win+D, Feder-Animationen für Menüs, Spotlight und Kontrollzentrum, Zeiger durch Schütteln finden. |
+| **Dock** | Vergrößerung unter dem Zeiger (einstellbar), Icons ohne Platte in voller Größe, Icons zum Entfernen herausziehen (mit Puff-Wolke), Icons rutschen beim Hinzufügen und Entfernen. |
+| **Dateien** | Quick Look mit der Leertaste, Zusammenfassen von Textdateien, weiches Scrollen mit Gummiband, 14 Fehler behoben. |
+| **Sechs Sprachen** | Englisch (Standard), Deutsch, Russisch, Chinesisch, Hindi und Arabisch (von rechts nach links). |
+| **Updates** | QuasarOS sucht nach neuen Versionen und zeigt „There is a new QuasarOS version available“. „Aktualisieren“ lädt, prüft die Prüfsumme und installiert. |
+| **Stabiler** | Über 40 Fehler aus einer Code-Prüfung behoben, unter anderem: sichere Sicherungsdatei, Neustart nach einem Grafiktreiber-Absturz oder einer neuen Auflösung, Notausgang auch bei einem Hänger. |
 
 ## Installieren
 
@@ -226,6 +240,8 @@ stattdessen den Ordner `data` neben der exe.
 | Win+Shift+3 / Win+Shift+4 | Bildschirmfoto ganz / Bereich |
 | Alt+Rechtsklick auf den Schreibtisch | Windows-Kontextmenü statt Mac-Menü |
 | Strg+Alt+Shift+Q | QuasarOS sofort beenden (Notausgang, funktioniert immer) |
+| Win+D | Schreibtisch zeigen (Fenster fliegen zum Rand) |
+| Maus schütteln | Zeiger kurz vergrößern |
 | Strg+Alt+W | Quasar Intelligence: Schreibwerkzeuge für den markierten Text |
 | Strg zweimal drücken | Quasar-Assistent (nicht in Vollbild-Apps und Spielen) |
 | Tab in Spotlight | Quasar fragen |
