@@ -86,7 +86,8 @@ static bool TryCalc(const std::wstring& q, std::wstring& out) {
     wchar_t buf[64];
     swprintf_s(buf, L"%.10g", v);
     out = buf;
-    if (g.german) for (wchar_t& ch : out) if (ch == L'.') ch = L',';
+    wchar_t dec = DecimalSeparator();
+    if (dec != L'.') for (wchar_t& ch : out) if (ch == L'.') ch = dec;
     return true;
 }
 
@@ -150,6 +151,7 @@ static int Score(const std::wstring& name, const std::wstring& q) {
 }
 
 struct SettingEntry { const wchar_t* de; const wchar_t* en; const wchar_t* uri; };
+// i18n-table: {de, en} pairs below are translated with T()
 static const SettingEntry kSettings[] = {
     {L"WLAN", L"Wi-Fi", L"ms-settings:network-wifi"}, {L"Bluetooth", L"Bluetooth", L"ms-settings:bluetooth"},
     {L"Bildschirm", L"Displays", L"ms-settings:display"}, {L"Ton", L"Sound", L"ms-settings:sound"},
@@ -297,7 +299,7 @@ public:
             int ns = 0;
             for (auto& se : kSettings) {
                 std::wstring name = T(se.de, se.en);
-                if (Score(name, q) < 0 || ns >= 3) continue;
+                if ((Score(name, q) < 0 && Score(se.en, q) < 0) || ns >= 3) continue;   // translated or English name
                 ++ns;
                 Result r;
                 r.section = T(L"Systemeinstellungen", L"System Settings");
@@ -336,7 +338,7 @@ public:
             // Web
             Result w;
             w.section = T(L"Web", L"Web");
-            w.title = std::wstring(T(L"Im Web suchen: „", L"Search the web for “")) + field.text + T(L"“", L"”");
+            w.title = TF(L"Im Web suchen: „%s“", L"Search the web for “%s”", field.text);
             w.subtitle = T(L"Standardbrowser", L"Default browser");
             w.glyph = 2;
             std::wstring qs = field.text;

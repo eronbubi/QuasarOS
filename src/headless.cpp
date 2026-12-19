@@ -6,6 +6,7 @@
 //
 // Script commands (separated by ';'):
 //   frames <n>                 advance animations by n frames of 1/60 s
+//   wait <ms>                  keep running for a while (icons and the app list load meanwhile)
 //   shot <name.png>            save the current picture
 //   dock-move <x> <y> | dock-down <x> <y> | dock-up <x> <y> | dock-leave   (screen pixels)
 //   menu <index>               open a menu bar menu
@@ -15,6 +16,10 @@
 //   fx <genie|genie-out|zoom|fly> <0..1>   a frame of a window animation
 //   update                     the "new version" card
 //   key <vk>                   a key press to the newest visible layer (e.g. 27 = Esc)
+//   lang <en|de|ru|zh|hi|ar>   switch the UI language at run time (saved like the settings do)
+//   langmenu                   open the language pop-up of the settings window (General page)
+//   island <tokens> | island-move/-down/-up <x> <y> | island-leave | island-outside | island-copy <text> ...
+//                              Dynamic Island (see IslandHeadlessCommand in island.cpp)
 //   Quasar Intelligence (aidemo.cpp; actions are only logged):
 //   glow on|off | writing <text> | writing-run <action> | assistant <question> | ai-wait <seconds>
 #include "shell.h"
@@ -23,12 +28,14 @@
 #include "menubar.h"
 #include "dock.h"
 #include "windowfx.h"
+#include "island.h"
 #include "ai.h"
 #include <sstream>
 
 namespace q {
 
 void HeadlessUpdateCard();   // update.cpp
+void SettingsTestAction(const std::wstring& action);   // settings.cpp
 
 static void Frames(int n) {
     for (int i = 0; i < n; ++i) {
@@ -98,6 +105,12 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         auto rest = [&] { std::wstring r; std::getline(ws, r); if (!r.empty() && r[0] == L' ') r.erase(0, 1); return r; };
         auto local = [&](float sx, float sy, float& lx, float& ly) { lx = sx - dock->x; ly = sy - dock->y; };
         if (op == L"frames") { int n = 1; ws >> n; Frames(n); }
+        else if (op == L"wait") {   // lets background work finish (icons, app list)
+            int ms = 0;
+            ws >> ms;
+            double end = NowSeconds() + ms / 1000.0;
+            while (NowSeconds() < end) Frames(1);
+        }
         else if (op == L"shot") {
             std::wstring name = rest();
             bool ok = Shot(outDir + L"\\" + name);
@@ -121,6 +134,11 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"settings") OpenSettings(rest());
         else if (op == L"fx") { std::wstring kind; float p = 0.5f; ws >> kind >> p; fx::DebugFrame(kind, p); }
         else if (op == L"update") HeadlessUpdateCard();
+        else if (op == L"lang") SettingsTestAction(L"lang:" + rest());
+        else if (op == L"langmenu") SettingsTestAction(L"langmenu");
+        else if (op.rfind(L"island", 0) == 0) {   // Dynamic Island
+            if (!IslandHeadlessCommand(op, rest())) { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
+        }
         else if (AiHeadlessCommand(op, rest(), fails)) {}   // Quasar Intelligence (ai.h)
         else { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
     }

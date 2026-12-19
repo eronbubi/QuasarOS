@@ -721,8 +721,8 @@ static std::vector<MenuItem> ItemMenu(std::shared_ptr<DeskInfo> info) {
     m.push_back(Act(T(L"Alias erzeugen", L"Make Alias"), [info] { MakeAlias(info); }));
     m.push_back(MenuItem::Sep());
     std::wstring n = std::to_wstring(info->sel.size());
-    std::wstring copyText = single ? (g.german ? L"„" + info->sel[0].name + L"“ kopieren" : L"Copy “" + info->sel[0].name + L"”")
-                                   : (g.german ? n + L" Objekte kopieren" : L"Copy " + n + L" Items");
+    std::wstring copyText = single ? TF(L"„%s“ kopieren", L"Copy “%s”", info->sel[0].name)
+                                   : TF(L"%s Objekte kopieren", L"Copy %s Items", n);
     m.push_back(Act(copyText, [info] { CopyToClipboard(info); }, !canCopy));
     m.push_back(MenuItem::Sep());
     m.push_back(more);

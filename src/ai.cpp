@@ -353,7 +353,9 @@ std::wstring AiDetectLanguage(const std::wstring& text) {
         if (score > bestScore) { bestScore = score; best = i; }
     }
     if (best >= 0) return langs[best].name;
-    return g.german ? L"German" : L"English";
+    static const wchar_t* ui[] = {L"English", L"German", L"Russian", L"Chinese", L"Hindi", L"Arabic"};   // order of Lang
+    int li = (int)g.lang;
+    return li >= 0 && li < (int)(sizeof(ui) / sizeof(ui[0])) ? ui[li] : L"English";
 }
 
 // ---- Chat -------------------------------------------------------------------------
@@ -613,7 +615,7 @@ IDWriteTextFormat* AiWrapFont(float size, bool mono, Weight w) {
     std::wstring fam = mono ? L"Cascadia Mono" : UiFontFamily();
     ComPtr<IDWriteTextFormat> f;
     gfx.dw->CreateTextFormat(fam.c_str(), nullptr, fw, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size,
-                             g.german ? L"de-de" : L"en-us", &f);
+                             LocaleName(), &f);
     if (!f && mono)
         gfx.dw->CreateTextFormat(L"Consolas", nullptr, fw, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"en-us", &f);
     if (f) {

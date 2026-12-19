@@ -1,4 +1,4 @@
-// QuasarOS - macOS window animations on a click-through overlay:
+﻿// QuasarOS - macOS window animations on a click-through overlay:
 //   Genie when a window is minimised into the Dock (and back out of it),
 //   a zoom from the Dock icon when an app opens,
 //   "Show Desktop" (Win+D): all windows fly to the screen edges and back.
@@ -104,7 +104,7 @@ public:
     }
     void start(Anim a) {
         if (!ensure()) { if (a.done) a.done(); return; }
-        a.t0 = NowSeconds();
+        if (a.t0 == 0) a.t0 = NowSeconds();   // tests start an animation part-way through
         anims.push_back(std::move(a));
         if (!visible()) {
             if (std::find(shell.layers.begin(), shell.layers.end(), (Layer*)this) == shell.layers.end()) shell.add(this);
@@ -152,7 +152,7 @@ public:
         D2D1_SIZE_F bs = a.shot.bmp->GetSize();
         float fh = from.bottom - from.top, th = to.bottom - to.top;
         bool down = to.top >= from.top;   // the Dock is below the window (usual case)
-        int N = std::clamp((int)(fh / S(6)), 24, 140);
+        int N = std::clamp((int)(fh / S(2.5f)), 32, 320);   // thin strips: smooth curved sides
         auto pos = [&](float v, float& yy, float& l, float& r) {
             float lead = down ? v : 1.0f - v;   // edge nearest to the Dock moves first
             float q = std::clamp((p - 0.45f * (1.0f - lead)) / 0.55f, 0.0f, 1.0f);
@@ -169,7 +169,7 @@ public:
             pos(v0, y0, l0, r0);
             pos(v1, y1, l1, r1);
             if (y1 - y0 < 0.05f) continue;
-            D2D1_RECT_F dst = D2D1::RectF((l0 + l1) / 2, y0, (r0 + r1) / 2, y1 + 0.6f);   // tiny overlap: no seams
+            D2D1_RECT_F dst = D2D1::RectF((l0 + l1) / 2, y0, (r0 + r1) / 2, y1 + 1.0f);   // small overlap: no seams
             D2D1_RECT_F src = D2D1::RectF(0, v0 * bs.height, bs.width, v1 * bs.height);
             dc->DrawBitmap(a.shot.bmp.Get(), &dst, alpha, D2D1_INTERPOLATION_MODE_LINEAR, &src, nullptr);
         }

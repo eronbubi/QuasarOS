@@ -151,6 +151,24 @@ void PopupMenu::draw(ID2D1DeviceContext* dc) {
         }
         D2D1_COLOR_F c = hot ? Rgba(1, 1, 1, a) : it.header ? sub : it.disabled ? dim : label;
         IDWriteTextFormat* f = Font(it.header ? S(11) : S(13), it.header ? Weight::Semibold : Weight::Regular);
+        if (IsRtl()) {
+            // Arabic: mirrored rows like macOS (check mark and text on the right, shortcuts and arrows on the left).
+            float R = m + menuW_;
+            if (it.checked) DrawText(dc, L"\u2713", Font(S(12), Weight::Semibold), D2D1::RectF(R - S(24), top, R - S(10), top + r.h), c);
+            DrawTextRight(dc, it.text, f, D2D1::RectF(m + S(14), top, R - (it.header ? S(14) : S(26)), top + r.h), c, true);
+            if (!it.shortcut.empty()) {
+                auto* sf = Font(S(13));
+                float sw = MeasureText(it.shortcut, sf).width;
+                DrawText(dc, it.shortcut, sf, D2D1::RectF(m + S(10), top, m + S(14) + sw, top + r.h), hot ? c : (it.disabled ? dim : sub));
+            }
+            if (!it.sub.empty()) {
+                float cx = m + S(16), cy = top + r.h / 2;
+                auto* b = Brush(dc, hot ? c : sub);
+                dc->DrawLine(D2D1::Point2F(cx + S(3), cy - S(4)), D2D1::Point2F(cx - S(1), cy), b, S(1.6f));
+                dc->DrawLine(D2D1::Point2F(cx - S(1), cy), D2D1::Point2F(cx + S(3), cy + S(4)), b, S(1.6f));
+            }
+            continue;
+        }
         if (it.checked) DrawText(dc, L"\u2713", Font(S(12), Weight::Semibold), D2D1::RectF(m + S(10), top, m + S(24), top + r.h), c);
         DrawText(dc, it.text, f, D2D1::RectF(m + (it.header ? S(14) : S(26)), top, m + menuW_ - S(14), top + r.h), c, true);
         if (!it.shortcut.empty()) {
@@ -177,7 +195,8 @@ void PopupMenu::openSub(int index) {
     float m = Margin();
     float rowY = 0;
     for (auto& r : rows_) if (r.index == index) rowY = r.y;
-    child_->open(items_[index].sub, x + (int)(m + menuW_ - S(4)), y + (int)(m + rowY - S(5)));
+    if (IsRtl()) child_->open(items_[index].sub, x + (int)(m + S(4)), y + (int)(m + rowY - S(5)), nullptr, true);   // opens to the left
+    else child_->open(items_[index].sub, x + (int)(m + menuW_ - S(4)), y + (int)(m + rowY - S(5)));
 }
 
 void PopupMenu::onMouseMove(float mx, float my) {

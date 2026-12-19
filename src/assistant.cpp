@@ -8,6 +8,7 @@
 #include "shell.h"
 #include "dock.h"
 #include "system.h"
+#include "island.h"
 #include "textfield.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -395,7 +396,8 @@ static std::wstring Execute(const AiAction& a) {
         Log(L"assistant: timer %d s \"%s\"%s", secs, a.arg.c_str(), g_aiDryRun ? L" (dry run)" : L"");
         if (!g_aiDryRun) {
             if (AiTimerHook) AiTimerHook(secs, a.arg);
-            else {
+            else if (g.shellRunning && SettingI(L"islandOn", 1) && SettingI(L"islandTimer", 1)) IslandStartTimer(secs, a.arg);
+            else {   // Dynamic Island switched off: a small built-in timer
                 UINT_PTR id = SetTimer(nullptr, 0, (UINT)secs * 1000, FallbackTimerProc);
                 if (id) g_timers[id] = a.arg;
             }

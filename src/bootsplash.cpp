@@ -139,11 +139,12 @@ static void Update(const SplashWin& s, ID2D1Factory* d2d, IDWriteFactory* dw, IW
     ComPtr<ID2D1SolidColorBrush> br;
     if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bmp.Get(), rp, &rt)) &&
         SUCCEEDED(dw->CreateTextFormat(s.h.family, nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                       s.h.fontSize, g.german ? L"de-de" : L"en-us", &f)) &&
+                                       s.h.fontSize, LocaleName(), &f)) &&
         SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(s.h.clockColor[0], s.h.clockColor[1], s.h.clockColor[2], s.h.clockColor[3]), &br))) {
         f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        if (IsRtl()) f->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
         std::wstring t = ClockText(SettingI(L"clockWeekday", 1) != 0, SettingI(L"clockDate", 1) != 0, SettingI(L"clockSeconds", 0) != 0);
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         rt->BeginDraw();

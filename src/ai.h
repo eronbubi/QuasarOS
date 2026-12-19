@@ -79,8 +79,8 @@ void AiToggleAssistant();             // Ctrl, Ctrl
 void AiCloseAll();
 void AiOnGlobalClick(POINT p);        // closes AI panels on a click elsewhere
 
-// Timer action of the assistant. The shell wires this to the Dynamic Island
-// (IslandStartTimer); until then a small built-in fallback timer is used.
+// Timer action of the assistant: optional override. Without it the timer runs in the Dynamic
+// Island (IslandStartTimer) when the island and its timer are on, else in a small built-in timer.
 extern std::function<void(int seconds, const std::wstring& label)> AiTimerHook;
 
 // Developer mode: no actions are executed, they are only written to the log.

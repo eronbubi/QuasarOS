@@ -192,6 +192,7 @@ hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
 | Kontrollzentrum | WLAN/Ethernet, Bluetooth, Fokus, Hell/Dunkel, Bildschirmhelligkeit (DDC/CI, wenn der Monitor es kann), Lautstärke, „Wird gespielt" mit Zurück/Play/Weiter. |
 | Bildschirmfotos | Win+Shift+3 (ganzer Bildschirm), Win+Shift+4 (Bereich). Dateien landen auf dem Schreibtisch („Bildschirmfoto … um …"). |
 | Aussehen | Mac-Mauszeiger (nur für die Sitzung), eigenes Hintergrundbild im macOS-27-Stil, optional Sperrbildschirm-Bild. |
+| Dynamic Island | Schwarze Form oben in der Mitte, wahlweise als schwebende Insel (iPhone 18 Pro) oder als MacBook-Notch. Sie verformt sich mit Federanimation: Musik (Cover und Pegel, gross mit Titel, Fortschritt, Zurück/Play/Weiter), Lautstärke (die Lautstärketasten zeigen den Pegel hier statt im Windows-Fenster), Helligkeit, Laden, neues Audiogerät, Bildschirmfoto (dazu Vorschau unten rechts), Kopieren in „Dateien“, Timer und Stoppuhr, Mikrofon/Kamera in Benutzung, Feststelltaste, Fokus, Windows-Mitteilungen (auch als Banner oben rechts). Klick öffnet die grosse Ansicht, Esc oder ein Klick daneben schliesst sie. Alles einzeln abschaltbar unter Einstellungen → Dynamic Island. |
 | Quasar Intelligence | Wie Apple Intelligence, aber komplett lokal über [Ollama](https://ollama.com) mit dem Modell `hf.co/Convergent-ch/Quasar-1.0` (0.8B, etwa 800 MB). **Schreibwerkzeuge** (Strg+Alt+W auf markiertem Text in jeder App): Korrekturlesen, Umschreiben, Freundlich, Professionell, Prägnant, Zusammenfassung, Kernpunkte, Liste, Tabelle oder eine eigene Anweisung; „Ersetzen“ setzt das Ergebnis an die Stelle der Markierung, die Zwischenablage bleibt erhalten. **Assistent** (Strg zweimal drücken): Glasleiste unten mit Verlauf, öffnet Apps, stellt Timer, schaltet Hell/Dunkel und die Lautstärke. **Spotlight**: „Quasar fragen“ bei Fragen oder mit Tab, die Antwort erscheint direkt im Panel. Während das Modell schreibt, läuft ein Regenbogen-Leuchten um den Bildschirmrand. Antwortet in der Sprache des Textes. |
 
 </details>
@@ -318,6 +319,7 @@ Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten 
 | `--hello-test <s>` | Zeigt den Startbildschirm für s Sekunden |
 | `--hello-png <datei>` | Speichert den fertigen Startbildschirm als Bild |
 | `--hello-font <name>`, `--hello-skew <grad>`, `--hello-look <röhre> <milchig> <höhe>` | Schrift, Neigung und Glas des Startbildschirms ausprobieren |
+| `--island-demo <a,b,…>` | Nur die Dynamic Island mit Beispieldaten (sichtbar, ohne Shell): `island`/`notch`, `music`, `volume`, `timer`, `notify`, `expanded`, … (Liste in `island.cpp`); `live` liest echte Quellen. Unsichtbar testen: `--headless "island notch,music,expanded; shot a.png" <ordner>` |
 | `--ai-demo rules\|keytest\|lang\|status\|pull\|bench\|summarize "<text>"` | Quasar Intelligence ohne Fenster prüfen, Ergebnisse im Log |
 | `--headless "glow on; writing <text>; writing-run professional; ai-wait 30; shot a.png" <ordner>` | Quasar Intelligence offscreen: `glow on\|off`, `writing`, `writing-run <aktion>`, `assistant <frage>`, `ai-wait <s>` |
 

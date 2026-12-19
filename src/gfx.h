@@ -36,6 +36,18 @@ std::wstring UiFontFamily();
 D2D1_SIZE_F MeasureText(const std::wstring& s, IDWriteTextFormat* f, float maxW = 10000.0f);
 void DrawText(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
               const D2D1_COLOR_F& c, bool clip = false);
+// Same, but aligned to the right edge of r (mirrored layouts for Arabic).
+void DrawTextRight(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+                   const D2D1_COLOR_F& c, bool clip = false);
+// Arabic UI: the first strong character of s is right-to-left (false in all other languages).
+bool StartsRtl(const std::wstring& s);
+// Mirrored layouts (Arabic): draw with MirrorTransform(layer width) as world transform and call
+// SetTextMirror(true, width) meanwhile; DrawText and DrawBitmapUnmirrored then put text and
+// pictures at the mirrored place without mirroring them.
+D2D1_MATRIX_3X2_F MirrorTransform(float width);
+void SetTextMirror(bool on, float width);
+bool TextMirrored();
+void DrawBitmapUnmirrored(ID2D1DeviceContext* dc, ID2D1Bitmap* bmp, const D2D1_RECT_F& r, float opacity = 1.0f);
 
 // ---- Brushes ------------------------------------------------------------
 ID2D1SolidColorBrush* Brush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c);

@@ -60,11 +60,16 @@ enum KeyAction : int {
 
 namespace q {
 
+// UI languages (setting "language" in settings.ini: en | de | ru | zh | hi | ar). English is the default.
+enum class Lang : int { en, de, ru, zh, hi, ar };
+constexpr int kLangCount = 6;
+
 // ---- Global state -------------------------------------------------------
 struct Globals {
     HINSTANCE inst = nullptr;
     HWND mainWnd = nullptr;        // hidden message window
-    bool german = true;            // UI language
+    Lang lang = Lang::en;          // UI language (see SetLanguage)
+    bool german = false;           // lang == Lang::de (kept for older code: prefer T())
     bool dark = false;             // system dark mode
     float scale = 1.0f;            // DPI scale of the primary monitor
     RECT monitor{};                // primary monitor rect (physical pixels)
@@ -84,7 +89,29 @@ extern Globals g;
 inline float S(float v) { return v * g.scale; }   // design px -> physical px
 inline int Si(float v) { return (int)std::lround(v * g.scale); }
 
-inline const wchar_t* T(const wchar_t* de, const wchar_t* en) { return g.german ? de : en; }
+// UI text: German and English are written at the call site, Russian, Chinese, Hindi and Arabic
+// come from the translation table in i18n_table.inc (looked up by the English text, English if missing).
+const wchar_t* Translate(const wchar_t* de, const wchar_t* en);
+inline const wchar_t* T(const wchar_t* de, const wchar_t* en) {
+    if (g.lang == Lang::de) return de;
+    if (g.lang == Lang::en) return en;
+    return Translate(de, en);
+}
+// Translated text with "%s" replaced by arg (word order differs between languages).
+std::wstring TF(const wchar_t* de, const wchar_t* en, const std::wstring& arg);
+std::wstring TF2(const wchar_t* de, const wchar_t* en, const std::wstring& a, const std::wstring& b);
+
+// ---- Languages (i18n.cpp) ----
+const wchar_t* LangCode(Lang l);                  // "en", "de", ...
+const wchar_t* LangNativeName(Lang l);            // "English", "Deutsch", "Русский", ...
+Lang LangFromCode(const std::wstring& code);      // unknown -> English
+const wchar_t* LocaleName();                      // BCP 47 name of the UI language: en-US, de-DE, ru-RU, zh-CN, hi-IN, ar-SA
+inline bool IsRtl() { return g.lang == Lang::ar; }
+void SetLanguage(Lang l);                         // sets g.lang (and g.german); does not save or redraw
+Lang SavedLanguage();                             // setting "language" (English when not set)
+std::wstring LocalClockText(const SYSTEMTIME& st, bool weekday, bool date, bool seconds);   // menu bar clock
+std::wstring ScreenshotFileName(const SYSTEMTIME& st);   // "Screenshot 2026-12-19 at 21.18.05.png"
+wchar_t DecimalSeparator();
 
 void Log(const wchar_t* fmt, ...);
 // Guards every load-change-save of backup.ini (UI thread, apply thread, settings).
@@ -133,6 +160,8 @@ void RunInBackground(std::function<void()> f, bool sta = false);
 std::wstring SettingsPath();
 int SettingI(const wchar_t* key, int def);
 void SetSettingI(const wchar_t* key, int v);
+std::wstring SettingS(const wchar_t* key, const std::wstring& def = L"");
+void SetSettingS(const wchar_t* key, const std::wstring& v);
 
 double NowSeconds();
 bool IsDarkModeSystem();

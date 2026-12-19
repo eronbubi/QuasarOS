@@ -1,10 +1,11 @@
-// QuasarOS - entry point.
+﻿// QuasarOS - entry point.
 #include "layer.h"
 #include "update.h"
 #include "capture.h"
 #include "snapshot.h"
 #include "menubar.h"
 #include "system.h"
+#include "island.h"
 #include <shellscalingapi.h>
 #include <thread>
 
@@ -75,6 +76,7 @@ struct Args {
     std::vector<std::pair<std::wstring, float>> sets;
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
+    std::wstring islandDemo;    // --island-demo <scenario>: only the Dynamic Island layers (developer)
     // Quasar Intelligence developer flag (no window): --ai-demo <scenario> ["text"] [--ai-option x]
     std::wstring aiDemo, aiText, aiOption;
 };
@@ -93,6 +95,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_Q_OPENSETTINGS: OpenSettings(); return 0;
+    case WM_COPYDATA:   // copy progress from Dateien -> Dynamic Island
+        if (IslandHandleCopyData(wp, lp)) return TRUE;
+        break;
     case WM_TIMER:
         if (wp == kSnapTimer) {
             KillTimer(h, kSnapTimer);
@@ -149,7 +154,7 @@ static void InitGlobals() {
             CreateDirectoryW(g.dataDir.c_str(), nullptr);
         }
     }
-    g.german = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
+    SetLanguage(SavedLanguage());   // setting "language", English unless chosen in the settings
     g.dark = IsDarkModeSystem();
     g.accent = std::clamp(SettingI(L"accent", 0), 0, kAccentCount - 1);
     HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -199,6 +204,7 @@ static void ParseArgs() {
         else if (a == L"--quit-after" && i + 1 < argc) args.quitAfter = _wtof(argv[++i]);
         else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
         else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
+        else if (a == L"--island-demo" && i + 1 < argc) args.islandDemo = argv[++i];
         else if (a == L"--ai-demo" && i + 1 < argc) {
             args.aiDemo = argv[++i];
             if (i + 1 < argc && wcsncmp(argv[i + 1], L"--", 2) != 0) args.aiText = argv[++i];
@@ -229,13 +235,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!gfx.init() || !glass.init()) return 4;
         glassParams.load();
         WNDCLASSEXW hc{sizeof(hc)};
-        hc.lpfnWndProc = DefWindowProcW; hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
+        hc.lpfnWndProc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            if (msg == WM_Q_CALL) {   // results of background work (icons, app list)
+                auto* f = (std::function<void()>*)lp;
+                if (f) { (*f)(); delete f; }
+                return 0;
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        };
+        hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
         RegisterClassExW(&hc);
         g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, hc.lpszClassName, L"QuasarOS headless", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
         std::wstring bg = args.headlessBackground.empty() ? sys::QuasarWallpaperFile() : args.headlessBackground;
         int rc = RunHeadless(args.headlessScript, args.headlessOut, bg);
-        gfx.wic.Reset();   // COM object: release before CoUninitialize
-        CoUninitialize();
+        // Nothing to clean up that matters; skip teardown of half-used objects.
+        TerminateProcess(GetCurrentProcess(), (UINT)rc);
         return rc;
     }
     if (args.helloTest > 0) {
@@ -261,7 +275,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             PostMessageW(other, WM_Q_OPENSETTINGS, 0, 0);
             return 0;
         }
-    } else if (args.aiDemo.empty()) {   // AI demos run next to a normal QuasarOS
+    } else if (args.aiDemo.empty() && args.islandDemo.empty()) {   // developer demos run next to a normal QuasarOS
         mutex = CreateMutexW(nullptr, TRUE, L"Local\\QuasarOS.Shell");
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log(L"already running"); return 0; }
     }
@@ -303,7 +317,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
     if (args.lab) g.autostart = AutostartEnabled();   // the settings page shows the cached value
-    bool ok = !args.aiDemo.empty() ? AiDemoStart(args.aiDemo, args.aiText, args.aiOption) : args.lab ? RunLab() : StartShell();
+    bool ok = !args.aiDemo.empty() ? AiDemoStart(args.aiDemo, args.aiText, args.aiOption)
+            : !args.islandDemo.empty() ? IslandDemo(args.islandDemo) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
         HelloFinish(false);

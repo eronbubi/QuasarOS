@@ -198,25 +198,12 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
 }
 
 // ---- Offscreen test script commands (--headless) -------------------------------------------------
-// In headless mode the main window has no handler for PostToMain: run those calls here.
-static WNDPROC g_prevMainProc = nullptr;
-static LRESULT CALLBACK HeadlessMainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_Q_CALL) {
-        auto* f = (std::function<void()>*)lp;
-        if (f) { (*f)(); delete f; }
-        return 0;
-    }
-    return CallWindowProcW(g_prevMainProc, h, msg, wp, lp);
-}
-
 static int g_glowKey;
 
 bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails) {
     static const wchar_t* ops[] = {L"glow", L"writing", L"writing-run", L"assistant", L"ai-wait"};
     if (std::find_if(std::begin(ops), std::end(ops), [&](const wchar_t* o) { return op == o; }) == std::end(ops)) return false;
     g_aiDryRun = true;   // headless tests never open apps or change Windows settings
-    if (!g_prevMainProc && g.mainWnd)
-        g_prevMainProc = (WNDPROC)SetWindowLongPtrW(g.mainWnd, GWLP_WNDPROC, (LONG_PTR)HeadlessMainProc);
     RECT m = g.monitor;
     int cx = (m.left + m.right) / 2, cy = (m.top + m.bottom) / 2;
     if (op == L"glow") GlowSet(&g_glowKey, rest != L"off");
