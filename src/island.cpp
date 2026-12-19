@@ -1019,6 +1019,19 @@ void OnPrivacy(const std::vector<std::wstring>& mic, const std::vector<std::wstr
 }
 
 void OnNotification(const NotifyItem& n, bool popup) {
+    // Apps that replace a toast (same text again) show up once, not every time.
+    static std::map<std::wstring, double> lastPopup;
+    std::wstring key = n.aumid + L"|" + n.app + L"|" + n.title + L"|" + n.text;
+    double now = NowSeconds();
+    if (lastPopup.size() > 200) lastPopup.clear();
+    if (popup) {
+        auto f = lastPopup.find(key);
+        if (f != lastPopup.end() && now - f->second < 30) popup = false;
+        else lastPopup[key] = now;
+    }
+    st.recent.erase(std::remove_if(st.recent.begin(), st.recent.end(), [&](const NotifyItem& r) {
+        return r.app == n.app && r.title == n.title && r.text == n.text;
+    }), st.recent.end());
     st.recent.push_front(n);
     while (st.recent.size() > 8) st.recent.pop_back();
     if (!opt.on || !opt.notify) return;
