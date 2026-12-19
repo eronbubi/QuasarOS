@@ -8,8 +8,8 @@ Hindi, Arabic). English texts are found in
   - tables of {L"de", L"en", ...} pairs that follow a "// i18n-table" comment.
 Table entries are keyed by the English text; a key "de:<German text>" overrides one call site
 whose English text has two meanings.
-It also warns about table entries with an empty text or a different number of "%s" than the
-English text, duplicate table entries, and code that still switches on g.german.
+It also warns about table entries with an empty text or other printf placeholders (%s, %d, %%)
+than the English text, duplicate table entries, and code that still switches on g.german.
 
 Usage:
   python tools/i18n-check.py            # report, exit code 1 if anything is missing
@@ -29,6 +29,7 @@ CALL_RE = re.compile(r'(?<![A-Za-z0-9_])(?:T|TF|TF2|sc|fail)\s*\(\s*' + LIT + r'
 PAIR_RE = re.compile(r'\{\s*' + LIT + r'\s*,\s*' + LIT)
 ENTRY_RE = re.compile(r'\{\s*' + r'\s*,\s*'.join([LIT] * 5) + r'\s*\}')
 GERMAN_RE = re.compile(r'\bg\.german\b')
+FMT_RE = re.compile(r'%[-+ #0-9.]*[a-zA-Z%]')   # printf placeholders (%s, %d, %%) must stay in order
 
 
 def unescape(s):
@@ -147,8 +148,8 @@ def main():
         for lang, t in zip(langs, tr):
             if not t:
                 problems.append(f'i18n_table.inc:{line}: "{en}" has no {lang} text')
-            elif t.count('%s') != en.count('%s'):
-                problems.append(f'i18n_table.inc:{line}: "{en}" {lang} text has {t.count("%s")} %s, English {en.count("%s")}')
+            elif FMT_RE.findall(t) != FMT_RE.findall(en):
+                problems.append(f'i18n_table.inc:{line}: "{en}" {lang} text has the placeholders {FMT_RE.findall(t)}, English {FMT_RE.findall(en)}')
 
     missing = sorted(en for en in found if en not in table and en.strip())
     print(f'{len(found)} English texts in src/, {len(table)} table entries, {len(missing)} missing')
