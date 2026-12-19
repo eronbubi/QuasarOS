@@ -637,9 +637,27 @@ float AiTextHeight(const std::wstring& s, IDWriteTextFormat* f, float width) {
     return m.height;
 }
 
+// Text mostly in a right-to-left script (Arabic, Hebrew).
+static bool MostlyRtl(const std::wstring& s) {
+    int rtl = 0, ltr = 0;
+    for (wchar_t ch : s) {
+        if ((ch >= 0x590 && ch <= 0x8FF) || (ch >= 0xFB1D && ch <= 0xFDFF) || (ch >= 0xFE70 && ch <= 0xFEFF)) ++rtl;
+        else if (iswalpha(ch)) ++ltr;
+    }
+    return rtl > ltr;
+}
+
 void AiDrawWrapped(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r, const D2D1_COLOR_F& c) {
     if (!f || s.empty()) return;
-    dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, Brush(dc, c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    if (!MostlyRtl(s)) {
+        dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, Brush(dc, c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        return;
+    }
+    ComPtr<IDWriteTextLayout> l;
+    if (FAILED(gfx.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, std::max(1.0f, r.right - r.left), std::max(1.0f, r.bottom - r.top), &l)))
+        return;
+    l->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);   // starts at the right edge
+    dc->DrawTextLayout(D2D1::Point2F(r.left, r.top), l.Get(), Brush(dc, c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void AiDrawSparkle(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c) {
