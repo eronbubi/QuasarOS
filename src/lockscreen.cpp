@@ -28,21 +28,34 @@ bool ApplyLockScreenPicture(const std::wstring& picture) {
     using namespace winrt::Windows::Storage;
     using namespace winrt::Windows::System::UserProfile;
     return RunMta([&] {
-        KeyFile k;
-        k.load(BackupFile());
-        if (!k.has(L"lock.changed")) {
+        bool changed;
+        {
+            std::lock_guard<std::recursive_mutex> bg(BackupMutex());
+            KeyFile k;
+            k.load(BackupFile());
+            changed = k.has(L"lock.changed");
+        }
+        if (!changed) {
             // Copy the current picture so it can be put back even if Windows deletes its cache.
+            // The slow part runs without holding the backup lock.
             auto stream = LockScreen::GetImageStream();
             std::wstring copy = g.dataDir + L"\\lockscreen-backup.jpg";
+            bool copied = false;
             if (stream) {
                 auto folder = StorageFolder::GetFolderFromPathAsync(g.dataDir).get();
                 auto file = folder.CreateFileAsync(L"lockscreen-backup.jpg", CreationCollisionOption::ReplaceExisting).get();
                 auto out = file.OpenAsync(FileAccessMode::ReadWrite).get();
                 winrt::Windows::Storage::Streams::RandomAccessStream::CopyAndCloseAsync(stream.GetInputStreamAt(0), out.GetOutputStreamAt(0)).get();
-                k.set(L"lock.backup", copy);
+                copied = true;
             }
-            k.seti(L"lock.changed", 1);
-            k.save(BackupFile());
+            std::lock_guard<std::recursive_mutex> bg(BackupMutex());
+            KeyFile k;
+            k.load(BackupFile());
+            if (!k.has(L"lock.changed")) {
+                if (copied) k.set(L"lock.backup", copy);
+                k.seti(L"lock.changed", 1);
+                k.save(BackupFile());
+            }
         }
         auto f = StorageFile::GetFileFromPathAsync(picture).get();
         LockScreen::SetImageFileAsync(f).get();

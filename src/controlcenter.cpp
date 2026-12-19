@@ -107,7 +107,7 @@ public:
 
     void init() {
         create(L"QuasarOS Control Center", true);
-        appear.stiffness = 700; appear.damping = 50;
+        appear.stiffness = 520; appear.damping = 32;
         shell.add(this);
     }
 
@@ -169,6 +169,8 @@ public:
 
     bool animating() const override { return !appear.settled(); }
     void update(float dt) override { appear.step(dt); }
+    float appearScale() const override { return 0.94f + 0.06f * appear.x; }
+    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w, 0); }   // grows from the menu bar icon
 
     void glassShapes(std::vector<GlassShape>& out) override {
         float a = std::clamp(appear.x, 0.0f, 1.0f);

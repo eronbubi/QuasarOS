@@ -286,7 +286,7 @@ ComPtr<ID2D1Bitmap> BitmapFromHBITMAP(ID2D1DeviceContext* dc, HBITMAP hb) {
     return bmp;
 }
 
-struct IconEntry { ComPtr<ID2D1Bitmap> bmp; bool tried = false; };
+struct IconEntry { ComPtr<ID2D1Bitmap> bmp; bool tried = false; double failedAt = 0; };
 static std::map<std::wstring, IconEntry> g_icons;
 static uint64_t g_iconGen = 0;   // results of a cleared cache are dropped
 
@@ -333,6 +333,7 @@ static void IconWorker() {
             if (job.gen != g_iconGen) return;
             auto& e = g_icons[job.key];
             e.tried = true;
+            if (px->empty()) e.failedAt = NowSeconds();   // tried again later (shell not ready yet)
             if (!px->empty() && gfx.dc) {
                 D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
                 gfx.dc->CreateBitmap(D2D1::SizeU(w, h), px->data(), w * 4, bp, &e.bmp);
@@ -346,8 +347,13 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
     // Round size up to a few buckets so the cache stays small.
     int bucket = sizePx <= 32 ? 32 : sizePx <= 64 ? 64 : sizePx <= 128 ? 128 : 256;
     std::wstring key = path + L"|" + std::to_wstring(bucket);
+    // Keep the cache bounded (Spotlight shows icons of many files over days).
+    if (g_icons.size() > 800) ClearIconCache();
     auto& e = g_icons[key];
-    if (e.tried) return e.bmp.Get();
+    if (e.tried) {
+        if (e.bmp || e.failedAt == 0 || NowSeconds() - e.failedAt < 30) return e.bmp.Get();
+        e.failedAt = 0;   // failed half a minute ago: try once more
+    }
     e.tried = true;   // stays "tried" while loading; the result fills in e.bmp
     {
         std::lock_guard<std::mutex> l(g_iconMx);
@@ -362,23 +368,16 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
 }
 
 void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity) {
-    float w = r.right - r.left;
-    // macOS icon grid: body is ~80% of the tile, corner radius ~22.5% of the body.
-    float body = w * 0.86f;
-    float ox = r.left + (w - body) / 2, oy = r.top + (w - body) / 2;
-    D2D1_RECT_F br = RectF(ox, oy, body, body);
-    float rad = body * 0.225f;
-    // Soft contact shadow under the plate.
-    D2D1_RECT_F sh = RectF(ox, oy + body * 0.025f, body, body);
-    FillSquircle(dc, sh, rad, Rgba(0, 0, 0, 0.18f * opacity));
-    FillSquircle(dc, br, rad, g.dark ? Hex(0x3A3A3C, opacity) : Hex(0xF5F5F7, opacity));
-    StrokeSquircle(dc, br, rad, g.dark ? Rgba(1, 1, 1, 0.10f * opacity) : Rgba(0, 0, 0, 0.08f * opacity), std::max(1.0f, S(0.75f)));
-    ID2D1Bitmap* bmp = IconFor(dc, path, (int)(body * 0.7f));
-    if (bmp) {
-        float isz = body * 0.64f;
-        D2D1_RECT_F ir = RectF(ox + (body - isz) / 2, oy + (body - isz) / 2, isz, isz);
-        dc->DrawBitmap(bmp, ir, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    }
+    // The app's own icon in full size, like on macOS: no plate, frame or shadow added.
+    float w = r.right - r.left, h = r.bottom - r.top;
+    ID2D1Bitmap* bmp = IconFor(dc, path, (int)std::max(w, h));
+    if (!bmp) return;
+    D2D1_SIZE_F bs = bmp->GetSize();
+    if (bs.width <= 0 || bs.height <= 0) return;
+    float k = std::min(w / bs.width, h / bs.height);
+    float iw = bs.width * k, ih = bs.height * k;
+    D2D1_RECT_F ir = D2D1::RectF(r.left + (w - iw) / 2, r.top + (h - ih) / 2, r.left + (w + iw) / 2, r.top + (h + ih) / 2);
+    dc->DrawBitmap(bmp, &ir, opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
 }
 
 bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pitch) {

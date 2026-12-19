@@ -12,6 +12,8 @@ namespace q {
 class Capture {
 public:
     bool start(HWND notify);
+    // Offscreen tests: a fixed picture stands in for the screen (no Desktop Duplication).
+    bool loadStatic(const std::wstring& png);
     void stop();
     // UI thread: screen rects that changed since the last call. Returns false if nothing changed.
     bool takeDirty(std::vector<RECT>& rects, bool& all);

@@ -21,6 +21,29 @@ bool Capture::start(HWND notify) {
     return true;
 }
 
+bool Capture::loadStatic(const std::wstring& png) {
+    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    ComPtr<IWICFormatConverter> cv;
+    ComPtr<IWICBitmapScaler> sc;
+    int W = g.monitor.right - g.monitor.left, H = g.monitor.bottom - g.monitor.top;
+    if (FAILED(gfx.wic->CreateDecoderFromFilename(png.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) ||
+        FAILED(dec->GetFrame(0, &fr)) || FAILED(gfx.wic->CreateBitmapScaler(&sc)) ||
+        FAILED(sc->Initialize(fr.Get(), W, H, WICBitmapInterpolationModeFant)) || FAILED(gfx.wic->CreateFormatConverter(&cv)) ||
+        FAILED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return false;
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    if (FAILED(cv->CopyPixels(nullptr, W * 4, (UINT)px.size(), px.data()))) return false;
+    GpuLock lock;
+    if (!ensureTexture(W, H, DXGI_FORMAT_B8G8R8A8_UNORM)) return false;
+    gfx.ctx->UpdateSubresource(tex_.Get(), 0, nullptr, px.data(), W * 4, 0);
+    desk_ = g.monitor;
+    lastLuma_ = 0;
+    generateMips();
+    ready_ = true;
+    return true;
+}
+
 void Capture::stop() {
     run_ = false;
     if (th_.joinable()) th_.join();
@@ -34,6 +57,11 @@ bool Capture::createDupl() {
         static HRESULT lastHr = S_OK;
         if (hr != lastHr) Log(L"capture: DuplicateOutput failed 0x%08X", hr);
         lastHr = hr;
+        static bool reported = false;
+        if (!reported && gfx.dev->GetDeviceRemovedReason() != S_OK) {
+            reported = true;
+            PostToMain([] { RequestRestart(L"graphics device lost (capture)"); });
+        }
         return false;
     }
     DXGI_OUTPUT_DESC d{};

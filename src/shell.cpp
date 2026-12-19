@@ -1,5 +1,8 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
+#include "windowfx.h"
+#include "update.h"
+#include <shellscalingapi.h>
 #include "menubar.h"
 #include "dock.h"
 #include "system.h"
@@ -9,6 +12,7 @@
 #include <thread>
 #pragma comment(lib, "winmm.lib")
 
+namespace q { void HangWatchStop(); }
 namespace q {
 namespace keys { void Start(HWND); void Stop(); }
 void TitlebarsStart();
@@ -102,21 +106,26 @@ static void UpdateFocus(HWND fg) {
     TitlebarsFocusChanged();
 }
 
+static bool CheckDisplayScale();
+static const UINT_PTR kUpdateTimer = 0x5A02;
+static void StartShakeCursor();
+static void ShakeCursorTick();
 void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
 
 static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !h) return;
     if (ev == EVENT_SYSTEM_FOREGROUND) { UpdateFocus(h); RefreshDock(); return; }
     if (ev == EVENT_OBJECT_LOCATIONCHANGE) { TitlebarsOnEvent(ev, h); return; }
-    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); return; }
+    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); fx::OnWindowDestroyed(h); return; }
     if (IsOwnWindow(h)) return;
     if (GetAncestor(h, GA_ROOT) != h) return;
-    if (ev == EVENT_OBJECT_SHOW) ExplorerRedirectOnShow(h);
+    if (ev == EVENT_OBJECT_SHOW) { ExplorerRedirectOnShow(h); fx::OnWindowShown(h); }
     RefreshDock();
     TitlebarsOnEvent(ev, h);
 }
 
 static void AddTray() {
+    if (g_tray.hIcon) DestroyIcon(g_tray.hIcon);
     g_tray = {};
     g_tray.cbSize = sizeof(g_tray);
     g_tray.hWnd = g.mainWnd;
@@ -163,6 +172,8 @@ static void ApplySystem() {
     sys::HideTaskbar();
     PumpPending();
     sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+    // The Genie replaces Windows' own minimise animation.
+    if (st.geti(L"windowAnimations", 1)) sys::DisableMinAnimate();
     g_systemApplied = true;
     // Explorer re-arranges the icons a moment after the work area changed: put them back then.
     SetTimer(g.mainWnd, kIconTimer1, 1200, nullptr);
@@ -225,6 +236,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
     else if (!g_systemApplied) return;
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
+    else if (key == L"windowAnimations") { if (v) sys::DisableMinAnimate(); else sys::RestoreMinAnimate(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
     else if (key == L"lockscreen") {
         if (v) sys::ApplyLockScreen();
@@ -290,6 +302,7 @@ bool StartShell() {
     AddTray();
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
+    SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 6 hours
     PumpPending();
     TitlebarsStart();
     g_started = true;
@@ -301,6 +314,7 @@ bool StartShell() {
 
 void StopShell(bool endingSession) {
     if (!g_started || g_stopped) return;
+    HangWatchStop();   // stopping blocks the UI thread for seconds on purpose
     g_stopped = true;
     g.shellRunning = false;
     Log(L"shell stopping");
@@ -331,6 +345,56 @@ void StopShell(bool endingSession) {
 
 void QuitQuasar() { PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0); }
 
+// ---- Shake to find the pointer -------------------------------------------------------
+static const UINT_PTR kShakeTimer = 0x5A01;
+static double g_shakeStart = 0;
+
+static void StartShakeCursor() {
+    if (!SettingI(L"shakeCursor", 1)) return;
+    g_shakeStart = NowSeconds();
+    SetTimer(g.mainWnd, kShakeTimer, 25, nullptr);
+}
+
+static void ShakeCursorTick() {
+    double t = NowSeconds() - g_shakeStart;
+    // Grows quickly to 3.2x, stays a moment, shrinks back.
+    float k;
+    if (t < 0.18) k = 1.0f + 2.2f * (float)(t / 0.18);
+    else if (t < 0.75) k = 3.2f;
+    else if (t < 1.1) k = 3.2f - 2.2f * (float)((t - 0.75) / 0.35);
+    else {
+        KillTimer(g.mainWnd, kShakeTimer);
+        if (SettingI(L"cursors", 1) && g_systemApplied) sys::SetArrowScale(1.0f);
+        else sys::RestoreCursors();
+        return;
+    }
+    static float last = 0;
+    if (std::fabs(k - last) > 0.12f || k == 3.2f) { sys::SetArrowScale(k); last = k; }
+}
+
+// A lost graphics device (driver update, driver reset) or a new resolution or scaling: QuasarOS
+// quits cleanly and starts again, which rebuilds every layer, the glass and the capture.
+void RequestRestart(const wchar_t* why) {
+    if (g.restartRequested) return;
+    g.restartRequested = true;
+    Log(L"restart requested: %s", why);
+    QuitQuasar();
+}
+
+static bool CheckDisplayScale() {
+    if (!g_started || g.restartRequested) return false;
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(prim, &mi);
+    UINT dx = 96, dy = 96;
+    GetDpiForMonitor(prim, MDT_EFFECTIVE_DPI, &dx, &dy);
+    int w = mi.rcMonitor.right - mi.rcMonitor.left, h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    bool sizeChanged = w != g.monitor.right - g.monitor.left || h != g.monitor.bottom - g.monitor.top;
+    bool dpiChanged = std::fabs(dx / 96.0f - g.scale) > 0.01f;
+    if (sizeChanged || dpiChanged) { RequestRestart(L"display size or scaling changed"); return true; }
+    return false;
+}
+
 
 void TakeScreenshot(bool area) {
     if (area) { AreaShotStart(); return; }
@@ -345,19 +409,19 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
     if (!g_started) return false;
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         AddTray();
-        if (g_systemApplied) { sys::HideTaskbar(); sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight()); }
+        if (g_systemApplied) {
+            // A new Explorer knows nothing about our appbars: register them again from scratch.
+            sys::HideTaskbar();
+            sys::UnregisterAppbars();
+            sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+        }
         return true;
     }
     switch (msg) {
     case WM_TIMER:
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
-            // Picture of menu bar and Dock for the next sign-in (shown before the GPU is ready).
-            static int bootCacheCountdown = 8;
-            if (--bootCacheCountdown <= 0) {
-                bootCacheCountdown = 60;
-                if (!g.testMode) SaveBootCache();
-            }
+            CheckDisplayScale();
             // Live-reload the glass look when the settings window saves it.
             static FILETIME lastGlass{};
             WIN32_FILE_ATTRIBUTE_DATA fa{};
@@ -389,6 +453,12 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
             TitlebarsTick();
             return true;
         }
+        if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
+        if (wp == kUpdateTimer) {
+            SetTimer(h, kUpdateTimer, 6 * 60 * 60 * 1000, nullptr);
+            if (!g.testMode) CheckForUpdates(false);
+            return true;
+        }
         if (wp == kIconTimer1 || wp == kIconTimer2) {
             KillTimer(h, wp);
             desk::RestoreIconPositions(0);
@@ -408,6 +478,8 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_QUIT: QuitQuasar(); break;
         case KA_SCREENSHOT_FULL: TakeScreenshot(false); break;
         case KA_SCREENSHOT_AREA: TakeScreenshot(true); break;
+        case KA_SHOWDESKTOP: fx::ToggleShowDesktop(); break;
+        case KA_SHAKECURSOR: StartShakeCursor(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {
@@ -438,17 +510,29 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
                 g.dark = d;
                 ClearIconCache();
                 for (Layer* l : shell.layers) l->invalidate();
+                // The QuasarOS wallpaper has a light and a dark version.
+                if (g_systemApplied && SettingI(L"wallpaper", 1)) std::thread([] {
+                    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    sys::ApplyWallpaper();
+                    CoUninitialize();
+                }).detach();
             }
         }
         return false;
     case WM_DISPLAYCHANGE:
-        Relayout();
+        if (!CheckDisplayScale()) Relayout();
         return false;
     case WM_QUERYENDSESSION:
         result = TRUE;
         return true;
     case WM_ENDSESSION:
-        if (wp) StopShell(true);
+        if (wp) {
+            // ENDSESSION_CLOSEAPP: only this app is closed (installer, Restart Manager), the session
+            // goes on: put everything back and end, like a normal quit.
+            bool closeApp = (lp & ENDSESSION_CLOSEAPP) != 0;
+            StopShell(!closeApp);
+            if (closeApp) PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0);
+        }
         return true;
     }
     return false;

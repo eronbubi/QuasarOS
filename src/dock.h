@@ -13,6 +13,7 @@ public:
     void applySettings();                 // re-reads the Dock options from settings.ini
     bool sampleClamp(RECT& screen) const override;
     D2D1_RECT_F barRect() const;          // layer-local
+    bool iconScreenRect(const std::wstring& key, D2D1_RECT_F& out) const;   // where an app's icon is
 
     void update(float dt) override;
     bool animating() const override;
@@ -22,6 +23,7 @@ public:
     void onMouseDown(float x, float y, int button) override;
     void onMouseUp(float x, float y, int button) override;
     void onMouseLeave() override;
+    void onCaptureLost() override;
 
 private:
     enum Type { tApp, tApps, tSep, tDownloads, tTrash };
@@ -31,13 +33,22 @@ private:
         bool pinned = false;
         bool running = false;
         float x = 0;                      // layout position (layer-local, left edge of tile)
+        float lw = 0;                     // current tile width (magnified, while appearing/leaving)
+        float ls = 1;                     // current icon scale
         double bounceStart = 0;           // >0 while bouncing
         Spring press;
+        Spring life;                      // 0..1: slides in when added, out when removed
+        bool dying = false;
     };
+    struct Puff { float x, y; double t0; };
     void loadPins();
     void savePins();
     void layoutItems();
     int itemAt(float x, float y) const;
+    float iconBottom() const;             // layer-local baseline of the icons
+    float extraHeight() const;            // room above the bar the magnified icons need
+    int indexOfKey(const std::wstring& key) const;
+    void drawPuff(ID2D1DeviceContext* dc, const Puff& p) const;
     float iconSize() const { return S(50); }
     float tileW() const { return S(58); }
     void contextMenu(int i);
@@ -49,11 +60,21 @@ private:
     int hover_ = -1, pressed_ = -1;
     Spring tip_;                          // tooltip fade
     std::wstring tipText_;
-    float tipX_ = 0;
+    float tipX_ = 0, tipY_ = 0;
     float barW_ = 0;
     PopupMenu menu_;
     bool bounce_ = true;                  // bounce while an app opens
     bool dots_ = true;                    // dots under open apps
+    bool magOn_ = true;                   // macOS magnification
+    float magMax_ = 1.65f;
+    Spring mag_;                          // 0..1 how much of the magnification is shown
+    float mouseX_ = -1;
+    bool firstRefresh_ = true;
+    // Dragging an icon off the Dock removes it ("puff").
+    std::wstring dragKey_;
+    bool dragging_ = false, dragOut_ = false;
+    float downX_ = 0, downY_ = 0, dragX_ = 0, dragY_ = 0;
+    std::vector<Puff> puffs_;
 };
 extern Dock* dock;
 

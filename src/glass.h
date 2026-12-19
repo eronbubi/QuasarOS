@@ -37,6 +37,7 @@ struct GlassShape {
     float blurPx = -1;      // > 0 overrides the blur (design px), e.g. heavy blur behind Apps
     float darken = 0;       // 0..1 extra darkening (Mission Control backdrop)
     int group = 0;          // shapes in the same group melt together
+    bool noClamp = false;   // ignore the layer's sample clamp (e.g. the Dock tooltip above the Dock band)
 };
 
 class GlassRenderer {

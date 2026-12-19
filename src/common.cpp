@@ -18,6 +18,11 @@ static CRITICAL_SECTION* LogLock() {
     return &cs;
 }
 
+std::recursive_mutex& BackupMutex() {
+    static std::recursive_mutex m;
+    return m;
+}
+
 void Log(const wchar_t* fmt, ...) {
     wchar_t buf[2048];
     va_list ap;
@@ -29,6 +34,13 @@ void Log(const wchar_t* fmt, ...) {
     if (g.dataDir.empty()) return;
     EnterCriticalSection(LogLock());
     std::wstring path = g.dataDir + L"\\quasaros.log";
+    // Keep the log small: above 2 MB the old part moves to quasaros.old.log.
+    static int checks = 0;
+    if (checks++ % 200 == 0) {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > 2u * 1024 * 1024))
+            MoveFileExW(path.c_str(), (g.dataDir + L"\\quasaros.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"a, ccs=UTF-8") == 0 && f) {
         SYSTEMTIME st; GetLocalTime(&st);
@@ -81,9 +93,19 @@ bool KeyFile::save(const std::wstring& path) const {
     std::wstring text;
     for (auto& [k, v] : kv) text += k + L"=" + v + L"\n";
     std::string u = WideToUtf8(text);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(u.data(), (std::streamsize)u.size());
+    // Write a temporary file and replace the old one in one step, so a crash or a second writer
+    // never leaves a half-written file behind.
+    std::wstring tmp = path + L".tmp" + std::to_wstring(GetCurrentThreadId());
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(u.data(), (std::streamsize)u.size());
+        if (!out) { out.close(); DeleteFileW(tmp.c_str()); return false; }
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
     return true;
 }
 

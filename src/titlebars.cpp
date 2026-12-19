@@ -9,6 +9,7 @@
 //    buttons and shows traffic lights instead.
 // No code runs inside other programs.
 #include "shell.h"
+#include "windowfx.h"
 #include "gfx.h"
 #include "capture.h"
 #include "system.h"
@@ -78,6 +79,10 @@ public:
         // Not excluded from capture: title bars are part of the window, so the glass may show them.
         if (!create(L"QuasarOS Title Bar", false, false, false)) return false;
         title = GetWindowTitle(target);
+        // Yellow and green only work where the window has those buttons (dialogs have neither).
+        LONG st = GetWindowLongW(target, GWL_STYLE);
+        has[1] = (st & WS_MINIMIZEBOX) != 0;
+        has[2] = (st & WS_MAXIMIZEBOX) != 0 && (st & WS_THICKFRAME) != 0;
         return reposition(true);
     }
 
@@ -315,11 +320,11 @@ public:
         invalidate();
         if (b < 0 || b != was) return;
         if (b == 0) PostMessageW(target, WM_SYSCOMMAND, SC_CLOSE, 0);
-        if (b == 1) PostMessageW(target, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        if (b == 2) PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        if (b == 1 && has[1] && !fx::GenieMinimize(target)) PostMessageW(target, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        if (b == 2 && has[2]) PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
     }
     void onDoubleClick(float mx, float my) override {
-        if (buttonAt(mx, my) >= 0) return;
+        if (buttonAt(mx, my) >= 0 || !has[2]) return;
         PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
     }
 };

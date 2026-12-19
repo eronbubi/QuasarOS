@@ -64,15 +64,30 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         }
         return CallNextHookEx(g_kb, code, wp, lp);
     }
+    // Low-level hooks do not see input on the secure desktop (Win+L, UAC): a Win release there is
+    // never seen. Trust the real key state before acting on a remembered Win press.
+    if (g_winDown && !Down(VK_LWIN) && !Down(VK_RWIN)) { g_winDown = false; g_winSwallowed = false; g_winUsed = false; }
     if (down && g_winDown) g_winUsed = true;
 
-    // Emergency exit
+    // Emergency exit. If the UI thread does not end QuasarOS within 12 s (for example because it
+    // hangs), the process is ended here; the watchdog then puts Windows back.
     if (down && vk == 'Q' && Down(VK_CONTROL) && Down(VK_MENU) && Down(VK_SHIFT)) {
         PostMessageW(g_notify, WM_Q_KEY, KA_QUIT, 0);
+        static std::atomic<bool> armed{false};
+        if (!armed.exchange(true)) std::thread([] {
+            Sleep(12000);
+            Log(L"emergency exit: UI thread did not quit, ending the process");
+            TerminateProcess(GetCurrentProcess(), 3);
+        }).detach();
         return 1;
     }
     if (down && g_winDown && vk == VK_TAB && !Down(VK_MENU) && !Down(VK_CONTROL)) {
         PostMessageW(g_notify, WM_Q_KEY, KA_MISSION, 0);
+        g_winSwallowed = true;
+        return 1;
+    }
+    if (down && g_winDown && vk == 'D' && !Down(VK_MENU) && !Down(VK_CONTROL) && !Down(VK_SHIFT)) {
+        PostMessageW(g_notify, WM_Q_KEY, KA_SHOWDESKTOP, 0);   // Show Desktop with the macOS animation
         g_winSwallowed = true;
         return 1;
     }
@@ -128,6 +143,30 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
         }
         if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)
             PostMessageW(g_notify, WM_APP + 12, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
+        // Shake to find the pointer (macOS): several quick left-right swings.
+        if (wp == WM_MOUSEMOVE && !injected) {
+            static LONG lastX = 0, segStart = 0;
+            static int dir = 0, swings = 0;
+            static DWORD firstSwing = 0, lastShake = 0;
+            DWORD t = m->time;
+            int d = m->pt.x > lastX ? 1 : (m->pt.x < lastX ? -1 : 0);
+            if (d != 0) {
+                if (dir != 0 && d != dir) {
+                    if (std::abs(lastX - segStart) > 60) {   // a real swing, not jitter
+                        if (swings == 0 || t - firstSwing > 900) { swings = 0; firstSwing = t; }
+                        ++swings;
+                    }
+                    segStart = lastX;
+                }
+                dir = d;
+            }
+            lastX = m->pt.x;
+            if (swings >= 5 && t - firstSwing <= 900 && t - lastShake > 1500) {
+                lastShake = t;
+                swings = 0;
+                PostMessageW(g_notify, WM_Q_KEY, KA_SHAKECURSOR, 0);
+            }
+        }
     }
     return CallNextHookEx(g_mouse, code, wp, lp);
 }

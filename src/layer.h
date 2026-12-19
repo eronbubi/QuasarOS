@@ -53,6 +53,11 @@ public:
     virtual void onMouseUp(float x, float y, int button) {}
     virtual void onDoubleClick(float x, float y) {}
     virtual void onMouseLeave() {}
+    virtual void onCaptureLost() {}   // another window took the mouse capture
+    // Springy open/close like macOS: the whole layer (glass and content) is drawn scaled around
+    // appearPivot() by appearScale().
+    virtual float appearScale() const { return 1.0f; }
+    virtual D2D1_POINT_2F appearPivot() const { return D2D1::Point2F((float)w / 2, 0); }
     virtual void onWheel(float delta) {}
     virtual bool onKey(UINT vk, bool down) { return false; }
     virtual void onChar(wchar_t c) {}
@@ -83,6 +88,7 @@ protected:
     bool visible_ = false;
     bool excluded_ = true;
     bool dirty_ = true;
+    bool inMouseUp_ = false;
     bool tracking_ = false;
     std::vector<RegionRect> region_;
 };

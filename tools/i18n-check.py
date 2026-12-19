@@ -4,7 +4,7 @@
 Lists every English UI text in src/ that has no entry in src/i18n_table.inc (Russian, Chinese,
 Hindi, Arabic). English texts are found in
   - T(L"de", L"en"), TF(L"de", L"en", ...), TF2(L"de", L"en", ...) calls (also across lines),
-  - sc(L"de", L"en", ...) rows of the keyboard page in settings.cpp,
+  - sc(L"de", L"en", ...) rows of the keyboard page in settings.cpp and fail(L"de", L"en") in main.cpp,
   - tables of {L"de", L"en", ...} pairs that follow a "// i18n-table" comment.
 Table entries are keyed by the English text; a key "de:<German text>" overrides one call site
 whose English text has two meanings.
@@ -25,7 +25,7 @@ SRC = os.path.join(ROOT, "src")
 TABLE = os.path.join(SRC, "i18n_table.inc")
 
 LIT = r'L"((?:[^"\\\n]|\\.)*)"'
-CALL_RE = re.compile(r'(?<![A-Za-z0-9_])(?:T|TF|TF2|sc)\s*\(\s*' + LIT + r'\s*,\s*' + LIT)
+CALL_RE = re.compile(r'(?<![A-Za-z0-9_])(?:T|TF|TF2|sc|fail)\s*\(\s*' + LIT + r'\s*,\s*' + LIT)
 PAIR_RE = re.compile(r'\{\s*' + LIT + r'\s*,\s*' + LIT)
 ENTRY_RE = re.compile(r'\{\s*' + r'\s*,\s*'.join([LIT] * 5) + r'\s*\}')
 GERMAN_RE = re.compile(r'\bg\.german\b')
