@@ -1,0 +1,165 @@
+// QuasarOS - global keyboard/mouse hooks on their own thread.
+//   Win (alone)        -> Apps (instead of the Start menu)
+//   Alt+Space          -> Spotlight (Alt sits where Cmd sits on a Mac keyboard)
+//   Win+Tab            -> Mission Control
+//   Win+Shift+3 / 4    -> screenshot of the screen / an area
+//   Ctrl+Alt+Shift+Q   -> quit QuasarOS (emergency exit, always works)
+//   Right click on the desktop -> macOS desktop menu (Alt + right click keeps the Windows menu)
+#include "common.h"
+#include <thread>
+#include <atomic>
+
+namespace q::keys {
+
+static HWND g_notify = nullptr;
+static std::thread g_thread;
+static DWORD g_threadId = 0;
+static HHOOK g_kb = nullptr, g_mouse = nullptr;
+static std::atomic<bool> g_winKeyApps{true};
+static std::atomic<bool> g_deskMenu{true};
+static bool g_rightSwallowed = false;
+
+static bool g_winDown = false, g_winUsed = false, g_winSwallowed = false;
+static bool g_altSpace = false;      // Alt+Space handled; mask the Alt release
+static bool g_spaceSwallowed = false;
+static const WORD kMaskKey = 0xE8;   // unassigned virtual key used to mask lone Win/Alt releases
+
+static void SendMaskThen(WORD vk) {
+    INPUT in[3]{};
+    in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = kMaskKey;
+    in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = kMaskKey; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[2].type = INPUT_KEYBOARD; in[2].ki.wVk = vk; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_RMENU) in[2].ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    SendInput(3, in, sizeof(INPUT));
+}
+
+static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
+    if (code != HC_ACTION) return CallNextHookEx(g_kb, code, wp, lp);
+    auto* k = (KBDLLHOOKSTRUCT*)lp;
+    if (k->flags & LLKHF_INJECTED) return CallNextHookEx(g_kb, code, wp, lp);
+    bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+    bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+    DWORD vk = k->vkCode;
+    bool isWin = vk == VK_LWIN || vk == VK_RWIN;
+    bool isAlt = vk == VK_LMENU || vk == VK_RMENU;
+
+    if (isWin) {
+        if (down && !g_winDown) { g_winDown = true; g_winUsed = false; g_winSwallowed = false; }
+        if (up) {
+            bool lone = g_winDown && !g_winUsed;
+            bool swallowed = g_winSwallowed;
+            g_winDown = false;
+            g_winSwallowed = false;
+            if (lone && g_winKeyApps) {
+                PostMessageW(g_notify, WM_Q_KEY, KA_APPS, 0);
+                SendMaskThen((WORD)vk);
+                return 1;
+            }
+            if (swallowed) {   // we ate the other key, so Windows would see a lone Win press
+                SendMaskThen((WORD)vk);
+                return 1;
+            }
+        }
+        return CallNextHookEx(g_kb, code, wp, lp);
+    }
+    if (down && g_winDown) g_winUsed = true;
+
+    // Emergency exit
+    if (down && vk == 'Q' && Down(VK_CONTROL) && Down(VK_MENU) && Down(VK_SHIFT)) {
+        PostMessageW(g_notify, WM_Q_KEY, KA_QUIT, 0);
+        return 1;
+    }
+    if (down && g_winDown && vk == VK_TAB && !Down(VK_MENU) && !Down(VK_CONTROL)) {
+        PostMessageW(g_notify, WM_Q_KEY, KA_MISSION, 0);
+        g_winSwallowed = true;
+        return 1;
+    }
+    if (down && g_winDown && Down(VK_SHIFT) && (vk == '3' || vk == '4')) {
+        PostMessageW(g_notify, WM_Q_KEY, vk == '3' ? KA_SCREENSHOT_FULL : KA_SCREENSHOT_AREA, 0);
+        g_winSwallowed = true;
+        return 1;
+    }
+    // Alt+Space -> Spotlight
+    if (vk == VK_SPACE) {
+        if (down && Down(VK_MENU) && !Down(VK_CONTROL) && !g_winDown) {
+            if (!g_spaceSwallowed) PostMessageW(g_notify, WM_Q_KEY, KA_SPOTLIGHT, 0);
+            g_spaceSwallowed = true;
+            g_altSpace = true;
+            return 1;
+        }
+        if (up && g_spaceSwallowed) { g_spaceSwallowed = false; return 1; }
+    }
+    if (isAlt && up && g_altSpace) {
+        g_altSpace = false;
+        SendMaskThen((WORD)vk);   // keeps the app's menu from activating on Alt release
+        return 1;
+    }
+    return CallNextHookEx(g_kb, code, wp, lp);
+}
+
+// True if the point is on the desktop (its icon view or the wallpaper window), not on an icon's
+// rename box or any other window.
+static bool IsDesktopAt(POINT pt) {
+    HWND h = WindowFromPoint(pt);
+    wchar_t cls[32];
+    for (int i = 0; i < 4 && h; ++i) {
+        if (!GetClassNameW(h, cls, 32)) return false;
+        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) return true;
+        if (wcscmp(cls, L"SysListView32") && wcscmp(cls, L"SHELLDLL_DefView")) return false;
+        h = GetParent(h);
+    }
+    return false;
+}
+
+static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION) {
+        auto* m = (MSLLHOOKSTRUCT*)lp;
+        bool injected = (m->flags & LLMHF_INJECTED) != 0;
+        if (wp == WM_RBUTTONDOWN && !injected && g_deskMenu && !Down(VK_MENU) && IsDesktopAt(m->pt)) {
+            g_rightSwallowed = true;
+            PostMessageW(g_notify, WM_Q_DESKMENU, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
+            return 1;
+        }
+        if (wp == WM_RBUTTONUP && !injected && g_rightSwallowed) {
+            g_rightSwallowed = false;
+            return 1;
+        }
+        if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)
+            PostMessageW(g_notify, WM_APP + 12, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
+    }
+    return CallNextHookEx(g_mouse, code, wp, lp);
+}
+
+void Start(HWND notify) {
+    g_notify = notify;
+    std::atomic<bool> ready{false};
+    g_thread = std::thread([&ready] {
+        SetThreadDescription(GetCurrentThread(), L"QuasarOS hooks");
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        g_threadId = GetCurrentThreadId();
+        g_kb = SetWindowsHookExW(WH_KEYBOARD_LL, KbProc, GetModuleHandleW(nullptr), 0);
+        g_mouse = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, GetModuleHandleW(nullptr), 0);
+        if (!g_kb || !g_mouse) Log(L"hooks: install failed %u", GetLastError());
+        MSG m;
+        PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE);
+        ready = true;
+        while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+        if (g_kb) UnhookWindowsHookEx(g_kb);
+        if (g_mouse) UnhookWindowsHookEx(g_mouse);
+        g_kb = g_mouse = nullptr;
+    });
+    while (!ready) Sleep(1);
+}
+
+void Stop() {
+    if (g_threadId) PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+    if (g_thread.joinable()) g_thread.join();
+    g_threadId = 0;
+}
+
+void SetWinKeyOpensApps(bool on) { g_winKeyApps = on; }
+void SetDesktopMenu(bool on) { g_deskMenu = on; }
+
+} // namespace q::keys

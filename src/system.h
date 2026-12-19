@@ -1,0 +1,63 @@
+// QuasarOS - changes to Windows itself, always backed up first and fully reversible.
+// Rule: whenever QuasarOS is not running, Windows looks exactly as before.
+#pragma once
+#include "common.h"
+
+namespace q::sys {
+
+// Restores whatever a previous (crashed) run left behind, then records the current state.
+void PrepareBackup();
+// Restores every change listed in backup.ini and deletes it. Safe to call more than once.
+void RestoreAll();
+bool HasPendingBackup();
+// Windows is shutting down or signing out and QuasarOS starts again at sign-in: restore only
+// the session things (taskbar, reserved space, pointers) and keep wallpaper and lock screen,
+// so the lock screen and the desktop already look like macOS before QuasarOS runs.
+void KeepLookForNextSession();
+
+// Windows taskbar
+void HideTaskbar();
+void KeepTaskbarHidden();       // called periodically; Explorer sometimes shows it again
+void ShowTaskbar();
+
+// Reserved screen space for the menu bar (top) and the Dock (bottom).
+void RegisterAppbars(int topHeight, int bottomHeight);
+void UnregisterAppbars();
+void OnAppbarMessage(HWND h, WPARAM wp, LPARAM lp);
+
+// macOS-style mouse pointers (session only, never written to the registry).
+void ApplyCursors();
+void RestoreCursors();
+
+// Own wallpaper in a macOS 27 style (only if the current wallpaper is a plain picture).
+void ApplyWallpaper();
+void RestoreWallpaper();
+
+// Lock screen picture (Windows API). Off unless enabled in settings.
+bool ApplyLockScreen();
+void RestoreLockScreen();
+
+// Switching single features off while the shell runs: restore and forget the backup entry.
+void DisableCursors();
+void DisableWallpaper();
+void DisableLockScreen();
+// Paths for the wallpaper previews in the settings.
+std::wstring QuasarWallpaperFile();
+std::wstring OriginalWallpaperPath();
+
+// Lock screen before sign-in (all users): Windows only shows a machine-wide picture there.
+// Needs administrator rights: SetSystemLockScreen starts QuasarOS elevated (UAC prompt).
+void SetSystemLockScreen(bool on);
+int RunSystemLockScreen(const std::wstring& arg);   // the elevated part: picture path or "off"
+
+// Watchdog: a second process that restores everything if the shell dies.
+void StartWatchdog();
+void StopWatchdog();
+
+// App icon drawn at runtime (tray, windows).
+HICON MakeLogoIcon(int size);
+
+// Fullscreen detection for hiding the bars.
+bool IsFullscreenWindow(HWND h);
+
+} // namespace q::sys

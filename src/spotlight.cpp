@@ -1,0 +1,459 @@
+// QuasarOS - Spotlight: search apps, files, settings, calculate, search the web.
+#include "shell.h"
+#include "textfield.h"
+#include <thread>
+#include <mutex>
+#include <atomic>
+
+namespace q {
+
+// ---- Calculator -----------------------------------------------------------
+struct Calc {
+    const wchar_t* p;
+    bool ok = true;
+    void ws() { while (*p == L' ') ++p; }
+    double num() {
+        ws();
+        if (*p == L'(') { ++p; double v = expr(); ws(); if (*p == L')') ++p; else ok = false; return v; }
+        if (*p == L'-') { ++p; return -factor(); }
+        if (*p == L'+') { ++p; return factor(); }
+        std::wstring s;
+        while (iswdigit(*p) || *p == L'.' || *p == L',') { s += (*p == L',') ? L'.' : *p; ++p; }
+        if (s.empty()) { ok = false; return 0; }
+        return _wtof(s.c_str());
+    }
+    double factor() {
+        double b = num();
+        ws();
+        if (*p == L'^') { ++p; return std::pow(b, factor()); }
+        return b;
+    }
+    double term() {
+        double v = factor();
+        for (;;) {
+            ws();
+            if (*p == L'*' || *p == L'x' || *p == L'\u00D7') { ++p; v *= factor(); }
+            else if (*p == L'/' || *p == L':' || *p == L'\u00F7') { ++p; v /= factor(); }
+            else if (*p == L'%') { ++p; v /= 100.0; }
+            else return v;
+        }
+    }
+    double expr() {
+        double v = term();
+        for (;;) {
+            ws();
+            if (*p == L'+') { ++p; v += term(); }
+            else if (*p == L'-') { ++p; v -= term(); }
+            else return v;
+        }
+    }
+};
+
+static bool TryCalc(const std::wstring& q, std::wstring& out) {
+    bool hasOp = false, hasDigit = false;
+    for (wchar_t c : q) {
+        if (iswdigit(c)) hasDigit = true;
+        else if (wcschr(L"+-*/^:x()%\u00D7\u00F7", c)) hasOp = true;
+        else if (c != L' ' && c != L'.' && c != L',') return false;
+    }
+    if (!hasOp || !hasDigit) return false;
+    Calc c{q.c_str()};
+    double v = c.expr();
+    c.ws();
+    if (!c.ok || *c.p || !std::isfinite(v)) return false;
+    wchar_t buf[64];
+    swprintf_s(buf, L"%.10g", v);
+    out = buf;
+    if (g.german) for (wchar_t& ch : out) if (ch == L'.') ch = L',';
+    return true;
+}
+
+// ---- File index (built once in the background) ----------------------------
+static std::mutex g_fileMx;
+static std::vector<std::pair<std::wstring, std::wstring>> g_files;   // lowercase name, full path
+static std::atomic<bool> g_indexing{false}, g_indexed{false};
+
+static void ScanDir(const std::wstring& dir, int depth, std::vector<std::pair<std::wstring, std::wstring>>& out) {
+    if (depth < 0 || out.size() > 8000) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE f = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == L'.' || (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) continue;
+        std::wstring full = dir + L"\\" + fd.cFileName;
+        out.push_back({ToLower(fd.cFileName), full});
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            ScanDir(full, depth - 1, out);
+    } while (FindNextFileW(f, &fd) && out.size() <= 8000);
+    FindClose(f);
+}
+
+static void StartIndex() {
+    if (g_indexing.exchange(true)) return;
+    std::thread([] {
+        std::vector<std::pair<std::wstring, std::wstring>> out;
+        const KNOWNFOLDERID* ids[] = {&FOLDERID_Desktop, &FOLDERID_Documents, &FOLDERID_Downloads, &FOLDERID_Pictures,
+                                      &FOLDERID_Music, &FOLDERID_Videos};
+        for (auto id : ids) {
+            PWSTR p = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(*id, 0, nullptr, &p))) { ScanDir(p, 3, out); CoTaskMemFree(p); }
+        }
+        std::lock_guard<std::mutex> l(g_fileMx);
+        g_files = std::move(out);
+        g_indexed = true;
+    }).detach();
+}
+
+// ---- Results --------------------------------------------------------------
+struct Result {
+    std::wstring section, title, subtitle, icon;
+    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings
+    std::function<void()> open;
+};
+
+static int Score(const std::wstring& name, const std::wstring& q) {
+    std::wstring n = ToLower(name);
+    size_t p = n.find(q);
+    if (p == std::wstring::npos) return -1;
+    if (p == 0) return 100 - (int)std::min<size_t>(n.size(), 60);
+    if (n[p - 1] == L' ' || n[p - 1] == L'-' || n[p - 1] == L'.') return 70 - (int)std::min<size_t>(n.size(), 60);
+    return 30 - (int)std::min<size_t>(n.size(), 30);
+}
+
+struct SettingEntry { const wchar_t* de; const wchar_t* en; const wchar_t* uri; };
+static const SettingEntry kSettings[] = {
+    {L"WLAN", L"Wi-Fi", L"ms-settings:network-wifi"}, {L"Bluetooth", L"Bluetooth", L"ms-settings:bluetooth"},
+    {L"Bildschirm", L"Displays", L"ms-settings:display"}, {L"Ton", L"Sound", L"ms-settings:sound"},
+    {L"Hintergrundbild", L"Wallpaper", L"ms-settings:personalization-background"},
+    {L"Mitteilungen", L"Notifications", L"ms-settings:notifications"}, {L"Datenschutz", L"Privacy", L"ms-settings:privacy"},
+    {L"Softwareupdate", L"Software Update", L"ms-settings:windowsupdate"}, {L"Apps", L"Apps", L"ms-settings:appsfeatures"},
+    {L"Maus", L"Mouse", L"ms-settings:mousetouchpad"}, {L"Tastatur", L"Keyboard", L"ms-settings:typing"},
+    {L"Energie", L"Energy", L"ms-settings:powersleep"}, {L"Speicher", L"Storage", L"ms-settings:storagesense"},
+    {L"Drucker", L"Printers", L"ms-settings:printers"}, {L"Netzwerk", L"Network", L"ms-settings:network"},
+    {L"Benutzer", L"Users", L"ms-settings:yourinfo"}, {L"Erscheinungsbild", L"Appearance", L"ms-settings:colors"},
+    {L"Datum und Uhrzeit", L"Date & Time", L"ms-settings:dateandtime"}, {L"Sprache", L"Language", L"ms-settings:regionlanguage"},
+};
+
+class Spotlight : public Layer {
+public:
+    TextField field;
+    std::vector<Result> results;
+    int sel = 0;
+    Spring appear, panelH;
+    bool open = false;
+    double openedAt = 0;
+
+    float fieldW() const { return S(680); }
+    float fieldH() const { return S(56); }
+    float rowH() const { return S(42); }
+    float headH() const { return S(26); }
+    float margin() const { return S(40); }
+    float panelTop() const { return margin() + fieldH() + S(10); }
+
+    float contentHeight() const {
+        if (results.empty()) return 0;
+        float hgt = S(8);
+        std::wstring last;
+        for (auto& r : results) {
+            if (r.section != last) { hgt += headH(); last = r.section; }
+            hgt += rowH();
+        }
+        return hgt + S(8);
+    }
+
+    void init() {
+        create(L"QuasarOS Spotlight", true);
+        RECT m = g.monitor;
+        int W = (int)(fieldW() + 2 * margin());
+        int H = (int)(margin() * 2 + fieldH() + S(10) + S(560));
+        setBounds(m.left + (m.right - m.left - W) / 2, m.top + (int)((m.bottom - m.top) * 0.20f) - (int)margin(), W, H);
+        appear.stiffness = 700; appear.damping = 48;
+        panelH.stiffness = 600; panelH.damping = 50;
+        shell.add(this);
+    }
+
+    void toggle() {
+        if (open) { close(); return; }
+        open = true;
+        openedAt = NowSeconds();
+        field.text.clear();
+        results.clear();
+        sel = 0;
+        appear.snap(0); appear.target = 1;
+        panelH.snap(0);
+        StartIndex();
+        updateRegion();
+        show(true, true);
+        apps::ForceForeground(hwnd);
+        SetFocus(hwnd);
+        SetTimer(hwnd, 1, 530, nullptr);
+    }
+
+    void close() {
+        if (!open) return;
+        open = false;
+        KillTimer(hwnd, 1);
+        show(false);
+    }
+
+    void updateRegion() {
+        float m = margin();
+        std::vector<RegionRect> rr{{RectF(m - S(6), m - S(6), fieldW() + S(12), fieldH() + S(12)), fieldH() / 2 + S(6)}};
+        float ph = std::max(panelH.x, panelH.target);
+        if (ph > 1) rr.push_back({RectF(m - S(6), panelTop() - S(6), fieldW() + S(12), ph + S(12)), S(24)});
+        setHitRegion(rr);
+    }
+
+    void search() {
+        results.clear();
+        sel = 0;
+        std::wstring q = ToLower(field.text);
+        while (!q.empty() && q.back() == L' ') q.pop_back();
+        while (!q.empty() && q.front() == L' ') q.erase(q.begin());
+        if (!q.empty()) {
+            std::wstring calc;
+            if (TryCalc(field.text, calc)) {
+                Result r;
+                r.section = T(L"Rechner", L"Calculator");
+                r.title = L"= " + calc;
+                r.subtitle = T(L"Eingabetaste kopiert das Ergebnis", L"Return copies the result");
+                r.glyph = 1;
+                r.open = [calc] { CopyToClipboard(calc); };
+                results.push_back(r);
+            }
+            // Apps
+            std::vector<std::pair<int, const AppEntry*>> hits;
+            for (auto& a : apps::All()) {
+                int s = Score(a.name, q);
+                if (s >= 0) hits.push_back({s, &a});
+            }
+            std::stable_sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            int n = 0;
+            for (auto& [s, a] : hits) {
+                if (n++ >= 6) break;
+                Result r;
+                r.section = n == 1 ? T(L"Top-Treffer", L"Top Hit") : T(L"Programme", L"Applications");
+                r.title = a->name;
+                r.subtitle = T(L"Programm", L"Application");
+                r.icon = a->iconPath;
+                AppEntry copy = *a;
+                r.open = [copy] { apps::Launch(copy); };
+                results.push_back(r);
+            }
+            // Settings
+            int ns = 0;
+            for (auto& se : kSettings) {
+                std::wstring name = T(se.de, se.en);
+                if (Score(name, q) < 0 || ns >= 3) continue;
+                ++ns;
+                Result r;
+                r.section = T(L"Systemeinstellungen", L"System Settings");
+                r.title = name;
+                r.subtitle = T(L"Systemeinstellungen", L"System Settings");
+                r.glyph = 3;
+                std::wstring uri = se.uri;
+                r.open = [uri] { apps::Open(uri); };
+                results.push_back(r);
+            }
+            // Files
+            if (q.size() >= 2 && g_indexed) {
+                std::vector<std::pair<int, std::wstring>> fh;
+                {
+                    std::lock_guard<std::mutex> l(g_fileMx);
+                    for (auto& [name, path] : g_files) {
+                        int s = Score(name, q);
+                        if (s >= 0) fh.push_back({s, path});
+                        if (fh.size() > 400) break;
+                    }
+                }
+                std::stable_sort(fh.begin(), fh.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                int nf = 0;
+                for (auto& [s, path] : fh) {
+                    if (nf++ >= 5) break;
+                    Result r;
+                    r.section = T(L"Dokumente", L"Documents");
+                    r.title = PathFindFileNameW(path.c_str());
+                    std::wstring dir = path.substr(0, path.find_last_of(L'\\'));
+                    r.subtitle = dir;
+                    r.icon = path;
+                    r.open = [path] { apps::Open(path); };
+                    results.push_back(r);
+                }
+            }
+            // Web
+            Result w;
+            w.section = T(L"Web", L"Web");
+            w.title = std::wstring(T(L"Im Web suchen: „", L"Search the web for “")) + field.text + T(L"“", L"”");
+            w.subtitle = T(L"Standardbrowser", L"Default browser");
+            w.glyph = 2;
+            std::wstring qs = field.text;
+            w.open = [qs] {
+                wchar_t enc[1024];
+                DWORD n = 1024;
+                std::wstring u = L"https://www.google.com/search?q=";
+                if (SUCCEEDED(UrlEscapeW(qs.c_str(), enc, &n, URL_ESCAPE_SEGMENT_ONLY | URL_ESCAPE_PERCENT))) u += enc;
+                apps::Open(u);
+            };
+            results.push_back(w);
+            // Keep sections together in a fixed order after the top hit.
+        }
+        panelH.target = std::min(contentHeight(), S(560));
+        updateRegion();
+        invalidate();
+    }
+
+    bool animating() const override { return !appear.settled() || !panelH.settled(); }
+    void update(float dt) override {
+        appear.step(dt);
+        bool was = panelH.settled();
+        panelH.step(dt);
+        if (!was || !panelH.settled()) updateRegion();
+    }
+
+    void glassShapes(std::vector<GlassShape>& out) override {
+        float m = margin();
+        float a = std::clamp(appear.x, 0.0f, 1.0f);
+        GlassShape f;
+        f.rect = RectF(m, m, fieldW(), fieldH());
+        f.radius = fieldH() / 2;
+        f.opacity = a;
+        f.regular = true;
+        f.tintBoost = 0.40f;
+        f.blurPx = 7;
+        f.group = 0;
+        out.push_back(f);
+        if (panelH.x > 2) {
+            GlassShape p;
+            p.rect = RectF(m, panelTop(), fieldW(), panelH.x);
+            p.radius = S(24);
+            p.opacity = a;
+            p.regular = true;
+            p.tintBoost = 0.52f;
+            p.blurPx = 9;
+            p.group = 1;
+            out.push_back(p);
+        }
+    }
+
+    void draw(ID2D1DeviceContext* dc) override {
+        float m = margin();
+        float a = std::clamp(appear.x, 0.0f, 1.0f);
+        D2D1_COLOR_F label = g.dark ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.86f * a);
+        D2D1_COLOR_F sub = g.dark ? Rgba(1, 1, 1, 0.5f * a) : Rgba(0, 0, 0, 0.45f * a);
+        D2D1_COLOR_F accent = Accent(a);
+        glyph::Search(dc, m + S(30), m + fieldH() / 2, S(20), sub);
+        D2D1_RECT_F tr = D2D1::RectF(m + S(52), m, m + fieldW() - S(20), m + fieldH());
+        auto* f = Font(S(22));
+        if (field.text.empty()) DrawText(dc, T(L"Spotlight-Suche", L"Spotlight Search"), f, tr, sub);
+        else DrawText(dc, field.text, f, tr, label, true);
+        if (field.caretOn) {
+            float tw = field.text.empty() ? 0 : MeasureText(field.text, f).width;
+            float cx = std::min(tr.left + tw + S(1), tr.right);
+            dc->FillRectangle(D2D1::RectF(cx, m + S(16), cx + S(2), m + fieldH() - S(16)), Brush(dc, accent));
+        }
+        if (panelH.x < 4) return;
+        dc->PushAxisAlignedClip(RectF(m, panelTop(), fieldW(), panelH.x), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        float yy = panelTop() + S(8);
+        std::wstring last;
+        for (int i = 0; i < (int)results.size(); ++i) {
+            auto& r = results[i];
+            if (r.section != last) {
+                DrawText(dc, r.section, Font(S(11), Weight::Semibold), D2D1::RectF(m + S(20), yy, m + fieldW() - S(20), yy + headH()), sub);
+                yy += headH();
+                last = r.section;
+            }
+            bool hot = i == sel;
+            if (hot) {
+                D2D1_ROUNDED_RECT rr{D2D1::RectF(m + S(8), yy, m + fieldW() - S(8), yy + rowH()), S(10), S(10)};
+                dc->FillRoundedRectangle(rr, Brush(dc, accent));
+            }
+            D2D1_COLOR_F tc = hot ? Rgba(1, 1, 1, a) : label;
+            D2D1_COLOR_F sc = hot ? Rgba(1, 1, 1, 0.75f * a) : sub;
+            D2D1_RECT_F ir = RectF(m + S(16), yy + S(5), S(32), S(32));
+            if (r.glyph == 0 && !r.icon.empty()) DrawAppIcon(dc, r.icon, ir, a);
+            else {
+                FillSquircle(dc, ir, S(8), r.glyph == 1 ? Hex(0xFF9F0A, a) : r.glyph == 2 ? Hex(0x0A84FF, a) : Hex(0x8E8E93, a));
+                float cx = ir.left + S(16), cy = ir.top + S(16);
+                if (r.glyph == 1) DrawText(dc, L"=", Font(S(18), Weight::Bold, true), ir, Rgba(1, 1, 1, a));
+                if (r.glyph == 2) glyph::Search(dc, cx, cy, S(18), Rgba(1, 1, 1, a));
+                if (r.glyph == 3) glyph::ControlCenter(dc, cx, cy, S(18), Rgba(1, 1, 1, a));
+            }
+            float tx = m + S(58);
+            float sw = std::min(MeasureText(r.subtitle, Font(S(12))).width, fieldW() * 0.4f);
+            DrawText(dc, r.title, Font(S(14)), D2D1::RectF(tx, yy, m + fieldW() - S(30) - sw, yy + rowH()), tc, true);
+            DrawText(dc, r.subtitle, Font(S(12)), D2D1::RectF(m + fieldW() - S(20) - sw, yy, m + fieldW() - S(16), yy + rowH()), sc, true);
+            yy += rowH();
+        }
+        dc->PopAxisAlignedClip();
+    }
+
+    void activateSelected() {
+        if (sel < 0 || sel >= (int)results.size()) return;
+        auto fn = results[sel].open;
+        close();
+        if (fn) fn();
+    }
+
+    bool onKey(UINT vk, bool down) override {
+        if (!down) return true;
+        if (vk == VK_ESCAPE) { close(); return true; }
+        if (vk == VK_RETURN) { activateSelected(); return true; }
+        if (vk == VK_DOWN) { if (sel + 1 < (int)results.size()) ++sel; invalidate(); return true; }
+        if (vk == VK_UP) { if (sel > 0) --sel; invalidate(); return true; }
+        if (field.onKey(vk)) search();
+        return false;
+    }
+    void onChar(wchar_t c) override {
+        if (field.onChar(c)) search();
+    }
+    void onActivate(bool active) override {
+        if (!active && open && NowSeconds() - openedAt > 0.3) close();
+    }
+    void onMouseUp(float mx, float my, int button) override {
+        if (button != 0 || !open) return;
+        float m = margin();
+        float yy = panelTop() + S(8);
+        std::wstring last;
+        for (int i = 0; i < (int)results.size(); ++i) {
+            if (results[i].section != last) { yy += headH(); last = results[i].section; }
+            if (mx >= m && mx < m + fieldW() && my >= yy && my < yy + rowH()) { sel = i; activateSelected(); return; }
+            yy += rowH();
+        }
+    }
+    void onMouseMove(float mx, float my) override {
+        float m = margin();
+        float yy = panelTop() + S(8);
+        std::wstring last;
+        for (int i = 0; i < (int)results.size(); ++i) {
+            if (results[i].section != last) { yy += headH(); last = results[i].section; }
+            if (mx >= m && mx < m + fieldW() && my >= yy && my < yy + rowH()) {
+                if (sel != i) { sel = i; invalidate(); }
+                return;
+            }
+            yy += rowH();
+        }
+    }
+    LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
+        if (msg == WM_TIMER && wp == 1) {
+            field.caretOn = !field.caretOn;
+            invalidate();
+            handled = true;
+        }
+        return 0;
+    }
+};
+
+static Spotlight* g_spot = nullptr;
+
+void ToggleSpotlight() {
+    if (!g_spot) { g_spot = new Spotlight(); g_spot->init(); }
+    g_spot->toggle();
+}
+
+void SpotlightOnGlobalClick(POINT p) {
+    if (!g_spot || !g_spot->open) return;
+    RECT r{g_spot->x, g_spot->y, g_spot->x + g_spot->w, g_spot->y + g_spot->h};
+    if (!PtInRect(&r, p)) g_spot->close();
+}
+
+} // namespace q

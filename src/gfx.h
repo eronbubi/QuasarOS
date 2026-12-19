@@ -1,0 +1,61 @@
+// QuasarOS - GPU device, Direct2D/DirectWrite helpers, icon cache.
+#pragma once
+#include "common.h"
+
+namespace q {
+
+struct Gfx {
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGIDevice> dxgiDev;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    ComPtr<ID2D1Factory1> d2d;
+    ComPtr<ID2D1Device> d2dDev;
+    ComPtr<ID2D1DeviceContext> dc;       // one shared D2D context (UI thread only)
+    ComPtr<IDWriteFactory> dw;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IDCompositionDevice> dcomp;
+    CRITICAL_SECTION gpuLock;            // serialises immediate-context use across threads
+
+    bool init();
+    void lock() { EnterCriticalSection(&gpuLock); }
+    void unlock() { LeaveCriticalSection(&gpuLock); }
+};
+extern Gfx gfx;
+
+struct GpuLock {
+    GpuLock() { gfx.lock(); }
+    ~GpuLock() { gfx.unlock(); }
+};
+
+// ---- Text ---------------------------------------------------------------
+enum class Weight { Regular, Medium, Semibold, Bold };
+IDWriteTextFormat* Font(float sizePx, Weight w = Weight::Regular, bool center = false);
+std::wstring UiFontFamily();
+D2D1_SIZE_F MeasureText(const std::wstring& s, IDWriteTextFormat* f, float maxW = 10000.0f);
+void DrawText(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+              const D2D1_COLOR_F& c, bool clip = false);
+
+// ---- Brushes ------------------------------------------------------------
+ID2D1SolidColorBrush* Brush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c);
+
+// ---- Shapes -------------------------------------------------------------
+// Continuous-curvature ("squircle") rounded rectangle path.
+ComPtr<ID2D1PathGeometry> Squircle(const D2D1_RECT_F& r, float radius);
+void FillSquircle(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c);
+void StrokeSquircle(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c, float w);
+
+// ---- Icons --------------------------------------------------------------
+// Returns a D2D bitmap for a file/shortcut/folder icon (cached by path+size).
+ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx);
+// Draws an app icon in macOS 27 style: icons that are not full squircles are placed on a plate.
+void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity = 1.0f);
+void ClearIconCache();
+
+// Loads a 32bpp HBITMAP (with alpha) into a D2D bitmap.
+ComPtr<ID2D1Bitmap> BitmapFromHBITMAP(ID2D1DeviceContext* dc, HBITMAP hb);
+// Saves a BGRA8 texture to PNG (used by screenshots and self-tests).
+bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pitch);
+
+} // namespace q

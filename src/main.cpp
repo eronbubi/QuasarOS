@@ -1,0 +1,293 @@
+// QuasarOS - entry point.
+#include "layer.h"
+#include "capture.h"
+#include "snapshot.h"
+#include "menubar.h"
+#include "system.h"
+#include <shellscalingapi.h>
+#include <thread>
+
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "dcomp.lib")
+#pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "version.lib")
+#pragma comment(lib, "shcore.lib")
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+namespace q {
+void ToggleSpotlight();
+void ToggleApps();
+void ToggleMission();
+void ToggleControlCenter(int);
+bool RunLab();
+bool StartShell();
+void StopShell(bool endingSession = false);
+bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result);
+int RunWatchdog(DWORD pid);
+void HangWatchStart();
+void HangBeat();
+void BootSplashStart();
+void BootSplashStop();
+void HelloStart();
+void HelloFinish(bool wait);
+void SetHelloFont(const std::wstring& f);
+void SetHelloLook(float tube, float lift, float y);
+void SetHelloSkew(float deg);
+bool HelloPng(const std::wstring& file);
+}
+
+using namespace q;
+
+struct Args {
+    bool autostart = false;     // started at sign-in: wait for Explorer first
+    std::wstring systemLock;    // --system-lockscreen <picture|off> (elevated helper)
+    double bootPictureTest = 0; // --boot-picture-test <s>: show only the boot picture (developer)
+    double helloTest = 0;       // --hello-test <s>: show only the boot screen (developer)
+    std::wstring helloPng;      // --hello-png <file>: save the finished boot screen (developer)
+    std::wstring iconMode, iconFile;   // --desktop-icons dump|arrange <file> (developer)
+    bool lab = false;           // --settings (or the old --lab): settings window without the shell
+    std::wstring settingsPage;
+    bool watchdog = false;
+    DWORD watchPid = 0;
+    std::wstring snapshot;
+    double snapshotDelay = 2.0;
+    bool exitAfterSnapshot = false;
+    double quitAfter = 0;
+    std::vector<std::pair<std::wstring, float>> sets;
+    std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
+    std::wstring typeText;
+};
+static Args args;
+
+static const UINT_PTR kSnapTimer = 900, kQuitTimer = 901, kOpenTimer = 902, kTypeTimer = 903;
+
+static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    LRESULT r = 0;
+    if (ShellHandleMessage(h, msg, wp, lp, r)) return r;
+    switch (msg) {
+    case WM_Q_FRAME: shell.captureChanged(); return 0;
+    case WM_Q_CALL: {
+        auto* f = (std::function<void()>*)lp;
+        if (f) { (*f)(); delete f; }
+        return 0;
+    }
+    case WM_Q_OPENSETTINGS: OpenSettings(); return 0;
+    case WM_TIMER:
+        if (wp == kSnapTimer) {
+            KillTimer(h, kSnapTimer);
+            shell.frame();
+            bool ok = TakeSnapshot(args.snapshot);
+            Log(L"snapshot %s -> %s", ok ? L"ok" : L"FAILED", args.snapshot.c_str());
+            if (args.exitAfterSnapshot) PostMessageW(h, WM_Q_QUIT, 0, 0);
+            return 0;
+        }
+        if (wp == kQuitTimer) { KillTimer(h, kQuitTimer); PostMessageW(h, WM_Q_QUIT, 0, 0); return 0; }
+        if (wp == kOpenTimer) {
+            KillTimer(h, kOpenTimer);
+            if (args.openFeature == L"spotlight") ToggleSpotlight();
+            if (args.openFeature == L"apps") ToggleApps();
+            if (args.openFeature == L"mission") ToggleMission();
+            if (args.openFeature == L"control") ToggleControlCenter(g.monitor.right - Si(60));
+            if (args.openFeature.rfind(L"menu", 0) == 0 && menubar) menubar->testOpen(_wtoi(args.openFeature.c_str() + 4));
+            if (args.openFeature.rfind(L"settings", 0) == 0) OpenSettings(args.openFeature.size() > 9 ? args.openFeature.substr(9) : L"");
+            if (args.openFeature.rfind(L"deskmenu", 0) == 0) {
+                // deskmenu:x,y (screen pixels); default: top right part of the desktop
+                POINT p{g.monitor.right - Si(320), g.monitor.top + Si(260)};
+                if (args.openFeature.size() > 9) swscanf_s(args.openFeature.c_str() + 9, L"%d,%d", &p.x, &p.y);
+                DesktopMenuAt(p, false);
+            }
+            if (!args.typeText.empty()) SetTimer(h, kTypeTimer, 400, nullptr);
+            return 0;
+        }
+        if (wp == kTypeTimer) {
+            KillTimer(h, kTypeTimer);
+            HWND fg = GetForegroundWindow();
+            for (wchar_t c : args.typeText) SendMessageW(fg, WM_CHAR, c, 0);
+            return 0;
+        }
+        break;
+    case WM_Q_QUIT: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void InitGlobals() {
+    wchar_t buf[MAX_PATH];
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    PathRemoveFileSpecW(buf);
+    g.exeDir = buf;
+    // Portable mode (developer builds): data lives next to the exe.
+    if (GetFileAttributesW((g.exeDir + L"\\portable.flag").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        g.dataDir = g.exeDir + L"\\data";
+        CreateDirectoryW(g.dataDir.c_str(), nullptr);
+    } else {
+        PWSTR la = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) {
+            g.dataDir = std::wstring(la) + L"\\QuasarOS";
+            CoTaskMemFree(la);
+            CreateDirectoryW(g.dataDir.c_str(), nullptr);
+        }
+    }
+    g.german = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
+    g.dark = IsDarkModeSystem();
+    g.accent = std::clamp(SettingI(L"accent", 0), 0, kAccentCount - 1);
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(prim, &mi);
+    g.monitor = mi.rcMonitor;
+    UINT dx = 96, dy = 96;
+    GetDpiForMonitor(prim, MDT_EFFECTIVE_DPI, &dx, &dy);
+    g.scale = dx / 96.0f;
+}
+
+static void ParseArgs() {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    for (int i = 1; i < argc; ++i) {
+        std::wstring a = argv[i];
+        if (a == L"--lab" || a == L"--settings") args.lab = true;
+        else if (a == L"--settings-page" && i + 1 < argc) { args.lab = true; args.settingsPage = argv[++i]; }
+        else if (a == L"--test") g.testMode = true;
+        else if (a == L"--autostart") args.autostart = true;
+        else if (a == L"--boot-picture-test" && i + 1 < argc) args.bootPictureTest = _wtof(argv[++i]);
+        else if (a == L"--hello-test" && i + 1 < argc) args.helloTest = _wtof(argv[++i]);
+        else if (a == L"--hello-font" && i + 1 < argc) SetHelloFont(argv[++i]);
+        else if (a == L"--hello-png" && i + 1 < argc) args.helloPng = argv[++i];
+        else if (a == L"--hello-skew" && i + 1 < argc) SetHelloSkew((float)_wtof(argv[++i]));
+        else if (a == L"--hello-look" && i + 3 < argc) {
+            float t = (float)_wtof(argv[i + 1]), l = (float)_wtof(argv[i + 2]), y = (float)_wtof(argv[i + 3]);
+            i += 3;
+            SetHelloLook(t, l, y);
+        }
+        else if (a == L"--desktop-icons" && i + 2 < argc) { args.iconMode = argv[++i]; args.iconFile = argv[++i]; }
+        else if (a == L"--system-lockscreen" && i + 1 < argc) args.systemLock = argv[++i];
+        else if (a == L"--no-exclude") g.excludeFromCapture = false;
+        else if (a == L"--watchdog" && i + 1 < argc) { args.watchdog = true; args.watchPid = (DWORD)_wtoi(argv[++i]); }
+        else if (a == L"--snapshot" && i + 1 < argc) args.snapshot = argv[++i];
+        else if (a == L"--snapshot-delay" && i + 1 < argc) args.snapshotDelay = _wtof(argv[++i]);
+        else if (a == L"--exit-after-snapshot") args.exitAfterSnapshot = true;
+        else if (a == L"--quit-after" && i + 1 < argc) args.quitAfter = _wtof(argv[++i]);
+        else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
+        else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
+        else if (a == L"--set" && i + 1 < argc) {
+            std::wstring kv = argv[++i];
+            size_t eq = kv.find(L'=');
+            if (eq != std::wstring::npos) args.sets.push_back({kv.substr(0, eq), (float)_wtof(kv.c_str() + eq + 1)});
+        }
+    }
+    LocalFree(argv);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    g.inst = inst;
+    ParseArgs();
+    InitGlobals();
+    if (args.watchdog) return RunWatchdog(args.watchPid);
+    if (!args.systemLock.empty()) return sys::RunSystemLockScreen(args.systemLock);
+    if (!args.iconMode.empty()) return desk::IconTool(args.iconMode, args.iconFile);
+    if (!args.helloPng.empty()) return HelloPng(args.helloPng) ? 0 : 1;
+    if (args.helloTest > 0) {
+        HelloStart();
+        Sleep((DWORD)(args.helloTest * 1000));
+        HelloFinish(true);
+        return 0;
+    }
+    if (args.bootPictureTest > 0) {
+        BootSplashStart();
+        Sleep((DWORD)(args.bootPictureTest * 1000));
+        BootSplashStop();
+        return 0;
+    }
+
+    // One shell instance at a time. The settings window opens inside a running shell.
+    HANDLE mutex = nullptr;
+    if (args.lab) {
+        if (HWND other = FindWindowW(L"QuasarOSMain", nullptr)) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(other, &pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(other, WM_Q_OPENSETTINGS, 0, 0);
+            return 0;
+        }
+    } else {
+        mutex = CreateMutexW(nullptr, TRUE, L"Local\\QuasarOS.Shell");
+        if (GetLastError() == ERROR_ALREADY_EXISTS) { Log(L"already running"); return 0; }
+    }
+    Log(L"QuasarOS start (lab=%d test=%d scale=%.2f dark=%d)", args.lab, g.testMode, g.scale, g.dark);
+
+    // At sign-in: the "Booting QuasarOS" screen covers Windows starting up (no graphics driver needed).
+    if (args.autostart && !args.lab) HelloStart();
+    if (!gfx.init()) { MessageBoxW(nullptr, L"Direct3D 11 konnte nicht gestartet werden.", L"QuasarOS", MB_ICONERROR); return 1; }
+    if (!glass.init()) { MessageBoxW(nullptr, L"Glass-Shader konnte nicht kompiliert werden.", L"QuasarOS", MB_ICONERROR); return 1; }
+    glassParams.load();
+    for (auto& [k, v] : args.sets)
+        if (!glassParams.set(k, v)) Log(L"unknown --set %s", k.c_str());
+    Log(L"graphics ready");
+
+    // At sign-in QuasarOS can start before Explorer: wait for the taskbar (which also means the
+    // wallpaper and desktop are set up), so nothing of ours is undone by Explorer starting late.
+    // Graphics and the app list start up meanwhile.
+    if (args.autostart) {
+        double t0 = NowSeconds();
+        bool waited = false;
+        while (!FindWindowW(L"Shell_TrayWnd", nullptr) && NowSeconds() - t0 < 60) { Sleep(100); waited = true; }
+        if (waited) Sleep(1200);
+        Log(L"autostart: waited %.1f s for Explorer", NowSeconds() - t0);
+    }
+
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = MainProc; wc.hInstance = inst; wc.lpszClassName = L"QuasarOSMain";
+    RegisterClassExW(&wc);
+    g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"QuasarOS", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+
+    if (!capture.start(g.mainWnd)) Log(L"capture start failed");
+    // Wait briefly for the first frame so the glass has something to show.
+    for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
+
+    bool ok = args.lab ? RunLab() : StartShell();
+    if (args.autostart && !args.lab) {
+        shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
+        HelloFinish(false);
+    }
+    HangWatchStart();   // only after startup: driver start-up at sign-in is slow, not a hang
+    if (args.lab && !args.settingsPage.empty()) OpenSettings(args.settingsPage);
+    if (!ok) { Log(L"startup failed"); }
+    if (!args.snapshot.empty()) SetTimer(g.mainWnd, kSnapTimer, (UINT)(args.snapshotDelay * 1000), nullptr);
+    if (args.quitAfter > 0) SetTimer(g.mainWnd, kQuitTimer, (UINT)(args.quitAfter * 1000), nullptr);
+    if (!args.openFeature.empty()) SetTimer(g.mainWnd, kOpenTimer, 800, nullptr);
+
+    MSG msg;
+    bool running = true;
+    while (running) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { running = false; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!running) break;
+        HangBeat();
+        bool more = shell.frame();
+        if (more) DwmFlush();
+        else MsgWaitForMultipleObjectsEx(0, nullptr, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+    if (!args.lab) StopShell();
+    capture.stop();
+    Log(L"QuasarOS exit");
+    if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    CoUninitialize();
+    return 0;
+}

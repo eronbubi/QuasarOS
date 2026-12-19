@@ -1,0 +1,442 @@
+// QuasarOS - shell startup/shutdown, focus tracking, system events.
+#include "shell.h"
+#include "menubar.h"
+#include "dock.h"
+#include "system.h"
+#include "snapshot.h"
+#include "capture.h"
+#include <mmsystem.h>
+#include <thread>
+#pragma comment(lib, "winmm.lib")
+
+namespace q {
+namespace keys { void Start(HWND); void Stop(); }
+void TitlebarsStart();
+void TitlebarsStop();
+void TitlebarsOnEvent(DWORD ev, HWND h);
+void TitlebarsFocusChanged();
+void TitlebarsTick();
+void SpotlightOnGlobalClick(POINT p);
+void ControlCenterOnGlobalClick(POINT p);
+void AreaShotStart();
+void ExplorerRedirectOnShow(HWND h);
+void SaveBootCache();
+void ExplorerRedirectOnDestroy(HWND h);
+
+FocusInfo focus;
+
+static const UINT_PTR kClockTimer = 1001, kRefreshTimer = 1002, kGuardTimer = 1003, kIconTimer1 = 1004, kIconTimer2 = 1005;
+static const UINT WM_Q_FULLSCREEN = WM_APP + 11, WM_Q_MOUSEDOWN = WM_APP + 12;
+static UINT g_taskbarCreated = 0;
+static HWINEVENTHOOK g_hookFg = nullptr, g_hookObj = nullptr, g_hookMin = nullptr, g_hookCloak = nullptr, g_hookLoc = nullptr;
+static NOTIFYICONDATAW g_tray{};
+static bool g_started = false, g_stopped = false;
+static bool g_barsHidden = false;
+static bool g_systemApplied = false;
+
+bool IsOwnWindow(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+void SendChord(std::initializer_list<WORD> vks) {
+    std::vector<INPUT> in;
+    for (WORD v : vks) { INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wVk = v; in.push_back(i); }
+    std::vector<WORD> rev(vks);
+    for (auto it = rev.rbegin(); it != rev.rend(); ++it) {
+        INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wVk = *it; i.ki.dwFlags = KEYEVENTF_KEYUP; in.push_back(i);
+    }
+    SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
+}
+
+static void SetBarsHidden(bool hidden) {
+    if (hidden == g_barsHidden) return;
+    g_barsHidden = hidden;
+    if (menubar) menubar->show(!hidden);
+    if (dock) dock->show(!hidden);
+}
+
+static void UpdateFocus(HWND fg) {
+    if (!fg) return;
+    HWND settings = SettingsWindow();
+    if (settings && fg == settings) {
+        // The settings window is an app of its own (menu bar name, Dock icon).
+        FocusInfo f;
+        f.hwnd = fg;
+        f.desktop = false;
+        f.key = L"quasaros.settings";
+        f.name = T(L"QuasarOS-Einstellungen", L"QuasarOS Settings");
+        bool changed = f.hwnd != focus.hwnd || f.key != focus.key;
+        focus = f;
+        SetBarsHidden(false);
+        if (changed && menubar) menubar->focusChanged();
+        TitlebarsFocusChanged();
+        return;
+    }
+    if (IsOwnWindow(fg)) return;
+    HWND root = GetAncestor(fg, GA_ROOTOWNER);
+    if (root) fg = root;
+    wchar_t cls[64] = {};
+    GetClassNameW(fg, cls, 64);
+    bool desktop = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd") ||
+                   !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+    FocusInfo f;
+    f.hwnd = fg;
+    f.desktop = desktop;
+    if (!desktop) {
+        f.key = apps::KeyForWindow(fg, &f.exe);
+        if (const AppEntry* e = apps::ByKey(f.key)) f.name = e->name;
+        else {
+            std::wstring le = ToLower(f.exe);
+            if (le.find(L"applicationframehost.exe") != std::wstring::npos) f.name = GetWindowTitle(fg);
+            else if (!f.exe.empty()) f.name = FileDisplayName(f.exe);
+            else f.name = GetWindowTitle(fg);
+        }
+        if (f.key == L"microsoft.windows.explorer") f.name = T(L"Explorer", L"Explorer");
+    }
+    bool changed = f.hwnd != focus.hwnd || f.key != focus.key || f.name != focus.name;
+    focus = f;
+    SetBarsHidden(!desktop && sys::IsFullscreenWindow(fg));
+    if (changed && menubar) menubar->focusChanged();
+    TitlebarsFocusChanged();
+}
+
+void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
+
+static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
+    if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !h) return;
+    if (ev == EVENT_SYSTEM_FOREGROUND) { UpdateFocus(h); RefreshDock(); return; }
+    if (ev == EVENT_OBJECT_LOCATIONCHANGE) { TitlebarsOnEvent(ev, h); return; }
+    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); return; }
+    if (IsOwnWindow(h)) return;
+    if (GetAncestor(h, GA_ROOT) != h) return;
+    if (ev == EVENT_OBJECT_SHOW) ExplorerRedirectOnShow(h);
+    RefreshDock();
+    TitlebarsOnEvent(ev, h);
+}
+
+static void AddTray() {
+    g_tray = {};
+    g_tray.cbSize = sizeof(g_tray);
+    g_tray.hWnd = g.mainWnd;
+    g_tray.uID = 1;
+    g_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_tray.uCallbackMessage = WM_Q_TRAY;
+    g_tray.hIcon = sys::MakeLogoIcon(GetSystemMetrics(SM_CXSMICON));
+    wcscpy_s(g_tray.szTip, L"QuasarOS");
+    Shell_NotifyIconW(NIM_ADD, &g_tray);
+}
+
+static void TrayMenu() {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, T(L"QuasarOS-Einstellungen …", L"QuasarOS Settings…"));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 2, T(L"QuasarOS beenden", L"Quit QuasarOS"));
+    POINT p;
+    GetCursorPos(&p);
+    SetForegroundWindow(g.mainWnd);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, g.mainWnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == 1) OpenSettings();
+    if (cmd == 2) QuitQuasar();
+}
+
+static std::thread g_applyThread;
+
+// Handles waiting window messages, so QuasarOS never looks frozen while it starts up.
+static void PumpPending() {
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+        if (m.message == WM_QUIT) { PostQuitMessage((int)m.wParam); break; }
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+}
+
+static void ApplySystem() {
+    if (g.testMode) { Log(L"test mode: no system changes"); return; }
+    KeyFile st;
+    st.load(g.dataDir + L"\\settings.ini");
+    sys::PrepareBackup();
+    desk::SaveIconPositions(2000);
+    sys::HideTaskbar();
+    PumpPending();
+    sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+    g_systemApplied = true;
+    // Explorer re-arranges the icons a moment after the work area changed: put them back then.
+    SetTimer(g.mainWnd, kIconTimer1, 1200, nullptr);
+    SetTimer(g.mainWnd, kIconTimer2, 4000, nullptr);
+    // Pointers, wallpaper and lock screen picture can take many seconds right after sign-in
+    // (the lock screen API took 9 s once): they run on their own thread.
+    bool cursors = st.geti(L"cursors", 1) != 0, wallpaper = st.geti(L"wallpaper", 1) != 0, lock = st.geti(L"lockscreen", 0) != 0;
+    g_applyThread = std::thread([cursors, wallpaper, lock] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        if (cursors) sys::ApplyCursors();
+        if (wallpaper) sys::ApplyWallpaper();
+        if (lock) sys::ApplyLockScreen();
+        CoUninitialize();
+        Log(L"system look applied");
+    });
+}
+
+// ---- Settings that apply while running ---------------------------------------------
+void SetSystemDarkMode(bool dark) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+        DWORD v = dark ? 0 : 1;
+        RegSetValueExW(k, L"AppsUseLightTheme", 0, REG_DWORD, (BYTE*)&v, sizeof(v));
+        RegSetValueExW(k, L"SystemUsesLightTheme", 0, REG_DWORD, (BYTE*)&v, sizeof(v));
+        RegCloseKey(k);
+    }
+    DWORD_PTR r;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet", SMTO_ABORTIFHUNG, 200, &r);
+}
+
+void ApplySettingChange(const std::wstring& key) {
+    int v = SettingI(key.c_str(), 0);
+    Log(L"setting %s = %d", key.c_str(), v);
+    if (key == L"accent") {
+        g.accent = std::clamp(v, 0, kAccentCount - 1);
+        for (Layer* l : shell.layers) l->invalidate();
+        return;
+    }
+    if (!g.shellRunning) return;
+    if (key == L"titlebars") TitlebarsSetEnabled(v != 0);
+    else if (key == L"winkey") keys::SetWinKeyOpensApps(v != 0);
+    else if (key == L"deskmenu") keys::SetDesktopMenu(v != 0);
+    else if (key.rfind(L"dock", 0) == 0) { if (dock) dock->applySettings(); }
+    else if (key == L"filemanager") { if (dock) dock->refresh(); }
+    else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
+    else if (!g_systemApplied) return;
+    else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
+    else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
+    else if (key == L"lockscreen") {
+        if (v) sys::ApplyLockScreen();
+        else sys::DisableLockScreen();
+        sys::SetSystemLockScreen(v != 0);   // the picture before sign-in (asks for admin rights)
+    }
+}
+
+static void Relayout() {
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(prim, &mi);
+    g.monitor = mi.rcMonitor;
+    RECT m = g.monitor;
+    if (menubar) { menubar->setBounds(m.left, m.top, m.right - m.left, menubar->barHeight()); menubar->focusChanged(); }
+    if (dock) {
+        int H = dock->h;
+        dock->setBounds(m.left, m.bottom - H, m.right - m.left, H);
+        dock->refresh();
+    }
+    if (g_systemApplied) sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+}
+
+bool StartShell() {
+    // The app list (all Start menu apps) takes a long time right after sign-in: it loads in the
+    // background and the Dock/menu bar update when it is there.
+    apps::LoadAllAsync([] {
+        RefreshDock();
+        if (menubar) menubar->focusChanged();
+    });
+    menubar = new MenuBar();
+    dock = new Dock();
+    double t0 = NowSeconds();
+    if (!menubar->init()) return false;
+    double t1 = NowSeconds();
+    PumpPending();
+    if (!dock->init()) return false;
+    Log(L"menu bar %.2f s, Dock %.2f s", t1 - t0, NowSeconds() - t1);
+    PumpPending();
+    shell.add(menubar);
+    shell.add(dock);
+    ApplySystem();
+    // The watchdog comes right after the first change to Windows: if QuasarOS is closed from now
+    // on (crash, "not responding"), the taskbar and everything else come back.
+    if (!g.testMode) sys::StartWatchdog();
+    PumpPending();
+    UpdateFocus(GetForegroundWindow());
+
+    g_hookFg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    g_hookObj = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    g_hookMin = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    g_hookCloak = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr, WinEventProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+    g_hookLoc = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, WinEventProc, 0, 0,
+                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    keys::Start(g.mainWnd);
+    {
+        KeyFile st;
+        st.load(g.dataDir + L"\\settings.ini");
+        keys::SetWinKeyOpensApps(st.geti(L"winkey", 1) != 0);
+        keys::SetDesktopMenu(st.geti(L"deskmenu", 1) != 0);
+    }
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    AddTray();
+    SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
+    SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
+    PumpPending();
+    TitlebarsStart();
+    g_started = true;
+    g.shellRunning = true;
+    g.autostart = AutostartEnabled();   // cached: Task Scheduler is not asked while Windows shuts down
+    Log(L"shell started");
+    return true;
+}
+
+void StopShell(bool endingSession) {
+    if (!g_started || g_stopped) return;
+    g_stopped = true;
+    g.shellRunning = false;
+    Log(L"shell stopping");
+    CloseSettings();
+    TitlebarsStop();
+    keys::Stop();
+    for (HWINEVENTHOOK* h : {&g_hookFg, &g_hookObj, &g_hookMin, &g_hookCloak, &g_hookLoc})
+        if (*h) { UnhookWinEvent(*h); *h = nullptr; }
+    KillTimer(g.mainWnd, kClockTimer);
+    KillTimer(g.mainWnd, kGuardTimer);
+    Shell_NotifyIconW(NIM_DELETE, &g_tray);
+    if (menubar) menubar->show(false);
+    if (dock) dock->show(false);
+    if (g_applyThread.joinable()) g_applyThread.join();
+    if (g_systemApplied) {
+        bool icons = desk::SaveIconPositions(1500);
+        sys::UnregisterAppbars();
+        if (icons) {
+            Sleep(800);   // Explorer re-arranges after the work area grows
+            desk::RestoreIconPositions(1500);
+        }
+        if (endingSession && g.autostart) sys::KeepLookForNextSession();
+        else sys::RestoreAll();
+        g_systemApplied = false;
+    }
+    sys::StopWatchdog();
+}
+
+void QuitQuasar() { PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0); }
+
+
+void TakeScreenshot(bool area) {
+    if (area) { AreaShotStart(); return; }
+    std::wstring p = DefaultScreenshotPath();
+    if (TakeSnapshot(p)) {
+        PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        Log(L"screenshot %s", p.c_str());
+    }
+}
+
+bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result) {
+    if (!g_started) return false;
+    if (g_taskbarCreated && msg == g_taskbarCreated) {
+        AddTray();
+        if (g_systemApplied) { sys::HideTaskbar(); sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight()); }
+        return true;
+    }
+    switch (msg) {
+    case WM_TIMER:
+        if (wp == kClockTimer) {
+            if (menubar) menubar->tick();
+            // Picture of menu bar and Dock for the next sign-in (shown before the GPU is ready).
+            static int bootCacheCountdown = 8;
+            if (--bootCacheCountdown <= 0) {
+                bootCacheCountdown = 60;
+                if (!g.testMode) SaveBootCache();
+            }
+            // Live-reload the glass look when the settings window saves it.
+            static FILETIME lastGlass{};
+            WIN32_FILE_ATTRIBUTE_DATA fa{};
+            if (GetFileAttributesExW((g.dataDir + L"\\glass.ini").c_str(), GetFileExInfoStandard, &fa) &&
+                CompareFileTime(&fa.ftLastWriteTime, &lastGlass) != 0) {
+                bool first = lastGlass.dwLowDateTime == 0 && lastGlass.dwHighDateTime == 0;
+                lastGlass = fa.ftLastWriteTime;
+                if (!first) {
+                    glassParams.load();
+                    for (Layer* l : shell.layers) l->invalidate();
+                }
+            }
+            return true;
+        }
+        if (wp == kGuardTimer) {
+            if (g_systemApplied) sys::KeepTaskbarHidden();
+            // Re-check fullscreen all the time, not only on focus changes: windows change size
+            // (e.g. when the reserved screen space appears after sign-in).
+            HWND fg = GetForegroundWindow();
+            if (fg && (!IsOwnWindow(fg) || fg == SettingsWindow())) {
+                HWND root = GetAncestor(fg, GA_ROOTOWNER);
+                if (root) fg = root;
+                wchar_t cls[64] = {};
+                GetClassNameW(fg, cls, 64);
+                bool desk = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
+                bool fs = !desk && sys::IsFullscreenWindow(fg);
+                if (fs != g_barsHidden) SetBarsHidden(fs);
+            }
+            TitlebarsTick();
+            return true;
+        }
+        if (wp == kIconTimer1 || wp == kIconTimer2) {
+            KillTimer(h, wp);
+            desk::RestoreIconPositions(0);
+            return true;
+        }
+        if (wp == kRefreshTimer) {
+            KillTimer(h, kRefreshTimer);
+            if (dock) dock->refresh();
+            return true;
+        }
+        return false;
+    case WM_Q_KEY:
+        switch ((int)wp) {
+        case KA_SPOTLIGHT: ToggleSpotlight(); break;
+        case KA_APPS: ToggleApps(); break;
+        case KA_MISSION: ToggleMission(); break;
+        case KA_QUIT: QuitQuasar(); break;
+        case KA_SCREENSHOT_FULL: TakeScreenshot(false); break;
+        case KA_SCREENSHOT_AREA: TakeScreenshot(true); break;
+        }
+        return true;
+    case WM_Q_MOUSEDOWN: {
+        POINT p{(LONG)wp, (LONG)lp};
+        PopupsOnGlobalClick(p);
+        SpotlightOnGlobalClick(p);
+        ControlCenterOnGlobalClick(p);
+        return true;
+    }
+    case WM_Q_DESKMENU: {
+        POINT p{(LONG)(int)wp, (LONG)(int)lp};
+        PopupsOnGlobalClick(p);
+        SpotlightOnGlobalClick(p);
+        ControlCenterOnGlobalClick(p);
+        DesktopMenuAt(p);
+        return true;
+    }
+    case WM_Q_FULLSCREEN:
+        SetBarsHidden(wp != 0 && sys::IsFullscreenWindow(GetForegroundWindow()));
+        return true;
+    case WM_Q_TRAY:
+        if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_LBUTTONUP) TrayMenu();
+        return true;
+    case WM_SETTINGCHANGE:
+        if (lp && !wcscmp((const wchar_t*)lp, L"ImmersiveColorSet")) {
+            bool d = IsDarkModeSystem();
+            if (d != g.dark) {
+                g.dark = d;
+                ClearIconCache();
+                for (Layer* l : shell.layers) l->invalidate();
+            }
+        }
+        return false;
+    case WM_DISPLAYCHANGE:
+        Relayout();
+        return false;
+    case WM_QUERYENDSESSION:
+        result = TRUE;
+        return true;
+    case WM_ENDSESSION:
+        if (wp) StopShell(true);
+        return true;
+    }
+    return false;
+}
+
+} // namespace q

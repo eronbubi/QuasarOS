@@ -1,0 +1,324 @@
+// QuasarOS - GPU device, Direct2D/DirectWrite helpers, icon cache.
+#include "gfx.h"
+#include "layer.h"
+#include <mutex>
+#include <condition_variable>
+#include <deque>
+#include <thread>
+
+namespace q {
+
+Gfx gfx;
+
+static ComPtr<IDXGIAdapter> FindAdapterForPrimary() {
+    ComPtr<IDXGIFactory1> f;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return nullptr;
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    ComPtr<IDXGIAdapter1> a;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
+        ComPtr<IDXGIOutput> o;
+        for (UINT j = 0; a->EnumOutputs(j, &o) != DXGI_ERROR_NOT_FOUND; ++j) {
+            DXGI_OUTPUT_DESC d{};
+            o->GetDesc(&d);
+            if (d.Monitor == prim) {
+                ComPtr<IDXGIAdapter> r;
+                a.As(&r);
+                return r;
+            }
+            o.Reset();
+        }
+        a.Reset();
+    }
+    return nullptr;
+}
+
+bool Gfx::init() {
+    InitializeCriticalSection(&gpuLock);
+    adapter = FindAdapterForPrimary();
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
+    HRESULT hr = D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   flags, levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+    if (FAILED(hr)) { Log(L"D3D11CreateDevice failed 0x%08X", hr); return false; }
+    ComPtr<ID3D11Multithread> mt;
+    if (SUCCEEDED(ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    dev.As(&dxgiDev);
+    if (!adapter) dxgiDev->GetAdapter(&adapter);
+    adapter->GetParent(IID_PPV_ARGS(&factory));
+
+    D2D1_FACTORY_OPTIONS fo{};
+    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &fo, (void**)d2d.GetAddressOf());
+    if (FAILED(hr)) { Log(L"D2D1CreateFactory failed 0x%08X", hr); return false; }
+    hr = d2d->CreateDevice(dxgiDev.Get(), &d2dDev);
+    if (FAILED(hr)) { Log(L"D2D CreateDevice failed 0x%08X", hr); return false; }
+    d2dDev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc);
+    dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.GetAddressOf());
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    hr = DCompositionCreateDevice(dxgiDev.Get(), IID_PPV_ARGS(&dcomp));
+    if (FAILED(hr)) { Log(L"DCompositionCreateDevice failed 0x%08X", hr); return false; }
+    return true;
+}
+
+// ---- Fonts --------------------------------------------------------------
+static std::wstring PickFamily(bool display) {
+    static std::wstring cached[2];
+    if (!cached[display].empty()) return cached[display];
+    ComPtr<IDWriteFontCollection> sys;
+    gfx.dw->GetSystemFontCollection(&sys);
+    const wchar_t* text[] = {L"SF Pro Text", L"SF Pro", L"Inter", L"Segoe UI Variable Text", L"Segoe UI"};
+    const wchar_t* disp[] = {L"SF Pro Display", L"SF Pro", L"Inter Display", L"Inter", L"Segoe UI Variable Display", L"Segoe UI"};
+    auto list = display ? disp : text;
+    size_t n = display ? ARRAYSIZE(disp) : ARRAYSIZE(text);
+    for (size_t i = 0; i < n; ++i) {
+        UINT32 idx; BOOL exists = FALSE;
+        if (sys && SUCCEEDED(sys->FindFamilyName(list[i], &idx, &exists)) && exists) {
+            cached[display] = list[i];
+            return cached[display];
+        }
+    }
+    cached[display] = L"Segoe UI";
+    return cached[display];
+}
+
+std::wstring UiFontFamily() { return PickFamily(false); }
+
+IDWriteTextFormat* Font(float sizePx, Weight w, bool center) {
+    static std::map<std::tuple<int, int, bool>, ComPtr<IDWriteTextFormat>> cache;
+    auto key = std::make_tuple((int)std::lround(sizePx * 4), (int)w, center);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second.Get();
+    DWRITE_FONT_WEIGHT fw = DWRITE_FONT_WEIGHT_REGULAR;
+    if (w == Weight::Medium) fw = DWRITE_FONT_WEIGHT_MEDIUM;
+    if (w == Weight::Semibold) fw = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+    if (w == Weight::Bold) fw = DWRITE_FONT_WEIGHT_BOLD;
+    ComPtr<IDWriteTextFormat> f;
+    std::wstring fam = PickFamily(sizePx >= S(20));
+    gfx.dw->CreateTextFormat(fam.c_str(), nullptr, fw, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sizePx,
+                             g.german ? L"de-de" : L"en-us", &f);
+    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    f->SetTextAlignment(center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
+    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    ComPtr<IDWriteInlineObject> ell;
+    gfx.dw->CreateEllipsisTrimmingSign(f.Get(), &ell);
+    f->SetTrimming(&trim, ell.Get());
+    cache[key] = f;
+    return f.Get();
+}
+
+D2D1_SIZE_F MeasureText(const std::wstring& s, IDWriteTextFormat* f, float maxW) {
+    ComPtr<IDWriteTextLayout> l;
+    if (FAILED(gfx.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, maxW, 1000.0f, &l))) return {0, 0};
+    DWRITE_TEXT_METRICS m{};
+    l->GetMetrics(&m);
+    return {m.widthIncludingTrailingWhitespace, m.height};
+}
+
+ID2D1SolidColorBrush* Brush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c) {
+    static ComPtr<ID2D1SolidColorBrush> b;
+    if (!b) dc->CreateSolidColorBrush(c, &b);
+    b->SetColor(c);
+    b->SetOpacity(1.0f);
+    return b.Get();
+}
+
+void DrawText(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+              const D2D1_COLOR_F& c, bool clip) {
+    dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, Brush(dc, c),
+                 clip ? D2D1_DRAW_TEXT_OPTIONS_CLIP : D2D1_DRAW_TEXT_OPTIONS_NONE);
+}
+
+// ---- Squircle -----------------------------------------------------------
+ComPtr<ID2D1PathGeometry> Squircle(const D2D1_RECT_F& r, float radius) {
+    ComPtr<ID2D1PathGeometry> p;
+    gfx.d2d->CreatePathGeometry(&p);
+    ComPtr<ID2D1GeometrySink> s;
+    p->Open(&s);
+    float w = r.right - r.left, h = r.bottom - r.top;
+    // Continuous corners use a longer stretch of each edge than a circular arc.
+    float rr = std::min(radius * 1.28f, std::min(w, h) * 0.5f);
+    const int N = 14;
+    const float n = 5.0f;
+    // Walk corners clockwise: top-right, bottom-right, bottom-left, top-left.
+    // Each corner is a quarter superellipse generated from the angle on its local axes.
+    auto cornerOrdered = [&](float cx, float cy, float sx, float sy, bool startAtY, bool first) {
+        for (int i = 0; i <= N; ++i) {
+            int k = startAtY ? (N - i) : i;
+            float t = (float)k / N * 1.5707963f;
+            float x = std::pow(std::max(0.0f, std::cos(t)), 2.0f / n);
+            float y = std::pow(std::max(0.0f, std::sin(t)), 2.0f / n);
+            D2D1_POINT_2F pt = D2D1::Point2F(cx + sx * x * rr, cy + sy * y * rr);
+            if (first && i == 0) s->BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
+            else s->AddLine(pt);
+        }
+    };
+    cornerOrdered(r.right - rr, r.top + rr, 1, -1, true, true);    // top-right: from top edge to right edge
+    cornerOrdered(r.right - rr, r.bottom - rr, 1, 1, false, false); // bottom-right: right edge to bottom edge
+    cornerOrdered(r.left + rr, r.bottom - rr, -1, 1, true, false);  // bottom-left: bottom edge to left edge
+    cornerOrdered(r.left + rr, r.top + rr, -1, -1, false, false);   // top-left: left edge to top edge
+    s->EndFigure(D2D1_FIGURE_END_CLOSED);
+    s->Close();
+    return p;
+}
+
+// Geometry cached at the origin by size; drawn with a translation.
+static ID2D1PathGeometry* SquircleAtOrigin(float w, float h, float radius) {
+    static std::map<std::tuple<int, int, int>, ComPtr<ID2D1PathGeometry>> cache;
+    auto key = std::make_tuple((int)std::lround(w * 4), (int)std::lround(h * 4), (int)std::lround(radius * 4));
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second.Get();
+    if (cache.size() > 512) cache.clear();
+    auto p = Squircle(D2D1::RectF(0, 0, w, h), radius);
+    cache[key] = p;
+    return p.Get();
+}
+
+static void WithOffset(ID2D1DeviceContext* dc, float x, float y, const std::function<void()>& fn) {
+    D2D1_MATRIX_3X2_F old;
+    dc->GetTransform(&old);
+    dc->SetTransform(D2D1::Matrix3x2F::Translation(x, y) * old);
+    fn();
+    dc->SetTransform(old);
+}
+
+void FillSquircle(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c) {
+    auto* p = SquircleAtOrigin(r.right - r.left, r.bottom - r.top, radius);
+    WithOffset(dc, r.left, r.top, [&] { dc->FillGeometry(p, Brush(dc, c)); });
+}
+
+void StrokeSquircle(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c, float w) {
+    float wi = r.right - r.left - w, hi = r.bottom - r.top - w;
+    auto* p = SquircleAtOrigin(wi, hi, std::max(0.0f, radius - w / 2));
+    WithOffset(dc, r.left + w / 2, r.top + w / 2, [&] { dc->DrawGeometry(p, Brush(dc, c), w); });
+}
+
+// ---- Bitmaps ------------------------------------------------------------
+ComPtr<ID2D1Bitmap> BitmapFromHBITMAP(ID2D1DeviceContext* dc, HBITMAP hb) {
+    ComPtr<IWICBitmap> wb;
+    if (FAILED(gfx.wic->CreateBitmapFromHBITMAP(hb, nullptr, WICBitmapUsePremultipliedAlpha, &wb))) return nullptr;
+    ComPtr<IWICFormatConverter> conv;
+    gfx.wic->CreateFormatConverter(&conv);
+    if (FAILED(conv->Initialize(wb.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0,
+                                WICBitmapPaletteTypeCustom))) return nullptr;
+    ComPtr<ID2D1Bitmap> bmp;
+    dc->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &bmp);
+    return bmp;
+}
+
+struct IconEntry { ComPtr<ID2D1Bitmap> bmp; bool tried = false; };
+static std::map<std::wstring, IconEntry> g_icons;
+static uint64_t g_iconGen = 0;   // results of a cleared cache are dropped
+
+void ClearIconCache() { g_icons.clear(); ++g_iconGen; }
+
+// Shell icons can take seconds right after sign-in: they load on worker threads and the
+// layers redraw when one is ready.
+struct IconJob { std::wstring key, path; int size; uint64_t gen; };
+static std::mutex g_iconMx;
+static std::condition_variable g_iconCv;
+static std::deque<IconJob> g_iconQ;
+static bool g_iconWorkers = false;
+
+static void IconWorker() {
+    OleInitialize(nullptr);
+    ComPtr<IWICImagingFactory> wic;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    for (;;) {
+        IconJob job;
+        {
+            std::unique_lock<std::mutex> l(g_iconMx);
+            g_iconCv.wait(l, [] { return !g_iconQ.empty(); });
+            job = std::move(g_iconQ.front());
+            g_iconQ.pop_front();
+        }
+        auto px = std::make_shared<std::vector<uint8_t>>();
+        UINT w = 0, h = 0;
+        ComPtr<IShellItemImageFactory> f;
+        HBITMAP hb = nullptr;
+        if (wic && SUCCEEDED(SHCreateItemFromParsingName(job.path.c_str(), nullptr, IID_PPV_ARGS(&f))) &&
+            SUCCEEDED(f->GetImage(SIZE{job.size, job.size}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hb)) && hb) {
+            ComPtr<IWICBitmap> wb;
+            ComPtr<IWICFormatConverter> conv;
+            if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(hb, nullptr, WICBitmapUsePremultipliedAlpha, &wb)) &&
+                SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+                SUCCEEDED(conv->Initialize(wb.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+                SUCCEEDED(conv->GetSize(&w, &h)) && w && h) {
+                px->resize((size_t)w * h * 4);
+                if (FAILED(conv->CopyPixels(nullptr, w * 4, (UINT)px->size(), px->data()))) px->clear();
+            }
+            DeleteObject(hb);
+        }
+        PostToMain([job, px, w, h] {
+            if (job.gen != g_iconGen) return;
+            auto& e = g_icons[job.key];
+            e.tried = true;
+            if (!px->empty() && gfx.dc) {
+                D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                gfx.dc->CreateBitmap(D2D1::SizeU(w, h), px->data(), w * 4, bp, &e.bmp);
+            }
+            for (Layer* l : shell.layers) l->invalidate();
+        });
+    }
+}
+
+ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx) {
+    // Round size up to a few buckets so the cache stays small.
+    int bucket = sizePx <= 32 ? 32 : sizePx <= 64 ? 64 : sizePx <= 128 ? 128 : 256;
+    std::wstring key = path + L"|" + std::to_wstring(bucket);
+    auto& e = g_icons[key];
+    if (e.tried) return e.bmp.Get();
+    e.tried = true;   // stays "tried" while loading; the result fills in e.bmp
+    {
+        std::lock_guard<std::mutex> l(g_iconMx);
+        if (!g_iconWorkers) {
+            g_iconWorkers = true;
+            for (int i = 0; i < 3; ++i) std::thread(IconWorker).detach();
+        }
+        g_iconQ.push_back({key, path, bucket, g_iconGen});
+    }
+    g_iconCv.notify_one();
+    return nullptr;
+}
+
+void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity) {
+    float w = r.right - r.left;
+    // macOS icon grid: body is ~80% of the tile, corner radius ~22.5% of the body.
+    float body = w * 0.86f;
+    float ox = r.left + (w - body) / 2, oy = r.top + (w - body) / 2;
+    D2D1_RECT_F br = RectF(ox, oy, body, body);
+    float rad = body * 0.225f;
+    // Soft contact shadow under the plate.
+    D2D1_RECT_F sh = RectF(ox, oy + body * 0.025f, body, body);
+    FillSquircle(dc, sh, rad, Rgba(0, 0, 0, 0.18f * opacity));
+    FillSquircle(dc, br, rad, g.dark ? Hex(0x3A3A3C, opacity) : Hex(0xF5F5F7, opacity));
+    StrokeSquircle(dc, br, rad, g.dark ? Rgba(1, 1, 1, 0.10f * opacity) : Rgba(0, 0, 0, 0.08f * opacity), std::max(1.0f, S(0.75f)));
+    ID2D1Bitmap* bmp = IconFor(dc, path, (int)(body * 0.7f));
+    if (bmp) {
+        float isz = body * 0.64f;
+        D2D1_RECT_F ir = RectF(ox + (body - isz) / 2, oy + (body - isz) / 2, isz, isz);
+        dc->DrawBitmap(bmp, ir, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+}
+
+bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pitch) {
+    ComPtr<IWICBitmapEncoder> enc;
+    ComPtr<IWICStream> stream;
+    if (FAILED(gfx.wic->CreateStream(&stream))) return false;
+    if (FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) return false;
+    if (FAILED(gfx.wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc))) return false;
+    enc->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+    ComPtr<IWICBitmapFrameEncode> frame;
+    enc->CreateNewFrame(&frame, nullptr);
+    frame->Initialize(nullptr);
+    frame->SetSize(w, h);
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    frame->SetPixelFormat(&fmt);
+    frame->WritePixels(h, pitch, pitch * h, (BYTE*)bgra);
+    frame->Commit();
+    enc->Commit();
+    return true;
+}
+
+} // namespace q

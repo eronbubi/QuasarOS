@@ -1,0 +1,2731 @@
+// The file manager window: Windows Explorer structure (address bar, command bar, navigation
+// pane, details list, status bar) in macOS Finder colours, with macOS-style icons.
+use crate::edit::TextEdit;
+use crate::fsys::{self, Drive, Item, Loc};
+use crate::gfx::*;
+use crate::icons::{self, Glyph, IconCache};
+use crate::menu::{self, MItem};
+use crate::ops;
+use crate::theme::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const WM_DATA: u32 = WM_APP + 1;
+pub const WM_DIRCHANGED: u32 = WM_APP + 2;
+pub const T_ANIM: usize = 1;
+pub const T_CARET: usize = 2;
+pub const T_RELOAD: usize = 3;
+pub const T_SETTINGS: usize = 4;
+pub const T_TYPE: usize = 5;
+
+// Layout in design pixels
+const SIDE_W: f32 = 212.0;
+const TOP_H: f32 = 52.0;
+const CMD_H: f32 = 42.0;
+const HEAD_H: f32 = 28.0;
+const ROW_H: f32 = 26.0;
+const STATUS_H: f32 = 28.0;
+const TILE_W: f32 = 108.0;
+const TILE_H: f32 = 116.0;
+
+enum Data {
+    Listed { gen: u64, res: std::result::Result<Vec<Item>, String> },
+    Found { gen: u64, items: Vec<Item>, done: bool },
+    Pc { gen: u64, drives: Vec<Drive> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Name,
+    Date,
+    Type,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    List,
+    Icons,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Content,
+    Path,
+    Search,
+    Rename,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hot {
+    None,
+    Light(u8),
+    Back,
+    Fwd,
+    Up,
+    Refresh,
+    Path,
+    Crumb(usize),
+    Search,
+    SearchClear,
+    Cmd(u8),
+    Side(usize),
+    Head(u8),
+    Row(usize),
+    Empty,
+    Scroll,
+    Pc(usize),
+}
+
+#[derive(Clone)]
+enum SideKind {
+    Header,
+    Place(String, Glyph),
+    Pc,
+    Drive(String, bool),
+    Trash,
+}
+
+#[derive(Clone)]
+struct Side {
+    label: String,
+    kind: SideKind,
+}
+
+#[derive(Clone)]
+enum PcTile {
+    Folder(String, String, Glyph),
+    Drive(Drive),
+}
+
+struct Watcher {
+    stop: HANDLE,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetEvent(self.stop);
+        }
+    }
+}
+
+pub struct App {
+    pub hwnd: HWND,
+    pub gfx: Gfx,
+    pub theme: Theme,
+    pub w: f32,
+    pub h: f32,
+    active: bool,
+    loc: Loc,
+    back: Vec<Loc>,
+    fwd: Vec<Loc>,
+    items: Vec<Item>,
+    view: Vec<usize>,
+    sel: Vec<bool>,
+    anchor: Option<usize>,
+    cursor: Option<usize>,
+    sort: Sort,
+    asc: bool,
+    mode: Mode,
+    scroll: f32,
+    scroll_to: f32,
+    gen: u64,
+    loading: bool,
+    error: Option<String>,
+    tx: Sender<Data>,
+    rx: Receiver<Data>,
+    search_stop: Arc<AtomicBool>,
+    watcher: Option<Watcher>,
+    side: Vec<Side>,
+    pc: Vec<PcTile>,
+    pc_rects: Vec<Rect>,
+    pc_sel: Option<usize>,
+    crumbs: Vec<(String, Loc)>,
+    crumb_rects: Vec<Rect>,
+    hot: Hot,
+    focus: Focus,
+    path_edit: TextEdit,
+    search: TextEdit,
+    rename: TextEdit,
+    rename_path: String,
+    caret_on: bool,
+    icons: IconCache,
+    types: HashMap<String, String>,
+    assoc: HashMap<String, bool>,
+    glyphs: HashMap<String, Glyph>,
+    hide_ext: bool,
+    show_hidden: bool,
+    press: Option<(f32, f32, Hot, bool)>, // x, y, what, row was already selected
+    marquee: Option<(f32, f32, f32, f32)>,
+    marquee_base: Vec<bool>,
+    drop_row: Option<usize>,
+    drop_active: bool,
+    pending_select: Option<String>,
+    pending_rename: bool,
+    typed: String,
+    openwith: Vec<(String, String)>,
+    free: Option<u64>,
+    settings_stamp: Option<std::time::SystemTime>,
+    side_menu_target: Option<usize>,
+}
+
+fn post(hwnd: isize, msg: u32) {
+    unsafe {
+        let _ = PostMessageW(HWND(hwnd as *mut _), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn down(vk: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(vk.0 as i32) < 0 }
+}
+
+impl App {
+    pub fn new(hwnd: HWND, scale: f32, start: Loc) -> App {
+        let (tx, rx) = channel();
+        let theme = Theme::load();
+        let mut glyphs = HashMap::new();
+        let known = [
+            (FOLDERID_Desktop, Glyph::Desktop),
+            (FOLDERID_Downloads, Glyph::Downloads),
+            (FOLDERID_Documents, Glyph::Documents),
+            (FOLDERID_Pictures, Glyph::Pictures),
+            (FOLDERID_Music, Glyph::Music),
+            (FOLDERID_Videos, Glyph::Videos),
+            (FOLDERID_Profile, Glyph::Home),
+            (FOLDERID_ProgramFiles, Glyph::Apps),
+        ];
+        for (id, gl) in known.iter() {
+            if let Some(p) = fsys::known_folder(id) {
+                glyphs.insert(p.to_lowercase(), *gl);
+            }
+        }
+        let mut app = App {
+            hwnd,
+            gfx: Gfx::new(scale),
+            theme,
+            w: 1.0,
+            h: 1.0,
+            active: true,
+            loc: Loc::Pc,
+            back: Vec::new(),
+            fwd: Vec::new(),
+            items: Vec::new(),
+            view: Vec::new(),
+            sel: Vec::new(),
+            anchor: None,
+            cursor: None,
+            sort: Sort::Name,
+            asc: true,
+            mode: Mode::List,
+            scroll: 0.0,
+            scroll_to: 0.0,
+            gen: 0,
+            loading: false,
+            error: None,
+            tx,
+            rx,
+            search_stop: Arc::new(AtomicBool::new(false)),
+            watcher: None,
+            side: Vec::new(),
+            pc: Vec::new(),
+            pc_rects: Vec::new(),
+            pc_sel: None,
+            crumbs: Vec::new(),
+            crumb_rects: Vec::new(),
+            hot: Hot::None,
+            focus: Focus::Content,
+            path_edit: TextEdit::default(),
+            search: TextEdit::default(),
+            rename: TextEdit::default(),
+            rename_path: String::new(),
+            caret_on: true,
+            icons: IconCache::new(hwnd),
+            types: HashMap::new(),
+            assoc: HashMap::new(),
+            glyphs,
+            hide_ext: fsys::explorer_flag("HideFileExt").unwrap_or(1) != 0,
+            show_hidden: fsys::explorer_flag("Hidden").unwrap_or(2) == 1,
+            press: None,
+            marquee: None,
+            marquee_base: Vec::new(),
+            drop_row: None,
+            drop_active: false,
+            pending_select: None,
+            pending_rename: false,
+            typed: String::new(),
+            openwith: Vec::new(),
+            free: None,
+            settings_stamp: None,
+            side_menu_target: None,
+        };
+        if let Some(m) = crate::theme::quasar_setting("filesMode") {
+            app.mode = if m == 1 { Mode::Icons } else { Mode::List };
+        }
+        if std::env::args().any(|a| a == "--icons") {
+            app.mode = Mode::Icons;
+        }
+        if std::env::args().any(|a| a == "--list") {
+            app.mode = Mode::List;
+        }
+        crate::theme::dlog("side");
+        app.build_side();
+        crate::theme::dlog("go");
+        app.go(start, true);
+        crate::theme::dlog("new done");
+        unsafe {
+            SetTimer(hwnd, T_SETTINGS, 2000, None);
+        }
+        app
+    }
+
+    pub fn s(&self, v: f32) -> f32 {
+        v * self.gfx.scale
+    }
+
+    fn inv(&self) {
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+
+    // ---- Sidebar ------------------------------------------------------------------
+    fn build_side(&mut self) {
+        let mut v = vec![Side { label: "Favoriten".into(), kind: SideKind::Header }];
+        let favs = [
+            (FOLDERID_Desktop, "Schreibtisch", Glyph::Desktop),
+            (FOLDERID_Downloads, "Downloads", Glyph::Downloads),
+            (FOLDERID_Documents, "Dokumente", Glyph::Documents),
+            (FOLDERID_Pictures, "Bilder", Glyph::Pictures),
+            (FOLDERID_Music, "Musik", Glyph::Music),
+            (FOLDERID_Videos, "Filme", Glyph::Videos),
+        ];
+        for (id, name, gl) in favs.iter() {
+            if let Some(p) = fsys::known_folder(id) {
+                v.push(Side { label: (*name).into(), kind: SideKind::Place(p, *gl) });
+            }
+        }
+        if let Some(p) = fsys::known_folder(&FOLDERID_Profile) {
+            v.push(Side { label: fsys::leaf(&p), kind: SideKind::Place(p, Glyph::Home) });
+        }
+        v.push(Side { label: "Orte".into(), kind: SideKind::Header });
+        v.push(Side { label: "Dieser PC".into(), kind: SideKind::Pc });
+        for d in fsys::drives() {
+            v.push(Side { label: d.name.clone(), kind: SideKind::Drive(d.root.clone(), d.removable) });
+        }
+        v.push(Side { label: "Papierkorb".into(), kind: SideKind::Trash });
+        self.side = v;
+    }
+
+    fn side_rows(&self) -> Vec<(Rect, usize)> {
+        let mut out = Vec::new();
+        let mut y = self.s(TOP_H + 4.0);
+        for (i, sd) in self.side.iter().enumerate() {
+            let h = if matches!(sd.kind, SideKind::Header) { self.s(if i == 0 { 22.0 } else { 34.0 }) } else { self.s(28.0) };
+            out.push((ltrb(self.s(10.0), y, self.s(SIDE_W - 10.0), y + h), i));
+            y += h;
+        }
+        out
+    }
+
+    fn side_target(&self, i: usize) -> Option<Loc> {
+        match &self.side.get(i)?.kind {
+            SideKind::Place(p, _) => Some(Loc::Dir(p.clone())),
+            SideKind::Pc => Some(Loc::Pc),
+            SideKind::Drive(r, _) => Some(Loc::Dir(r.clone())),
+            _ => None,
+        }
+    }
+
+    // ---- Navigation ---------------------------------------------------------------
+    pub fn go(&mut self, loc: Loc, record: bool) {
+        self.commit_rename();
+        if record && self.gen > 0 && loc != self.loc {
+            self.back.push(self.loc.clone());
+            self.fwd.clear();
+        }
+        self.search_stop.store(true, Ordering::Relaxed);
+        self.loc = loc;
+        self.gen += 1;
+        self.loading = true;
+        self.error = None;
+        self.scroll = 0.0;
+        self.scroll_to = 0.0;
+        self.pc_sel = None;
+        self.focus = if matches!(self.loc, Loc::Search { .. }) { Focus::Search } else { Focus::Content };
+        if !matches!(self.loc, Loc::Search { .. }) {
+            self.search.set("");
+        }
+        self.build_crumbs();
+        self.start_load(false);
+        self.update_title();
+        self.inv();
+    }
+
+    fn start_load(&mut self, keep: bool) {
+        let gen = self.gen;
+        let tx = self.tx.clone();
+        let hw = self.hwnd.0 as isize;
+        let hidden = self.show_hidden;
+        if !keep {
+            self.watcher = None;
+        }
+        match self.loc.clone() {
+            Loc::Dir(d) => {
+                std::thread::spawn(move || {
+                    let res = fsys::list_dir(&d, hidden);
+                    let _ = tx.send(Data::Listed { gen, res });
+                    post(hw, WM_DATA);
+                });
+                if !keep {
+                    if let Loc::Dir(d) = &self.loc {
+                        self.watch(d.clone());
+                    }
+                    self.free = fsys::free_space(self.loc.dir().unwrap_or(""));
+                }
+            }
+            Loc::Pc => {
+                std::thread::spawn(move || {
+                    let drives = fsys::drives();
+                    let _ = tx.send(Data::Pc { gen, drives });
+                    post(hw, WM_DATA);
+                });
+            }
+            Loc::Search { root, query } => {
+                let stop = Arc::new(AtomicBool::new(false));
+                self.search_stop = stop.clone();
+                self.items.clear();
+                self.sel.clear();
+                self.view.clear();
+                std::thread::spawn(move || {
+                    let tx2 = tx.clone();
+                    fsys::search(&root, &query, hidden, stop, |batch| {
+                        let ok = tx2.send(Data::Found { gen, items: batch, done: false }).is_ok();
+                        post(hw, WM_DATA);
+                        ok
+                    });
+                    let _ = tx.send(Data::Found { gen, items: Vec::new(), done: true });
+                    post(hw, WM_DATA);
+                });
+            }
+        }
+    }
+
+    fn watch(&mut self, dir: String) {
+        unsafe {
+            let Ok(stop) = CreateEventW(None, true, false, None) else { return };
+            let hw = self.hwnd.0 as isize;
+            let gen = self.gen;
+            let stop_raw = stop.0 as isize;
+            std::thread::spawn(move || {
+                let stop = HANDLE(stop_raw as *mut _);
+                let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+                let Ok(ch) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_str()), false, filter) else {
+                    let _ = CloseHandle(stop);
+                    return;
+                };
+                loop {
+                    let r = WaitForMultipleObjects(&[ch, stop], false, INFINITE);
+                    if r.0 != 0 {
+                        break;
+                    }
+                    let _ = PostMessageW(HWND(hw as *mut _), WM_DIRCHANGED, WPARAM(gen as usize), LPARAM(0));
+                    if FindNextChangeNotification(ch).is_err() {
+                        break;
+                    }
+                }
+                let _ = FindCloseChangeNotification(ch);
+                let _ = CloseHandle(stop);
+            });
+            self.watcher = Some(Watcher { stop });
+        }
+    }
+
+    pub fn dir_changed(&mut self, gen: u64) {
+        if gen == self.gen {
+            unsafe {
+                SetTimer(self.hwnd, T_RELOAD, 150, None);
+            }
+        }
+    }
+
+    pub fn reload(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_RELOAD);
+        }
+        if matches!(self.loc, Loc::Dir(_)) {
+            self.start_load(true);
+        }
+        self.free = self.loc.dir().and_then(fsys::free_space);
+    }
+
+    fn refresh(&mut self) {
+        let keep = self.scroll;
+        self.reload();
+        if matches!(self.loc, Loc::Pc) {
+            self.start_load(false);
+            self.build_side();
+        }
+        self.scroll = keep;
+        self.scroll_to = keep;
+    }
+
+    fn build_crumbs(&mut self) {
+        let mut c = vec![("Dieser PC".to_string(), Loc::Pc)];
+        match &self.loc {
+            Loc::Dir(d) => {
+                let mut parts: Vec<String> = Vec::new();
+                let mut cur = Some(d.clone());
+                while let Some(p) = cur {
+                    parts.push(p.clone());
+                    cur = fsys::parent(&p);
+                }
+                parts.reverse();
+                for (i, p) in parts.iter().enumerate() {
+                    let label = if i == 0 { fsys::shell_display_name(p) } else { fsys::leaf(p) };
+                    c.push((label, Loc::Dir(p.clone())));
+                }
+            }
+            Loc::Search { root, query } => {
+                c.push((format!("Suche nach „{query}“ in {}", fsys::leaf(root)), self.loc.clone()));
+            }
+            Loc::Pc => {}
+        }
+        self.crumbs = c;
+    }
+
+    fn update_title(&self) {
+        let t = match &self.loc {
+            Loc::Pc => "Dieser PC".to_string(),
+            Loc::Dir(d) => {
+                let l = fsys::leaf(d);
+                if l.len() <= 3 { fsys::shell_display_name(d) } else { l }
+            }
+            Loc::Search { query, .. } => format!("Suche: {query}"),
+        };
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(t));
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some(l) = self.back.pop() {
+            self.fwd.push(self.loc.clone());
+            self.go(l, false);
+        }
+    }
+    fn go_fwd(&mut self) {
+        if let Some(l) = self.fwd.pop() {
+            self.back.push(self.loc.clone());
+            self.go(l, false);
+        }
+    }
+    fn go_up(&mut self) {
+        match &self.loc {
+            Loc::Dir(d) => {
+                let child = d.clone();
+                let target = fsys::parent(d).map(Loc::Dir).unwrap_or(Loc::Pc);
+                self.go(target, true);
+                self.pending_select = Some(child);
+            }
+            Loc::Search { root, .. } => {
+                let r = root.clone();
+                self.go(Loc::Dir(r), true);
+            }
+            Loc::Pc => {}
+        }
+    }
+
+    // ---- Data from worker threads ---------------------------------------------------
+    pub fn on_data(&mut self) {
+        while let Ok(d) = self.rx.try_recv() {
+            match d {
+                Data::Listed { gen, res } => {
+                    if gen != self.gen {
+                        continue;
+                    }
+                    self.loading = false;
+                    match res {
+                        Ok(items) => {
+                            let keep: Vec<String> = self.selected_paths();
+                            self.items = items;
+                            self.sel = vec![false; self.items.len()];
+                            for (i, it) in self.items.iter().enumerate() {
+                                if keep.iter().any(|k| k.eq_ignore_ascii_case(&it.path)) {
+                                    self.sel[i] = true;
+                                }
+                            }
+                            self.error = None;
+                        }
+                        Err(e) => {
+                            self.items.clear();
+                            self.sel.clear();
+                            self.error = Some(e);
+                        }
+                    }
+                    self.rebuild_view();
+                    self.apply_pending();
+                }
+                Data::Found { gen, items, done } => {
+                    if gen != self.gen {
+                        continue;
+                    }
+                    if done {
+                        self.loading = false;
+                    }
+                    let n = items.len();
+                    self.items.extend(items);
+                    self.sel.extend(std::iter::repeat(false).take(n));
+                    self.rebuild_view();
+                }
+                Data::Pc { gen, drives } => {
+                    if gen != self.gen {
+                        continue;
+                    }
+                    self.loading = false;
+                    let mut tiles = Vec::new();
+                    for (id, name, gl) in [
+                        (FOLDERID_Desktop, "Schreibtisch", Glyph::Desktop),
+                        (FOLDERID_Documents, "Dokumente", Glyph::Documents),
+                        (FOLDERID_Downloads, "Downloads", Glyph::Downloads),
+                        (FOLDERID_Pictures, "Bilder", Glyph::Pictures),
+                        (FOLDERID_Music, "Musik", Glyph::Music),
+                        (FOLDERID_Videos, "Filme", Glyph::Videos),
+                    ] {
+                        if let Some(p) = fsys::known_folder(&id) {
+                            tiles.push(PcTile::Folder(name.into(), p, gl));
+                        }
+                    }
+                    for d in drives {
+                        tiles.push(PcTile::Drive(d));
+                    }
+                    self.pc = tiles;
+                    self.items.clear();
+                    self.sel.clear();
+                    self.view.clear();
+                }
+            }
+        }
+        self.inv();
+    }
+
+    fn apply_pending(&mut self) {
+        if let Some(p) = self.pending_select.take() {
+            let found = self.view.iter().position(|&i| self.items[i].path.eq_ignore_ascii_case(&p));
+            match found {
+                Some(v) => {
+                    self.select_only(v);
+                    self.ensure_visible(v);
+                    if self.pending_rename {
+                        self.pending_rename = false;
+                        self.start_rename();
+                    }
+                }
+                None => {
+                    // The change notification may come before the item exists: try again next time.
+                    if self.pending_rename && fsys::exists(&p) {
+                        self.pending_select = Some(p);
+                    } else {
+                        self.pending_rename = false;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn display_name(&self, it: &Item) -> String {
+        if !it.dir && !it.ext.is_empty() {
+            let always = matches!(it.ext.as_str(), "lnk" | "url" | "appref-ms");
+            if (self.hide_ext || always) && it.name.len() > it.ext.len() + 1 {
+                return it.name[..it.name.len() - it.ext.len() - 1].to_string();
+            }
+        }
+        it.name.clone()
+    }
+
+    fn type_of(&mut self, i: usize) -> String {
+        let it = &self.items[i];
+        let key = if it.dir { "/".to_string() } else { it.ext.clone() };
+        if let Some(t) = self.types.get(&key) {
+            return t.clone();
+        }
+        let t = fsys::type_name(&it.ext, it.dir);
+        self.types.insert(key, t.clone());
+        t
+    }
+
+    fn rebuild_view(&mut self) {
+        let q = if matches!(self.loc, Loc::Search { .. }) { String::new() } else { self.search.string().to_lowercase() };
+        let mut v: Vec<usize> = (0..self.items.len()).filter(|&i| q.is_empty() || self.items[i].name.to_lowercase().contains(&q)).collect();
+        if self.sort == Sort::Type {
+            for &i in &v {
+                let _ = self.type_of(i);
+            }
+        }
+        let items = &self.items;
+        let types = &self.types;
+        let sort = self.sort;
+        let asc = self.asc;
+        let name_cmp = |a: &Item, b: &Item| unsafe {
+            let wa = HSTRING::from(a.name.as_str());
+            let wb = HSTRING::from(b.name.as_str());
+            StrCmpLogicalW(&wa, &wb).cmp(&0)
+        };
+        v.sort_by(|&a, &b| {
+            let (x, y) = (&items[a], &items[b]);
+            if x.dir != y.dir {
+                return y.dir.cmp(&x.dir); // folders first
+            }
+            let o = match sort {
+                Sort::Name => name_cmp(x, y),
+                Sort::Date => x.mtime.cmp(&y.mtime).then_with(|| name_cmp(x, y)),
+                Sort::Size => x.size.cmp(&y.size).then_with(|| name_cmp(x, y)),
+                Sort::Type => {
+                    let tx = types.get(if x.dir { "/" } else { &x.ext }).cloned().unwrap_or_default();
+                    let ty = types.get(if y.dir { "/" } else { &y.ext }).cloned().unwrap_or_default();
+                    tx.cmp(&ty).then_with(|| name_cmp(x, y))
+                }
+            };
+            if asc {
+                o
+            } else {
+                o.reverse()
+            }
+        });
+        self.view = v;
+        if let Some(c) = self.cursor {
+            if c >= self.view.len() {
+                self.cursor = None;
+            }
+        }
+        self.clamp_scroll();
+    }
+
+    // ---- Selection ------------------------------------------------------------------
+    fn selected_paths(&self) -> Vec<String> {
+        self.view.iter().filter(|&&i| self.sel.get(i).copied().unwrap_or(false)).map(|&i| self.items[i].path.clone()).collect()
+    }
+
+    fn selected_count(&self) -> usize {
+        self.sel.iter().filter(|&&s| s).count()
+    }
+
+    fn select_only(&mut self, v: usize) {
+        for s in self.sel.iter_mut() {
+            *s = false;
+        }
+        if let Some(&i) = self.view.get(v) {
+            self.sel[i] = true;
+        }
+        self.anchor = Some(v);
+        self.cursor = Some(v);
+    }
+
+    fn select_range(&mut self, to: usize, add: bool) {
+        let a = self.anchor.unwrap_or(to);
+        if !add {
+            for s in self.sel.iter_mut() {
+                *s = false;
+            }
+        }
+        for v in a.min(to)..=a.max(to) {
+            if let Some(&i) = self.view.get(v) {
+                self.sel[i] = true;
+            }
+        }
+        self.cursor = Some(to);
+    }
+
+    fn select_all(&mut self) {
+        for &i in &self.view {
+            self.sel[i] = true;
+        }
+    }
+
+    fn clear_sel(&mut self) {
+        for s in self.sel.iter_mut() {
+            *s = false;
+        }
+    }
+
+    // ---- Geometry -------------------------------------------------------------------
+    fn content(&self) -> Rect {
+        ltrb(self.s(SIDE_W), self.s(TOP_H + CMD_H), self.w, self.h - self.s(STATUS_H))
+    }
+
+    fn rows_top(&self) -> f32 {
+        let c = self.content();
+        if self.mode == Mode::List || matches!(self.loc, Loc::Search { .. }) {
+            c.top + self.s(HEAD_H)
+        } else {
+            c.top + self.s(8.0)
+        }
+    }
+
+    fn list_mode(&self) -> bool {
+        self.mode == Mode::List || matches!(self.loc, Loc::Search { .. })
+    }
+
+    fn cols(&self) -> usize {
+        let c = self.content();
+        (((c.right - c.left) - self.s(16.0)) / self.s(TILE_W)).floor().max(1.0) as usize
+    }
+
+    fn content_height(&self) -> f32 {
+        if matches!(self.loc, Loc::Pc) {
+            return self.pc_rects.iter().map(|r| r.bottom).fold(0.0, f32::max) + self.scroll - self.content().top + self.s(16.0);
+        }
+        if self.list_mode() {
+            self.view.len() as f32 * self.s(ROW_H) + self.s(HEAD_H + 12.0)
+        } else {
+            let rows = (self.view.len() + self.cols() - 1) / self.cols();
+            rows as f32 * self.s(TILE_H) + self.s(24.0)
+        }
+    }
+
+    fn max_scroll(&self) -> f32 {
+        let c = self.content();
+        (self.content_height() - (c.bottom - c.top)).max(0.0)
+    }
+
+    fn clamp_scroll(&mut self) {
+        let m = self.max_scroll();
+        self.scroll_to = self.scroll_to.clamp(0.0, m);
+        self.scroll = self.scroll.clamp(0.0, m);
+    }
+
+    fn item_rect(&self, v: usize) -> Rect {
+        let c = self.content();
+        if self.list_mode() {
+            let y = self.rows_top() + v as f32 * self.s(ROW_H) - self.scroll;
+            ltrb(c.left + self.s(8.0), y, c.right - self.s(8.0), y + self.s(ROW_H))
+        } else {
+            let cols = self.cols();
+            let total = cols as f32 * self.s(TILE_W);
+            let x0 = c.left + ((c.right - c.left) - total) / 2.0;
+            let (col, row) = (v % cols, v / cols);
+            rect(x0 + col as f32 * self.s(TILE_W), self.rows_top() + row as f32 * self.s(TILE_H) - self.scroll, self.s(TILE_W), self.s(TILE_H))
+        }
+    }
+
+    fn item_at(&self, x: f32, y: f32) -> Option<usize> {
+        let c = self.content();
+        if !inside(&c, x, y) || y < self.rows_top() {
+            return None;
+        }
+        if self.list_mode() {
+            let v = ((y - self.rows_top() + self.scroll) / self.s(ROW_H)).floor();
+            if v < 0.0 {
+                return None;
+            }
+            let v = v as usize;
+            if v < self.view.len() && x < c.right - self.s(8.0) {
+                return Some(v);
+            }
+            None
+        } else {
+            for v in 0..self.view.len() {
+                let r = self.item_rect(v);
+                if r.bottom < c.top {
+                    continue;
+                }
+                if r.top > c.bottom {
+                    break;
+                }
+                let hit = ltrb(r.left + self.s(10.0), r.top + self.s(4.0), r.right - self.s(10.0), r.bottom - self.s(6.0));
+                if inside(&hit, x, y) {
+                    return Some(v);
+                }
+            }
+            None
+        }
+    }
+
+    fn ensure_visible(&mut self, v: usize) {
+        let c = self.content();
+        let r = self.item_rect(v);
+        let top = self.rows_top();
+        if r.top < top {
+            self.scroll_to = self.scroll - (top - r.top);
+        } else if r.bottom > c.bottom {
+            self.scroll_to = self.scroll + (r.bottom - c.bottom);
+        }
+        self.clamp_scroll();
+        self.scroll = self.scroll_to;
+        self.inv();
+    }
+
+    // Toolbar geometry
+    fn nav_rect(&self, i: usize) -> Rect {
+        rect(self.s(SIDE_W + 14.0) + i as f32 * self.s(32.0), self.s(TOP_H / 2.0 - 14.0), self.s(28.0), self.s(28.0))
+    }
+    fn search_rect(&self) -> Rect {
+        let w = self.s(220.0).min((self.w - self.s(SIDE_W)) * 0.3);
+        rect(self.w - self.s(14.0) - w, self.s(TOP_H / 2.0 - 15.0), w, self.s(30.0))
+    }
+    fn path_rect(&self) -> Rect {
+        let l = self.nav_rect(3).left + self.s(4.0);
+        let r = self.search_rect().left - self.s(10.0);
+        ltrb(l, self.s(TOP_H / 2.0 - 15.0), r.max(l + self.s(60.0)), self.s(TOP_H / 2.0 + 15.0))
+    }
+    fn refresh_rect(&self) -> Rect {
+        let p = self.path_rect();
+        rect(p.right - self.s(30.0), p.top + self.s(1.0), self.s(28.0), self.s(28.0))
+    }
+    fn light_center(&self, i: usize) -> (f32, f32) {
+        (self.s(20.0) + i as f32 * self.s(20.0), self.s(TOP_H / 2.0))
+    }
+
+    /// Command bar buttons: (id, rect, label)
+    fn cmd_buttons(&self) -> Vec<(u8, Rect, &'static str)> {
+        let y = self.s(TOP_H + 7.0);
+        let h = self.s(28.0);
+        let mut x = self.s(SIDE_W + 12.0);
+        let mut out = Vec::new();
+        let specs: [(u8, &str, f32); 10] = [
+            (0, "Neu", 70.0),
+            (1, "", 32.0),
+            (2, "", 32.0),
+            (3, "", 32.0),
+            (4, "", 32.0),
+            (5, "", 32.0),
+            (6, "Sortieren", 104.0),
+            (7, "Anzeigen", 100.0),
+            (8, "", 32.0),
+            (255, "", 0.0),
+        ];
+        for (id, label, w) in specs.iter() {
+            if *id == 255 {
+                break;
+            }
+            if *id == 1 || *id == 6 || *id == 8 {
+                x += self.s(10.0);
+            }
+            out.push((*id, rect(x, y, self.s(*w), h), *label));
+            x += self.s(*w) + self.s(2.0);
+        }
+        // view switch at the right
+        let r = self.w - self.s(14.0);
+        out.push((9, rect(r - self.s(64.0), y, self.s(32.0), h), ""));
+        out.push((10, rect(r - self.s(32.0), y, self.s(32.0), h), ""));
+        out
+    }
+
+    fn cmd_enabled(&self, id: u8) -> bool {
+        let dir = matches!(self.loc, Loc::Dir(_));
+        let any = self.selected_count() > 0;
+        match id {
+            0 => dir,
+            1 | 2 | 5 => any,
+            3 => dir && ops::has_files(),
+            4 => self.selected_count() == 1,
+            8 => any || dir,
+            _ => true,
+        }
+    }
+
+    // ---- Hit testing --------------------------------------------------------------------
+    pub fn hit(&self, x: f32, y: f32) -> Hot {
+        let s = |v: f32| self.s(v);
+        if y < s(TOP_H) {
+            for i in 0..3 {
+                let (cx, cy) = self.light_center(i);
+                if (x - cx).abs() <= s(9.0) && (y - cy).abs() <= s(9.0) {
+                    return Hot::Light(i as u8);
+                }
+            }
+            if x < s(SIDE_W) {
+                return Hot::None;
+            }
+            for (i, h) in [Hot::Back, Hot::Fwd, Hot::Up].iter().enumerate() {
+                if inside(&self.nav_rect(i), x, y) {
+                    return *h;
+                }
+            }
+            let sr = self.search_rect();
+            if inside(&sr, x, y) {
+                if !self.search.text.is_empty() && x > sr.right - s(26.0) {
+                    return Hot::SearchClear;
+                }
+                return Hot::Search;
+            }
+            let pr = self.path_rect();
+            if inside(&pr, x, y) {
+                if inside(&self.refresh_rect(), x, y) {
+                    return Hot::Refresh;
+                }
+                if self.focus != Focus::Path {
+                    for (i, r) in self.crumb_rects.iter().enumerate() {
+                        if inside(r, x, y) {
+                            return Hot::Crumb(i);
+                        }
+                    }
+                }
+                return Hot::Path;
+            }
+            return Hot::None;
+        }
+        if x < s(SIDE_W) {
+            for (r, i) in self.side_rows() {
+                if inside(&r, x, y) && !matches!(self.side[i].kind, SideKind::Header) {
+                    return Hot::Side(i);
+                }
+            }
+            return Hot::None;
+        }
+        if y < s(TOP_H + CMD_H) {
+            for (id, r, _) in self.cmd_buttons() {
+                if inside(&r, x, y) {
+                    return Hot::Cmd(id);
+                }
+            }
+            return Hot::None;
+        }
+        let c = self.content();
+        if !inside(&c, x, y) {
+            return Hot::None;
+        }
+        if self.max_scroll() > 0.0 && x > c.right - s(12.0) {
+            return Hot::Scroll;
+        }
+        if matches!(self.loc, Loc::Pc) {
+            for (i, r) in self.pc_rects.iter().enumerate() {
+                if inside(r, x, y) {
+                    return Hot::Pc(i);
+                }
+            }
+            return Hot::Empty;
+        }
+        if self.list_mode() && y < c.top + s(HEAD_H) {
+            let cols = self.col_edges();
+            for k in 0..4 {
+                if x >= cols[k] && x < cols[k + 1] {
+                    return Hot::Head(k as u8);
+                }
+            }
+            return Hot::None;
+        }
+        match self.item_at(x, y) {
+            Some(v) => Hot::Row(v),
+            None => Hot::Empty,
+        }
+    }
+
+    /// Whether a client point is a window drag area (title bar zones).
+    pub fn caption_at(&self, x: f32, y: f32) -> bool {
+        if y >= self.s(TOP_H) {
+            return false;
+        }
+        matches!(self.hit(x, y), Hot::None)
+    }
+
+    fn col_edges(&self) -> [f32; 5] {
+        let c = self.content();
+        let l = c.left + self.s(8.0);
+        let r = c.right - self.s(8.0);
+        let size = self.s(90.0);
+        let typ = self.s(170.0).min((r - l) * 0.22);
+        let date = self.s(150.0).min((r - l) * 0.22);
+        let name_r = (r - size - typ - date).max(l + self.s(120.0));
+        [l, name_r, name_r + date, name_r + date + typ, r]
+    }
+
+    // ---- Painting -------------------------------------------------------------------------
+    pub fn paint(&mut self) {
+        if !self.gfx.ensure(self.hwnd) {
+            return;
+        }
+        if self.icons.pump(&self.gfx) {}
+        let t = self.theme.clone();
+        unsafe {
+            self.gfx.rt().BeginDraw();
+            self.gfx.rt().Clear(Some(&t.bg));
+        }
+        self.paint_content(&t);
+        self.paint_chrome(&t);
+        let r = unsafe { self.gfx.rt().EndDraw(None, None) };
+        if r.is_err() {
+            self.gfx.drop_target();
+            self.icons.clear();
+            self.inv();
+        }
+    }
+
+    fn paint_chrome(&mut self, t: &Theme) {
+        let g = &self.gfx;
+        let s = |v: f32| v * g.scale;
+        let (w, h) = (self.w, self.h);
+        // toolbar + command bar background
+        g.fill(ltrb(s(SIDE_W), 0.0, w, s(TOP_H + CMD_H)), t.toolbar);
+        g.fill(ltrb(s(SIDE_W), s(TOP_H + CMD_H) - 1.0, w, s(TOP_H + CMD_H)), t.sep);
+        // sidebar
+        g.fill(ltrb(0.0, 0.0, s(SIDE_W), h), t.sidebar);
+        g.fill(ltrb(s(SIDE_W) - 1.0, 0.0, s(SIDE_W), h), t.sep);
+        // status bar
+        g.fill(ltrb(s(SIDE_W), h - s(STATUS_H), w, h), t.toolbar);
+        g.fill(ltrb(s(SIDE_W), h - s(STATUS_H), w, h - s(STATUS_H) + 1.0), t.sep);
+
+        // traffic lights
+        let fills = [0xFF5F57u32, 0xFEBC2E, 0x28C840];
+        let hover_lights = matches!(self.hot, Hot::Light(_));
+        for i in 0..3 {
+            let (cx, cy) = self.light_center(i);
+            let c = if self.active || hover_lights { hex(fills[i], 1.0) } else if t.dark { hex(0x4C4C4E, 1.0) } else { hex(0xD6D6D8, 1.0) };
+            g.fill_circle(cx, cy, s(6.0), c);
+            if hover_lights {
+                let k = s(2.6);
+                let gc = rgba(0.0, 0.0, 0.0, 0.55);
+                match i {
+                    0 => {
+                        g.line(cx - k, cy - k, cx + k, cy + k, gc, s(1.1));
+                        g.line(cx - k, cy + k, cx + k, cy - k, gc, s(1.1));
+                    }
+                    1 => g.line(cx - s(3.2), cy, cx + s(3.2), cy, gc, s(1.2)),
+                    _ => {
+                        g.line(cx - s(3.0), cy, cx + s(3.0), cy, gc, s(1.2));
+                        g.line(cx, cy - s(3.0), cx, cy + s(3.0), gc, s(1.2));
+                    }
+                }
+            }
+        }
+
+        // sidebar items
+        for (r, i) in self.side_rows() {
+            let sd = &self.side[i];
+            if let SideKind::Header = sd.kind {
+                g.text(&sd.label, ltrb(r.left + s(8.0), r.bottom - s(22.0), r.right, r.bottom), s(11.0), Weight::Semibold, t.text2, Align::Left);
+                continue;
+            }
+            let selected = match (&sd.kind, &self.loc) {
+                (SideKind::Place(p, _), Loc::Dir(d)) => p.eq_ignore_ascii_case(d),
+                (SideKind::Drive(p, _), Loc::Dir(d)) => p.eq_ignore_ascii_case(d),
+                (SideKind::Pc, Loc::Pc) => true,
+                _ => false,
+            };
+            if selected {
+                g.fill_rr(r, s(6.0), t.side_sel);
+            } else if self.hot == Hot::Side(i) {
+                g.fill_rr(r, s(6.0), t.hover);
+            }
+            if self.drop_active && self.hot == Hot::Side(i) {
+                g.stroke_rr(inflate(&r, -1.0), s(6.0), t.accent, s(2.0));
+            }
+            let cx = r.left + s(18.0);
+            let cy = (r.top + r.bottom) / 2.0;
+            let gc = t.accent;
+            match &sd.kind {
+                SideKind::Place(_, gl) => icons::symbol(g, *gl, cx, cy, s(14.0), gc, s(1.5)),
+                SideKind::Pc => {
+                    g.stroke_rr(ltrb(cx - s(7.5), cy - s(6.0), cx + s(7.5), cy + s(4.0)), s(1.5), gc, s(1.5));
+                    g.line(cx - s(4.0), cy + s(7.0), cx + s(4.0), cy + s(7.0), gc, s(1.5));
+                }
+                SideKind::Drive(_, _) => {
+                    g.stroke_rr(ltrb(cx - s(7.5), cy - s(4.5), cx + s(7.5), cy + s(4.5)), s(2.0), gc, s(1.5));
+                    g.fill_circle(cx + s(4.0), cy + s(1.5), s(1.1), gc);
+                }
+                SideKind::Trash => {
+                    g.line(cx - s(6.5), cy - s(5.0), cx + s(6.5), cy - s(5.0), gc, s(1.5));
+                    g.stroke_rr(ltrb(cx - s(5.0), cy - s(5.0), cx + s(5.0), cy + s(7.0)), s(1.5), gc, s(1.5));
+                    g.line(cx - s(2.0), cy - s(7.0), cx + s(2.0), cy - s(7.0), gc, s(1.5));
+                }
+                SideKind::Header => {}
+            }
+            g.text(&sd.label, ltrb(r.left + s(34.0), r.top, r.right - s(4.0), r.bottom), s(13.0), Weight::Regular, t.text, Align::Left);
+        }
+
+        // nav buttons
+        let can = [!self.back.is_empty(), !self.fwd.is_empty(), !matches!(self.loc, Loc::Pc)];
+        for i in 0..3 {
+            let r = self.nav_rect(i);
+            let hot = matches!((i, self.hot), (0, Hot::Back) | (1, Hot::Fwd) | (2, Hot::Up));
+            if hot && can[i] {
+                g.fill_rr(r, s(6.0), t.hover);
+            }
+            let c = if can[i] { t.text } else { t.text3 };
+            let (cx, cy) = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+            match i {
+                0 => {
+                    g.line(cx + s(3.0), cy - s(6.0), cx - s(3.0), cy, c, s(1.8));
+                    g.line(cx - s(3.0), cy, cx + s(3.0), cy + s(6.0), c, s(1.8));
+                }
+                1 => {
+                    g.line(cx - s(3.0), cy - s(6.0), cx + s(3.0), cy, c, s(1.8));
+                    g.line(cx + s(3.0), cy, cx - s(3.0), cy + s(6.0), c, s(1.8));
+                }
+                _ => {
+                    g.line(cx, cy - s(6.0), cx, cy + s(6.0), c, s(1.7));
+                    g.line(cx - s(5.0), cy - s(1.0), cx, cy - s(6.0), c, s(1.7));
+                    g.line(cx + s(5.0), cy - s(1.0), cx, cy - s(6.0), c, s(1.7));
+                }
+            }
+        }
+
+        // path field
+        let pr = self.path_rect();
+        g.fill_rr(pr, s(8.0), t.field);
+        self.crumb_rects.clear();
+        let mut caret = None;
+        if self.focus == Focus::Path {
+            g.stroke_rr(inflate(&pr, s(1.5)), s(9.5), with_alpha(t.accent, 0.55), s(3.0));
+            let tr = ltrb(pr.left + s(10.0), pr.top, pr.right - s(34.0), pr.bottom);
+            caret = Some(edit_draw(g, &self.path_edit, tr, s(13.0), t, self.caret_on));
+        } else {
+            // breadcrumbs, the right-most parts win when space is short
+            let mut widths: Vec<f32> = self.crumbs.iter().map(|(l, _)| g.text_w(l, s(13.0), Weight::Regular) + s(10.0)).collect();
+            let avail = pr.right - pr.left - s(44.0);
+            let sepw = s(16.0);
+            let mut first = 0;
+            while first + 1 < widths.len() && widths[first..].iter().sum::<f32>() + sepw * (widths.len() - first) as f32 > avail {
+                first += 1;
+            }
+            let mut x = pr.left + s(6.0);
+            let mut rects = vec![Rect::default(); self.crumbs.len()];
+            for i in first..self.crumbs.len() {
+                if i > first {
+                    let cy = (pr.top + pr.bottom) / 2.0;
+                    let cx = x + sepw / 2.0;
+                    g.line(cx - s(2.0), cy - s(4.0), cx + s(2.0), cy, t.text2, s(1.3));
+                    g.line(cx + s(2.0), cy, cx - s(2.0), cy + s(4.0), t.text2, s(1.3));
+                    x += sepw;
+                }
+                let w = widths[i].min(pr.right - s(36.0) - x).max(0.0);
+                let r = ltrb(x, pr.top + s(3.0), x + w, pr.bottom - s(3.0));
+                if self.hot == Hot::Crumb(i) {
+                    g.fill_rr(r, s(5.0), t.hover);
+                }
+                let last = i + 1 == self.crumbs.len();
+                g.text(&self.crumbs[i].0, ltrb(r.left + s(5.0), r.top, r.right, r.bottom), s(13.0), if last { Weight::Medium } else { Weight::Regular }, t.text, Align::Left);
+                rects[i] = r;
+                x += w;
+            }
+            widths.clear();
+            self.crumb_rects = rects;
+        }
+        // refresh button inside the path field
+        let rr = self.refresh_rect();
+        if self.hot == Hot::Refresh {
+            g.fill_rr(inflate(&rr, -s(2.0)), s(5.0), t.hover);
+        }
+        {
+            let (cx, cy) = ((rr.left + rr.right) / 2.0, (rr.top + rr.bottom) / 2.0);
+            let rad = s(5.5);
+            if let Some(geo) = g.path(|k| unsafe {
+                k.BeginFigure(pt(cx + rad, cy), windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW);
+                k.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
+                    point: pt(cx, cy - rad),
+                    size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: rad, height: rad },
+                    rotationAngle: 0.0,
+                    sweepDirection: windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_LARGE,
+                });
+                k.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
+            }) {
+                g.stroke_geom(&geo, t.text2, s(1.5));
+            }
+            g.line(cx, cy - rad, cx + s(3.0), cy - rad - s(2.5), t.text2, s(1.5));
+            g.line(cx, cy - rad, cx + s(3.0), cy - rad + s(2.5), t.text2, s(1.5));
+        }
+
+        // search field
+        let sr = self.search_rect();
+        g.fill_rr(sr, s(8.0), t.field);
+        if self.focus == Focus::Search {
+            g.stroke_rr(inflate(&sr, s(1.5)), s(9.5), with_alpha(t.accent, 0.55), s(3.0));
+        }
+        {
+            let (cx, cy) = (sr.left + s(15.0), (sr.top + sr.bottom) / 2.0);
+            g.stroke_circle(cx - s(1.0), cy - s(1.0), s(4.5), t.text2, s(1.5));
+            g.line(cx + s(2.4), cy + s(2.4), cx + s(5.5), cy + s(5.5), t.text2, s(1.6));
+        }
+        let str_ = ltrb(sr.left + s(28.0), sr.top, sr.right - s(26.0), sr.bottom);
+        if self.search.text.is_empty() && self.focus != Focus::Search {
+            g.text("Suchen", str_, s(13.0), Weight::Regular, t.text2, Align::Left);
+        } else {
+            let c = edit_draw(g, &self.search, str_, s(13.0), t, self.caret_on);
+            if self.focus == Focus::Search {
+                caret = Some(c);
+            }
+        }
+        if !self.search.text.is_empty() {
+            let (cx, cy) = (sr.right - s(14.0), (sr.top + sr.bottom) / 2.0);
+            g.fill_circle(cx, cy, s(6.5), t.text3);
+            g.line(cx - s(2.5), cy - s(2.5), cx + s(2.5), cy + s(2.5), t.field, s(1.4));
+            g.line(cx - s(2.5), cy + s(2.5), cx + s(2.5), cy - s(2.5), t.field, s(1.4));
+        }
+        let _ = caret;
+
+        // command bar
+        for (id, r, label) in self.cmd_buttons() {
+            let en = self.cmd_enabled(id);
+            let on = (id == 9 && self.mode == Mode::List) || (id == 10 && self.mode == Mode::Icons);
+            if id == 9 || id == 10 {
+                if id == 9 {
+                    let seg = ltrb(r.left, r.top, r.right + s(32.0), r.bottom);
+                    g.fill_rr(seg, s(7.0), t.field);
+                }
+                if on {
+                    g.fill_rr(inflate(&r, -s(2.0)), s(5.5), if t.dark { hex(0x636366, 1.0) } else { hex(0xFFFFFF, 1.0) });
+                }
+            } else if self.hot == Hot::Cmd(id) && en {
+                g.fill_rr(r, s(6.0), t.hover);
+            }
+            let c = if en { t.text } else { t.text3 };
+            let gx = if label.is_empty() { (r.left + r.right) / 2.0 } else { r.left + s(16.0) };
+            let gy = (r.top + r.bottom) / 2.0;
+            cmd_glyph(g, id, gx, gy, c);
+            if !label.is_empty() {
+                g.text(label, ltrb(r.left + s(30.0), r.top, r.right - s(14.0), r.bottom), s(13.0), Weight::Regular, c, Align::Left);
+                if id == 0 || id == 6 || id == 7 {
+                    let cx = r.right - s(11.0);
+                    g.line(cx - s(3.0), gy - s(1.5), cx, gy + s(1.5), t.text2, s(1.3));
+                    g.line(cx, gy + s(1.5), cx + s(3.0), gy - s(1.5), t.text2, s(1.3));
+                }
+            }
+        }
+
+        // status bar text
+        let status = self.status_text();
+        g.text(&status, ltrb(s(SIDE_W), h - s(STATUS_H), w, h), s(11.0), Weight::Regular, t.text2, Align::Center);
+
+        // focus ring for the window edge when dropping onto the open folder
+        if self.drop_active && self.drop_row.is_none() && matches!(self.hot, Hot::Empty | Hot::Row(_) | Hot::None) {
+            let c = self.content();
+            g.stroke_rr(inflate(&c, -s(3.0)), s(6.0), t.accent, s(2.5));
+        }
+    }
+
+    fn status_text(&self) -> String {
+        let free = self.free.map(|f| format!(", {} verfügbar", fsys::fmt_size(f))).unwrap_or_default();
+        match &self.loc {
+            Loc::Pc => format!("{} Laufwerke", self.pc.iter().filter(|p| matches!(p, PcTile::Drive(_))).count()),
+            _ => {
+                if self.loading && self.items.is_empty() {
+                    return "Wird geladen …".into();
+                }
+                let n = self.view.len();
+                let k = self.selected_count();
+                if k > 0 {
+                    let size: u64 = self.view.iter().filter(|&&i| self.sel[i] && !self.items[i].dir).map(|&i| self.items[i].size).sum();
+                    let sz = if size > 0 { format!(" ({})", fsys::fmt_size(size)) } else { String::new() };
+                    format!("{k} von {n} ausgewählt{sz}{free}")
+                } else {
+                    let obj = if n == 1 { "Objekt" } else { "Objekte" };
+                    format!("{n} {obj}{free}")
+                }
+            }
+        }
+    }
+
+    fn paint_content(&mut self, t: &Theme) {
+        let c = self.content();
+        self.gfx.clip(c);
+        match self.loc {
+            Loc::Pc => self.paint_pc(t),
+            _ => {
+                if self.list_mode() {
+                    self.paint_list(t);
+                } else {
+                    self.paint_icons(t);
+                }
+            }
+        }
+        // empty / error / loading hints
+        let g = &self.gfx;
+        let s = |v: f32| v * g.scale;
+        if !matches!(self.loc, Loc::Pc) && self.view.is_empty() {
+            let msg = if let Some(e) = &self.error {
+                format!("Ordner kann nicht geöffnet werden: {e}")
+            } else if self.loading {
+                if matches!(self.loc, Loc::Search { .. }) { "Suche läuft …".into() } else { String::new() }
+            } else if !self.search.text.is_empty() || matches!(self.loc, Loc::Search { .. }) {
+                "Keine Treffer".into()
+            } else {
+                "Dieser Ordner ist leer.".into()
+            };
+            g.text(&msg, ltrb(c.left, c.top + s(80.0), c.right, c.top + s(120.0)), s(13.0), Weight::Regular, t.text2, Align::Center);
+        }
+        // scroll bar (overlay)
+        let ms = self.max_scroll();
+        if ms > 0.0 {
+            let vis = c.bottom - c.top;
+            let total = vis + ms;
+            let th = (vis / total * vis).max(s(30.0));
+            let ty = c.top + (self.scroll / ms) * (vis - th);
+            let wide_ = self.hot == Hot::Scroll || matches!(self.press, Some((_, _, Hot::Scroll, _)));
+            let bw = if wide_ { s(8.0) } else { s(5.0) };
+            g.fill_rr(rect(c.right - bw - s(3.0), ty + s(2.0), bw, th - s(4.0)), bw / 2.0, if t.dark { rgba(1.0, 1.0, 1.0, 0.35) } else { rgba(0.0, 0.0, 0.0, 0.32) });
+        }
+        if let Some((x0, y0, x1, y1)) = self.marquee {
+            let r = ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+            g.fill(r, with_alpha(t.accent, 0.15));
+            g.stroke_rr(r, 0.0, with_alpha(t.accent, 0.8), 1.0);
+        }
+        self.gfx.unclip();
+    }
+
+    fn paint_list(&mut self, t: &Theme) {
+        let c = self.content();
+        let edges = self.col_edges();
+        let s = self.gfx.scale;
+        let search = matches!(self.loc, Loc::Search { .. });
+        let row_h = ROW_H * s;
+        let top = self.rows_top();
+        let first = (((self.scroll) / row_h).floor().max(0.0)) as usize;
+        let count = ((c.bottom - top) / row_h).ceil() as usize + 2;
+        let focused = self.active && self.focus == Focus::Content;
+        // rows
+        for v in first..(first + count).min(self.view.len()) {
+            let i = self.view[v];
+            let r = self.item_rect(v);
+            let sel = self.sel[i];
+            if sel {
+                self.gfx.fill_rr(r, 5.0 * s, if focused || self.active { t.accent } else { t.sel_inactive });
+            } else if v % 2 == 1 {
+                self.gfx.fill_rr(r, 5.0 * s, t.stripe);
+            }
+            if self.drop_active && self.drop_row == Some(v) {
+                self.gfx.stroke_rr(inflate(&r, -1.0), 5.0 * s, t.accent, 2.0 * s);
+            }
+            let txt = if sel && self.active { hex(0xFFFFFF, 1.0) } else { t.text };
+            let sub = if sel && self.active { rgba(1.0, 1.0, 1.0, 0.85) } else { t.text2 };
+            let isz = 18.0 * s;
+            let ir = rect(r.left + 8.0 * s, r.top + (row_h - isz) / 2.0, isz, isz);
+            let it = self.items[i].clone();
+            draw_icon(&self.gfx, &mut self.icons, &mut self.assoc, &self.glyphs, &it, ir, t.dark);
+            let name = self.display_name(&it);
+            let renaming = self.focus == Focus::Rename && it.path.eq_ignore_ascii_case(&self.rename_path);
+            if !renaming {
+                self.gfx.text(&name, ltrb(r.left + 34.0 * s, r.top, edges[1] - 8.0 * s, r.bottom), 13.0 * s, Weight::Regular, txt, Align::Left);
+            }
+            self.gfx.text(&fsys::fmt_date(it.mtime), ltrb(edges[1] + 4.0 * s, r.top, edges[2] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
+            let third = if search { fsys::parent(&it.path).unwrap_or_default() } else { self.type_of(i) };
+            self.gfx.text(&third, ltrb(edges[2] + 4.0 * s, r.top, edges[3] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
+            let size = if it.dir { "--".to_string() } else { fsys::fmt_size(it.size) };
+            self.gfx.text(&size, ltrb(edges[3], r.top, edges[4] - 10.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Right);
+            if renaming {
+                let er = ltrb(r.left + 31.0 * s, r.top + 2.0 * s, edges[1] - 4.0 * s, r.bottom - 2.0 * s);
+                self.gfx.fill_rr(er, 3.0 * s, t.bg);
+                self.gfx.stroke_rr(er, 3.0 * s, t.accent, 2.0 * s);
+                edit_draw(&self.gfx, &self.rename, ltrb(er.left + 3.0 * s, er.top, er.right - 3.0 * s, er.bottom), 13.0 * s, t, self.caret_on);
+            }
+        }
+        // column header (drawn last so rows scroll under it)
+        let g = &self.gfx;
+        let hr = ltrb(c.left, c.top, c.right, c.top + HEAD_H * s);
+        g.fill(hr, t.bg);
+        g.fill(ltrb(c.left + 8.0 * s, hr.bottom - 1.0, c.right - 8.0 * s, hr.bottom), t.sep);
+        let names = ["Name", "Änderungsdatum", if search { "Ort" } else { "Typ" }, "Größe"];
+        let keys = [Sort::Name, Sort::Date, Sort::Type, Sort::Size];
+        for k in 0..4 {
+            let r = ltrb(edges[k], hr.top, edges[k + 1], hr.bottom);
+            if self.hot == Hot::Head(k as u8) {
+                g.fill_rr(inflate(&r, -2.0 * s), 4.0 * s, t.hover);
+            }
+            let active = self.sort == keys[k];
+            let align = if k == 3 { Align::Right } else { Align::Left };
+            let tr = if k == 3 { ltrb(r.left, r.top, r.right - 10.0 * s, r.bottom) } else { ltrb(r.left + if k == 0 { 34.0 * s } else { 4.0 * s }, r.top, r.right - 14.0 * s, r.bottom) };
+            g.text(names[k], tr, 11.5 * s, if active { Weight::Semibold } else { Weight::Regular }, if active { t.text } else { t.text2 }, align);
+            if active {
+                let cx = if k == 3 { r.left + 10.0 * s } else { r.right - 12.0 * s };
+                let cy = (r.top + r.bottom) / 2.0;
+                let d = if self.asc { -1.0 } else { 1.0 };
+                g.line(cx - 3.5 * s, cy - d * 1.8 * s, cx, cy + d * 1.8 * s, t.text2, 1.3 * s);
+                g.line(cx, cy + d * 1.8 * s, cx + 3.5 * s, cy - d * 1.8 * s, t.text2, 1.3 * s);
+            }
+            if k > 0 {
+                g.fill(ltrb(r.left, r.top + 7.0 * s, r.left + 1.0, r.bottom - 7.0 * s), t.sep);
+            }
+        }
+    }
+
+    fn paint_icons(&mut self, t: &Theme) {
+        let c = self.content();
+        let s = self.gfx.scale;
+        let fmt = self.gfx.fmt_wrap(12.0 * s, Weight::Regular);
+        for v in 0..self.view.len() {
+            let r = self.item_rect(v);
+            if r.bottom < c.top {
+                continue;
+            }
+            if r.top > c.bottom {
+                break;
+            }
+            let i = self.view[v];
+            let it = self.items[i].clone();
+            let sel = self.sel[i];
+            let isz = 64.0 * s;
+            let ir = rect(r.left + (r.right - r.left - isz) / 2.0, r.top + 6.0 * s, isz, isz);
+            if sel {
+                self.gfx.fill_rr(inflate(&ir, 5.0 * s), 8.0 * s, if t.dark { rgba(1.0, 1.0, 1.0, 0.12) } else { rgba(0.0, 0.0, 0.0, 0.08) });
+            }
+            if self.drop_active && self.drop_row == Some(v) {
+                self.gfx.stroke_rr(inflate(&ir, 5.0 * s), 8.0 * s, t.accent, 2.0 * s);
+            }
+            draw_icon(&self.gfx, &mut self.icons, &mut self.assoc, &self.glyphs, &it, ir, t.dark);
+            let name = self.display_name(&it);
+            let lr = ltrb(r.left + 4.0 * s, ir.bottom + 8.0 * s, r.right - 4.0 * s, ir.bottom + 8.0 * s + 32.0 * s);
+            let renaming = self.focus == Focus::Rename && it.path.eq_ignore_ascii_case(&self.rename_path);
+            if renaming {
+                let er = ltrb(r.left + 2.0 * s, lr.top, r.right - 2.0 * s, lr.top + 20.0 * s);
+                self.gfx.fill_rr(er, 3.0 * s, t.bg);
+                self.gfx.stroke_rr(er, 3.0 * s, t.accent, 2.0 * s);
+                edit_draw(&self.gfx, &self.rename, ltrb(er.left + 3.0 * s, er.top, er.right - 3.0 * s, er.bottom), 12.0 * s, t, self.caret_on);
+                continue;
+            }
+            if sel {
+                let tw = self.gfx.text_w(&name, 12.0 * s, Weight::Regular).min(lr.right - lr.left) + 10.0 * s;
+                let lines = if self.gfx.text_w(&name, 12.0 * s, Weight::Regular) > lr.right - lr.left { 2.0 } else { 1.0 };
+                let cx = (lr.left + lr.right) / 2.0;
+                self.gfx.fill_rr(ltrb(cx - tw / 2.0, lr.top - 1.0 * s, cx + tw / 2.0, lr.top + lines * 16.0 * s + 2.0 * s), 4.0 * s, if self.active { t.accent } else { t.sel_inactive });
+            }
+            let tc = if sel && self.active { hex(0xFFFFFF, 1.0) } else { t.text };
+            self.gfx.text_with(&name, lr, &fmt, tc);
+        }
+    }
+
+    fn paint_pc(&mut self, t: &Theme) {
+        let c = self.content();
+        let s = self.gfx.scale;
+        let mut rects = Vec::new();
+        let x0 = c.left + 24.0 * s;
+        let mut y = c.top + 18.0 * s - self.scroll;
+        let avail = c.right - x0 - 16.0 * s;
+        let g = &self.gfx;
+        // folders
+        g.text("Ordner", ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
+        y += 28.0 * s;
+        let fw = 200.0 * s;
+        let fh = 58.0 * s;
+        let per = ((avail / fw).floor() as usize).max(1);
+        let folders: Vec<usize> = (0..self.pc.len()).filter(|&i| matches!(self.pc[i], PcTile::Folder(..))).collect();
+        let drives: Vec<usize> = (0..self.pc.len()).filter(|&i| matches!(self.pc[i], PcTile::Drive(_))).collect();
+        rects.resize(self.pc.len(), Rect::default());
+        for (k, &i) in folders.iter().enumerate() {
+            let r = rect(x0 + (k % per) as f32 * fw, y + (k / per) as f32 * fh, fw - 8.0 * s, fh - 8.0 * s);
+            rects[i] = r;
+        }
+        y += ((folders.len() + per - 1) / per) as f32 * fh + 18.0 * s;
+        g.text("Geräte und Laufwerke", ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
+        y += 28.0 * s;
+        let dw = 270.0 * s;
+        let dh = 70.0 * s;
+        let per = ((avail / dw).floor() as usize).max(1);
+        for (k, &i) in drives.iter().enumerate() {
+            rects[i] = rect(x0 + (k % per) as f32 * dw, y + (k / per) as f32 * dh, dw - 10.0 * s, dh - 10.0 * s);
+        }
+        for (i, tile) in self.pc.iter().enumerate() {
+            let r = rects[i];
+            let sel = self.pc_sel == Some(i);
+            if sel {
+                g.fill_rr(r, 8.0 * s, if self.active { with_alpha(t.accent, 0.18) } else { t.sel_inactive });
+            } else if self.hot == Hot::Pc(i) {
+                g.fill_rr(r, 8.0 * s, t.hover);
+            }
+            match tile {
+                PcTile::Folder(name, _, gl) => {
+                    icons::folder(g, rect(r.left + 6.0 * s, r.top + 4.0 * s, 42.0 * s, 42.0 * s), *gl);
+                    g.text(name, ltrb(r.left + 58.0 * s, r.top, r.right - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, t.text, Align::Left);
+                }
+                PcTile::Drive(d) => {
+                    icons::drive(g, rect(r.left + 6.0 * s, r.top + 6.0 * s, 48.0 * s, 48.0 * s), d.removable, t.dark);
+                    let tx = r.left + 64.0 * s;
+                    g.text(&d.name, ltrb(tx, r.top + 4.0 * s, r.right - 8.0 * s, r.top + 22.0 * s), 13.0 * s, Weight::Regular, t.text, Align::Left);
+                    if d.total > 0 {
+                        let used = 1.0 - d.free as f32 / d.total as f32;
+                        let bar = ltrb(tx, r.top + 27.0 * s, r.right - 12.0 * s, r.top + 33.0 * s);
+                        g.fill_rr(bar, 3.0 * s, t.field);
+                        let fill = ltrb(bar.left, bar.top, bar.left + (bar.right - bar.left) * used.clamp(0.0, 1.0), bar.bottom);
+                        g.fill_rr(fill, 3.0 * s, if used > 0.9 { hex(0xFF3B30, 1.0) } else { t.accent });
+                        let info = format!("{} frei von {}", fsys::fmt_size(d.free), fsys::fmt_size(d.total));
+                        g.text(&info, ltrb(tx, r.top + 36.0 * s, r.right - 8.0 * s, r.top + 54.0 * s), 11.0 * s, Weight::Regular, t.text2, Align::Left);
+                    }
+                }
+            }
+        }
+        self.pc_rects = rects;
+    }
+
+    // ---- Mouse ---------------------------------------------------------------------------
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        if let Some((px, py, what, _)) = self.press {
+            match what {
+                Hot::Scroll => {
+                    let c = self.content();
+                    let ms = self.max_scroll();
+                    let vis = c.bottom - c.top;
+                    let th = (vis / (vis + ms) * vis).max(self.s(30.0));
+                    let k = ms / (vis - th).max(1.0);
+                    self.scroll = (self.scroll + (y - py) * k).clamp(0.0, ms);
+                    self.scroll_to = self.scroll;
+                    self.press = Some((x, y, what, false));
+                    self.inv();
+                    return;
+                }
+                Hot::Row(v) => {
+                    if (x - px).abs() + (y - py).abs() > self.s(6.0) && self.focus != Focus::Rename {
+                        self.press = None;
+                        if !self.sel[self.view[v]] {
+                            self.select_only(v);
+                        }
+                        let paths = self.selected_paths();
+                        self.inv();
+                        ops::drag_out(self.hwnd, &paths);
+                        return;
+                    }
+                }
+                Hot::Empty => {
+                    if (x - px).abs() + (y - py).abs() > self.s(4.0) || self.marquee.is_some() {
+                        self.marquee = Some((px, py, x, y));
+                        self.update_marquee();
+                        self.inv();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let h = self.hit(x, y);
+        if h != self.hot {
+            self.hot = h;
+            self.inv();
+        }
+    }
+
+    fn update_marquee(&mut self) {
+        let Some((x0, y0, x1, y1)) = self.marquee else { return };
+        let m = ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        for v in 0..self.view.len() {
+            let r = self.item_rect(v);
+            let hit = if self.list_mode() {
+                r.bottom > m.top && r.top < m.bottom && m.left < r.left + self.s(300.0)
+            } else {
+                let ir = ltrb(r.left + self.s(16.0), r.top + self.s(4.0), r.right - self.s(16.0), r.bottom - self.s(10.0));
+                ir.right > m.left && ir.left < m.right && ir.bottom > m.top && ir.top < m.bottom
+            };
+            let i = self.view[v];
+            let base = self.marquee_base.get(i).copied().unwrap_or(false);
+            self.sel[i] = base || hit;
+        }
+    }
+
+    pub fn mouse_leave(&mut self) {
+        if self.hot != Hot::None {
+            self.hot = Hot::None;
+            self.inv();
+        }
+    }
+
+    pub fn mouse_down(&mut self, x: f32, y: f32) {
+        menu::close_all();
+        let h = self.hit(x, y);
+        self.hot = h;
+        let ctrl = down(VK_CONTROL);
+        let shift = down(VK_SHIFT);
+        if self.focus == Focus::Rename && !matches!(h, Hot::Row(_)) {
+            self.commit_rename();
+        }
+        match h {
+            Hot::Path => {
+                if self.focus != Focus::Path {
+                    let text = match &self.loc {
+                        Loc::Dir(d) => d.clone(),
+                        Loc::Search { root, .. } => root.clone(),
+                        Loc::Pc => String::new(),
+                    };
+                    self.path_edit = TextEdit::new(&text);
+                    self.path_edit.select_all();
+                    self.set_focus(Focus::Path);
+                } else {
+                    let pr = self.path_rect();
+                    let idx = self.gfx.hit_index(&self.path_edit.string(), self.s(13.0), Weight::Regular, x - pr.left - self.s(10.0));
+                    self.path_edit.caret = idx;
+                    if !shift {
+                        self.path_edit.anchor = idx;
+                    }
+                }
+            }
+            Hot::Search => {
+                let sr = self.search_rect();
+                if self.focus == Focus::Search {
+                    let idx = self.gfx.hit_index(&self.search.string(), self.s(13.0), Weight::Regular, x - sr.left - self.s(28.0));
+                    self.search.caret = idx;
+                    if !shift {
+                        self.search.anchor = idx;
+                    }
+                } else {
+                    self.search.select_all();
+                }
+                self.set_focus(Focus::Search);
+            }
+            Hot::Scroll => {
+                self.press = Some((x, y, h, false));
+                unsafe { SetCapture(self.hwnd) };
+            }
+            Hot::Row(v) => {
+                if self.focus != Focus::Content && self.focus != Focus::Rename {
+                    self.set_focus(Focus::Content);
+                }
+                let i = self.view[v];
+                let was = self.sel[i];
+                if ctrl {
+                    self.sel[i] = !self.sel[i];
+                    self.anchor = Some(v);
+                    self.cursor = Some(v);
+                } else if shift {
+                    self.select_range(v, false);
+                } else if !was {
+                    self.select_only(v);
+                }
+                self.press = Some((x, y, h, was && !ctrl && !shift));
+                unsafe { SetCapture(self.hwnd) };
+            }
+            Hot::Empty => {
+                self.set_focus(Focus::Content);
+                if !ctrl && !shift {
+                    self.clear_sel();
+                }
+                self.pc_sel = None;
+                self.marquee_base = self.sel.clone();
+                self.press = Some((x, y, h, false));
+                unsafe { SetCapture(self.hwnd) };
+            }
+            Hot::Pc(i) => {
+                self.set_focus(Focus::Content);
+                self.pc_sel = Some(i);
+            }
+            _ => {
+                if !matches!(h, Hot::None) && self.focus != Focus::Content && !matches!(h, Hot::Cmd(_)) {
+                    self.set_focus(Focus::Content);
+                }
+                self.press = Some((x, y, h, false));
+            }
+        }
+        self.inv();
+    }
+
+    pub fn mouse_up(&mut self, x: f32, y: f32) {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let press = self.press.take();
+        if self.marquee.take().is_some() {
+            self.inv();
+            return;
+        }
+        let h = self.hit(x, y);
+        let Some((_, _, what, was_selected)) = press else { return };
+        if what != h {
+            return;
+        }
+        match h {
+            Hot::Light(0) => unsafe {
+                let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            Hot::Light(1) => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
+            Hot::Light(_) => unsafe {
+                let _ = ShowWindow(self.hwnd, if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            },
+            Hot::Back => self.go_back(),
+            Hot::Fwd => self.go_fwd(),
+            Hot::Up => self.go_up(),
+            Hot::Refresh => self.refresh(),
+            Hot::Crumb(i) => {
+                if let Some((_, l)) = self.crumbs.get(i).cloned() {
+                    if l != self.loc {
+                        self.go(l, true);
+                    }
+                }
+            }
+            Hot::SearchClear => {
+                self.search.set("");
+                if let Loc::Search { root, .. } = self.loc.clone() {
+                    self.go(Loc::Dir(root), true);
+                } else {
+                    self.rebuild_view();
+                }
+            }
+            Hot::Side(i) => {
+                if let Some(l) = self.side_target(i) {
+                    self.go(l, true);
+                } else if matches!(self.side[i].kind, SideKind::Trash) {
+                    let _ = std::process::Command::new("explorer.exe").arg("shell:RecycleBinFolder").spawn();
+                }
+            }
+            Hot::Cmd(id) => {
+                if self.cmd_enabled(id) {
+                    self.command(id);
+                }
+            }
+            Hot::Head(k) => {
+                let key = [Sort::Name, Sort::Date, Sort::Type, Sort::Size][k as usize];
+                if self.sort == key {
+                    self.asc = !self.asc;
+                } else {
+                    self.sort = key;
+                    self.asc = key == Sort::Name || key == Sort::Type;
+                }
+                self.rebuild_view();
+            }
+            Hot::Row(v) => {
+                // A plain click on an already selected item selects only it (multi-drag did not happen).
+                if was_selected && !down(VK_CONTROL) && !down(VK_SHIFT) {
+                    let only = self.selected_count() == 1;
+                    self.select_only(v);
+                    // Slow second click on the name starts renaming, like Finder and Explorer.
+                    if only && self.focus == Focus::Content {
+                        unsafe {
+                            SetTimer(self.hwnd, 7, GetDoubleClickTime() + 50, None);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.inv();
+    }
+
+    pub fn slow_click_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, 7);
+        }
+        if self.selected_count() == 1 && self.focus == Focus::Content {
+            self.start_rename();
+        }
+    }
+
+    pub fn double_click(&mut self, x: f32, y: f32) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, 7);
+        }
+        match self.hit(x, y) {
+            Hot::Row(v) => {
+                self.select_only(v);
+                self.open_selection();
+            }
+            Hot::Pc(i) => self.open_pc(i),
+            Hot::Head(_) | Hot::Empty => {}
+            Hot::None if y < self.s(TOP_H) => unsafe {
+                let _ = ShowWindow(self.hwnd, if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            },
+            _ => {}
+        }
+    }
+
+    fn open_pc(&mut self, i: usize) {
+        match self.pc.get(i).cloned() {
+            Some(PcTile::Folder(_, p, _)) => self.go(Loc::Dir(p), true),
+            Some(PcTile::Drive(d)) => self.go(Loc::Dir(d.root), true),
+            None => {}
+        }
+    }
+
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        let h = self.hit(x, y);
+        self.commit_rename();
+        let mut sp = POINT { x: x as i32, y: y as i32 };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut sp);
+        }
+        let items = match h {
+            Hot::Row(v) => {
+                if !self.sel[self.view[v]] {
+                    self.select_only(v);
+                }
+                self.set_focus(Focus::Content);
+                self.item_menu()
+            }
+            Hot::Empty | Hot::Head(_) => {
+                self.clear_sel();
+                self.set_focus(Focus::Content);
+                self.background_menu()
+            }
+            Hot::Pc(i) => {
+                self.pc_sel = Some(i);
+                vec![MItem::new("Öffnen", 60), MItem::new("In neuem Fenster öffnen", 61), MItem::sep(), MItem::new("Informationen", 62)]
+            }
+            Hot::Side(i) => {
+                if self.side_target(i).is_some() {
+                    self.pc_sel = None;
+                    vec![MItem::new("Öffnen", 70), MItem::new("In neuem Fenster öffnen", 71), MItem::new("Informationen", 72)]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+        if let Hot::Side(i) = h {
+            self.side_menu_target = Some(i);
+        }
+        self.inv();
+        if !items.is_empty() {
+            menu::show(self.hwnd, &self.theme, self.gfx.scale, items, sp.x, sp.y);
+        }
+    }
+
+    fn item_menu(&mut self) -> Vec<MItem> {
+        let paths = self.selected_paths();
+        let single = paths.len() == 1;
+        let one: Option<Item> = if single { self.view.iter().map(|&i| &self.items[i]).find(|it| it.path == paths[0]).cloned() } else { None };
+        let mut m = vec![MItem::new("Öffnen", 1)];
+        if let Some(it) = &one {
+            if !it.dir {
+                self.openwith = ops::handlers(&it.ext);
+                let mut sub: Vec<MItem> = self.openwith.iter().enumerate().map(|(k, (ui, _))| MItem::new(ui, 100 + k as u32)).collect();
+                if !sub.is_empty() {
+                    sub.push(MItem::sep());
+                }
+                sub.push(MItem::new("Andere …", 2));
+                m.push(MItem::submenu("Öffnen mit", sub));
+            } else {
+                m.push(MItem::new("In neuem Fenster öffnen", 25));
+            }
+        }
+        m.push(MItem::sep());
+        m.push(MItem::new("In den Papierkorb legen", 3).key("Entf"));
+        m.push(MItem::sep());
+        m.push(MItem::new("Informationen", 4).key("Alt+Enter"));
+        m.push(MItem::new("Umbenennen", 5).key("F2").off(!single));
+        m.push(MItem::new("Duplizieren", 6));
+        m.push(MItem::new("Alias erzeugen", 7));
+        m.push(MItem::sep());
+        m.push(MItem::new("Ausschneiden", 8).key("Strg+X"));
+        let copy = if let Some(it) = &one { format!("„{}“ kopieren", self.display_name(it)) } else { format!("{} Objekte kopieren", paths.len()) };
+        m.push(MItem::new(&copy, 9).key("Strg+C"));
+        m.push(MItem::new("Pfad kopieren", 11));
+        m.push(MItem::sep());
+        m.push(MItem::new("Weitere Optionen …", 12));
+        m
+    }
+
+    fn background_menu(&mut self) -> Vec<MItem> {
+        let dir = matches!(self.loc, Loc::Dir(_));
+        let sort = |label: &str, id: u32, k: Sort| MItem::new(label, id).check(self.sort == k);
+        vec![
+            MItem::new("Neuer Ordner", 13).key("Strg+Umschalt+N").off(!dir),
+            MItem::new("Neues Textdokument", 14).off(!dir),
+            MItem::sep(),
+            MItem::new("Informationen", 27).off(!dir),
+            MItem::new("Objekt einsetzen", 10).key("Strg+V").off(!dir || !ops::has_files()),
+            MItem::sep(),
+            MItem::submenu(
+                "Darstellung",
+                vec![MItem::new("Als Liste", 16).check(self.mode == Mode::List), MItem::new("Als Symbole", 17).check(self.mode == Mode::Icons)],
+            ),
+            MItem::submenu(
+                "Sortieren nach",
+                vec![
+                    sort("Name", 18, Sort::Name),
+                    sort("Änderungsdatum", 19, Sort::Date),
+                    sort("Typ", 20, Sort::Type),
+                    sort("Größe", 21, Sort::Size),
+                    MItem::sep(),
+                    MItem::new("Aufsteigend", 22).check(self.asc),
+                    MItem::new("Absteigend", 23).check(!self.asc),
+                ],
+            ),
+            MItem::sep(),
+            MItem::new("Im Terminal öffnen", 15).off(!dir),
+            MItem::new("Aktualisieren", 26).key("F5"),
+            MItem::sep(),
+            MItem::new("Weitere Optionen …", 12).off(!dir),
+        ]
+    }
+
+    fn view_menu(&self) -> Vec<MItem> {
+        vec![
+            MItem::new("Als Liste", 16).check(self.mode == Mode::List).key("Strg+2"),
+            MItem::new("Als Symbole", 17).check(self.mode == Mode::Icons).key("Strg+1"),
+            MItem::sep(),
+            MItem::new("Ausgeblendete Objekte", 30).check(self.show_hidden),
+            MItem::new("Dateinamenerweiterungen", 31).check(!self.hide_ext),
+        ]
+    }
+
+    fn command(&mut self, id: u8) {
+        let r = self.cmd_buttons().into_iter().find(|b| b.0 == id).map(|b| b.1).unwrap_or_default();
+        let mut sp = POINT { x: r.left as i32, y: (r.bottom + self.s(4.0)) as i32 };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut sp);
+        }
+        match id {
+            0 => menu::show(self.hwnd, &self.theme, self.gfx.scale, vec![MItem::new("Ordner", 13), MItem::new("Textdokument", 14)], sp.x, sp.y),
+            1 => self.on_menu(8),
+            2 => self.on_menu(9),
+            3 => self.on_menu(10),
+            4 => self.on_menu(5),
+            5 => self.on_menu(3),
+            6 => {
+                let mut m = self.background_menu();
+                let sub = m.iter_mut().find(|i| i.text == "Sortieren nach").map(|i| std::mem::take(&mut i.sub)).unwrap_or_default();
+                menu::show(self.hwnd, &self.theme, self.gfx.scale, sub, sp.x, sp.y);
+            }
+            7 => menu::show(self.hwnd, &self.theme, self.gfx.scale, self.view_menu(), sp.x, sp.y),
+            8 => {
+                if self.selected_count() > 0 {
+                    self.on_menu(4)
+                } else {
+                    self.on_menu(27)
+                }
+            }
+            9 => self.set_mode(Mode::List),
+            10 => self.set_mode(Mode::Icons),
+            _ => {}
+        }
+    }
+
+    fn set_mode(&mut self, m: Mode) {
+        self.mode = m;
+        self.scroll = 0.0;
+        self.scroll_to = 0.0;
+        if let Some(c) = self.cursor {
+            self.ensure_visible(c);
+        }
+        self.inv();
+    }
+
+    fn current_dir(&self) -> Option<String> {
+        self.loc.dir().map(|s| s.to_string())
+    }
+
+    pub fn on_menu(&mut self, id: u32) {
+        let paths = self.selected_paths();
+        let dir = self.current_dir();
+        match id {
+            1 => self.open_selection(),
+            2 => {
+                if let Some(p) = paths.first() {
+                    ops::open_with_dialog(self.hwnd, p);
+                }
+            }
+            100..=199 => {
+                let k = (id - 100) as usize;
+                if let (Some((_, name)), Some(p)) = (self.openwith.get(k).cloned(), paths.first()) {
+                    let ext = p.rsplit('.').next().unwrap_or("").to_string();
+                    ops::open_with(&paths, &ext, &name);
+                }
+            }
+            3 => {
+                if !paths.is_empty() {
+                    if down(VK_SHIFT) {
+                        ops::run(self.hwnd, ops::Op::Delete(paths));
+                    } else {
+                        ops::run(self.hwnd, ops::Op::Recycle(paths));
+                    }
+                }
+            }
+            4 => ops::properties(self.hwnd, &paths),
+            5 => self.start_rename(),
+            6 => ops::run(self.hwnd, ops::Op::Duplicate(paths)),
+            7 => ops::make_alias(&paths),
+            8 => ops::set_files(&paths, true),
+            9 => ops::set_files(&paths, false),
+            10 => {
+                if let (Some(d), Some((files, cut))) = (dir.clone(), ops::get_files(self.hwnd)) {
+                    if cut {
+                        ops::run(self.hwnd, ops::Op::Move(files, d));
+                    } else {
+                        ops::run(self.hwnd, ops::Op::Copy(files, d));
+                    }
+                }
+            }
+            11 => ops::set_text(self.hwnd, &paths.join("\r\n")),
+            12 => {
+                let mut p = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut p);
+                }
+                let folder = dir.clone().unwrap_or_default();
+                ops::native_menu(self.hwnd, &folder, &paths, p.x, p.y, down(VK_SHIFT));
+            }
+            13 => {
+                if let Some(d) = dir {
+                    if let Some(p) = ops::new_folder(&d) {
+                        self.pending_select = Some(p);
+                        self.pending_rename = true;
+                        self.reload();
+                    }
+                }
+            }
+            14 => {
+                if let Some(d) = dir {
+                    if let Some(p) = ops::new_text(&d) {
+                        self.pending_select = Some(p);
+                        self.pending_rename = true;
+                        self.reload();
+                    }
+                }
+            }
+            15 => {
+                if let Some(d) = dir {
+                    ops::terminal(&d);
+                }
+            }
+            16 => self.set_mode(Mode::List),
+            17 => self.set_mode(Mode::Icons),
+            18..=21 => {
+                self.sort = [Sort::Name, Sort::Date, Sort::Type, Sort::Size][(id - 18) as usize];
+                self.asc = matches!(self.sort, Sort::Name | Sort::Type);
+                self.rebuild_view();
+            }
+            22 => {
+                self.asc = true;
+                self.rebuild_view();
+            }
+            23 => {
+                self.asc = false;
+                self.rebuild_view();
+            }
+            25 => {
+                for p in paths.iter().filter(|p| fsys::is_dir(p)) {
+                    ops::new_window(p);
+                }
+            }
+            26 => self.refresh(),
+            27 => {
+                if let Some(d) = dir {
+                    ops::properties(self.hwnd, &[d]);
+                }
+            }
+            30 => {
+                self.show_hidden = !self.show_hidden;
+                self.reload();
+            }
+            31 => {
+                self.hide_ext = !self.hide_ext;
+                self.inv();
+            }
+            60 => {
+                if let Some(i) = self.pc_sel {
+                    self.open_pc(i);
+                }
+            }
+            61 | 62 => {
+                let target = match self.pc_sel.and_then(|i| self.pc.get(i).cloned()) {
+                    Some(PcTile::Folder(_, p, _)) => Some(p),
+                    Some(PcTile::Drive(d)) => Some(d.root),
+                    None => None,
+                };
+                if let Some(p) = target {
+                    if id == 61 {
+                        ops::new_window(&p);
+                    } else {
+                        ops::properties(self.hwnd, &[p]);
+                    }
+                }
+            }
+            70..=72 => {
+                let target = self.side_menu_target.and_then(|i| self.side_target(i));
+                match (id, target) {
+                    (70, Some(l)) => self.go(l, true),
+                    (71, Some(Loc::Dir(p))) => ops::new_window(&p),
+                    (72, Some(Loc::Dir(p))) => ops::properties(self.hwnd, &[p]),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        self.inv();
+    }
+
+    fn open_selection(&mut self) {
+        let paths = self.selected_paths();
+        if paths.len() == 1 && fsys::is_dir(&paths[0]) {
+            self.go(Loc::Dir(paths[0].clone()), true);
+            return;
+        }
+        for p in paths {
+            if fsys::is_dir(&p) {
+                ops::new_window(&p);
+            } else {
+                ops::open(self.hwnd, &p);
+            }
+        }
+    }
+
+    // ---- Rename ----------------------------------------------------------------------------
+    fn start_rename(&mut self) {
+        let paths = self.selected_paths();
+        if paths.len() != 1 || !matches!(self.loc, Loc::Dir(_) | Loc::Search { .. }) {
+            return;
+        }
+        let name = fsys::leaf(&paths[0]);
+        self.rename = TextEdit::new(&name);
+        if fsys::is_dir(&paths[0]) {
+            self.rename.select_all();
+        } else {
+            self.rename.select_stem();
+        }
+        self.rename_path = paths[0].clone();
+        if let Some(v) = self.view.iter().position(|&i| self.items[i].path == paths[0]) {
+            self.ensure_visible(v);
+        }
+        self.set_focus(Focus::Rename);
+    }
+
+    fn commit_rename(&mut self) {
+        if self.focus != Focus::Rename {
+            return;
+        }
+        self.set_focus(Focus::Content);
+        let new = self.rename.string().trim().to_string();
+        let old = fsys::leaf(&self.rename_path);
+        if new.is_empty() || new == old || new.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
+            return;
+        }
+        if let Some(dir) = fsys::parent(&self.rename_path) {
+            let target = if dir.ends_with('\\') { format!("{dir}{new}") } else { format!("{dir}\\{new}") };
+            self.pending_select = Some(target);
+        }
+        ops::run(self.hwnd, ops::Op::Rename(self.rename_path.clone(), new));
+    }
+
+    fn set_focus(&mut self, f: Focus) {
+        self.focus = f;
+        self.caret_on = true;
+        unsafe {
+            if f == Focus::Content {
+                let _ = KillTimer(self.hwnd, T_CARET);
+            } else {
+                SetTimer(self.hwnd, T_CARET, 530, None);
+            }
+        }
+        self.inv();
+    }
+
+    pub fn caret_tick(&mut self) {
+        self.caret_on = !self.caret_on;
+        self.inv();
+    }
+
+    // ---- Keyboard --------------------------------------------------------------------------
+    fn edit_mut(&mut self) -> Option<&mut TextEdit> {
+        match self.focus {
+            Focus::Path => Some(&mut self.path_edit),
+            Focus::Search => Some(&mut self.search),
+            Focus::Rename => Some(&mut self.rename),
+            Focus::Content => None,
+        }
+    }
+
+    pub fn key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> bool {
+        if menu::key(vk) {
+            return true;
+        }
+        let ctrl = down(VK_CONTROL);
+        let shift = down(VK_SHIFT);
+        // global shortcuts
+        if alt {
+            match vk {
+                VK_LEFT => self.go_back(),
+                VK_RIGHT => self.go_fwd(),
+                VK_UP => self.go_up(),
+                VK_RETURN => self.on_menu(4),
+                VK_D => self.mouse_down(self.path_rect().left + self.s(20.0), self.path_rect().top + self.s(10.0)),
+                _ => return false,
+            }
+            return true;
+        }
+        if ctrl {
+            match vk {
+                VK_L => {
+                    let p = self.path_rect();
+                    self.press = None;
+                    self.mouse_down(p.left + self.s(20.0), p.top + self.s(10.0));
+                    return true;
+                }
+                VK_F | VK_E => {
+                    self.search.select_all();
+                    self.set_focus(Focus::Search);
+                    return true;
+                }
+                VK_N if shift => {
+                    self.on_menu(13);
+                    return true;
+                }
+                VK_N => {
+                    ops::new_window(self.current_dir().as_deref().unwrap_or("::pc"));
+                    return true;
+                }
+                VK_W => {
+                    unsafe {
+                        let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    return true;
+                }
+                VK_1 => {
+                    self.set_mode(Mode::Icons);
+                    return true;
+                }
+                VK_2 => {
+                    self.set_mode(Mode::List);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if vk == VK_F5 {
+            self.refresh();
+            return true;
+        }
+        if let Some(focus_edit) = self.edit_mut().is_some().then_some(()) {
+            let _ = focus_edit;
+            match vk {
+                VK_ESCAPE => {
+                    if self.focus == Focus::Search {
+                        self.search.set("");
+                        self.rebuild_view();
+                    }
+                    self.set_focus(Focus::Content);
+                }
+                VK_RETURN => match self.focus {
+                    Focus::Path => {
+                        let p = self.path_edit.string().trim().trim_matches('"').to_string();
+                        let p = std::env::var("USERPROFILE").map(|h| if p.starts_with('~') { p.replacen('~', &h, 1) } else { p.clone() }).unwrap_or(p);
+                        self.set_focus(Focus::Content);
+                        if p.is_empty() || p.eq_ignore_ascii_case("dieser pc") {
+                            self.go(Loc::Pc, true);
+                        } else if fsys::is_dir(&p) {
+                            let d = if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p };
+                            self.go(Loc::Dir(d), true);
+                        } else if fsys::exists(&p) {
+                            ops::open(self.hwnd, &p);
+                        } else {
+                            ops::open(self.hwnd, &p); // shell: paths, URLs
+                        }
+                    }
+                    Focus::Search => {
+                        let q = self.search.string();
+                        if let (false, Some(root)) = (q.trim().is_empty(), self.current_dir().or_else(|| match &self.loc {
+                            Loc::Search { root, .. } => Some(root.clone()),
+                            _ => None,
+                        })) {
+                            self.go(Loc::Search { root, query: q.trim().to_string() }, true);
+                            self.search.set(&q);
+                        }
+                    }
+                    Focus::Rename => self.commit_rename(),
+                    Focus::Content => {}
+                },
+                _ => {
+                    if ctrl && (vk == VK_C || vk == VK_X || vk == VK_V) {
+                        let hwnd = self.hwnd;
+                        let e = self.edit_mut().unwrap();
+                        if vk == VK_V {
+                            if let Some(t) = ops::get_text(hwnd) {
+                                e.insert(&t);
+                            }
+                        } else {
+                            let s = if vk == VK_X { e.cut() } else { e.selected_text() };
+                            if !s.is_empty() {
+                                ops::set_text(hwnd, &s);
+                            }
+                        }
+                    } else {
+                        let e = self.edit_mut().unwrap();
+                        if !e.key(vk, ctrl, shift) {
+                            return false;
+                        }
+                    }
+                    if self.focus == Focus::Search {
+                        self.rebuild_view();
+                    }
+                }
+            }
+            self.caret_on = true;
+            self.inv();
+            return true;
+        }
+        // content keys
+        if matches!(self.loc, Loc::Pc) {
+            let n = self.pc.len();
+            match vk {
+                VK_RIGHT | VK_DOWN => self.pc_sel = Some(self.pc_sel.map(|i| (i + 1).min(n.saturating_sub(1))).unwrap_or(0)),
+                VK_LEFT | VK_UP => self.pc_sel = Some(self.pc_sel.map(|i| i.saturating_sub(1)).unwrap_or(0)),
+                VK_RETURN => {
+                    if let Some(i) = self.pc_sel {
+                        self.open_pc(i);
+                    }
+                }
+                VK_BACK => self.go_back(),
+                _ => return false,
+            }
+            self.inv();
+            return true;
+        }
+        let n = self.view.len();
+        let cols = if self.list_mode() { 1 } else { self.cols() };
+        let page = (((self.content().bottom - self.rows_top()) / self.s(if self.list_mode() { ROW_H } else { TILE_H })) as usize).max(1) * cols;
+        let cur = self.cursor;
+        let mv = |app: &mut App, to: usize| {
+            if n == 0 {
+                return;
+            }
+            let to = to.min(n - 1);
+            if shift {
+                app.select_range(to, ctrl);
+            } else if ctrl {
+                app.cursor = Some(to);
+            } else {
+                app.select_only(to);
+            }
+            app.ensure_visible(to);
+        };
+        match vk {
+            VK_DOWN => mv(self, cur.map(|c| c + cols).unwrap_or(0)),
+            VK_UP => mv(self, cur.map(|c| c.saturating_sub(cols)).unwrap_or(0)),
+            VK_RIGHT if cols > 1 => mv(self, cur.map(|c| c + 1).unwrap_or(0)),
+            VK_LEFT if cols > 1 => mv(self, cur.map(|c| c.saturating_sub(1)).unwrap_or(0)),
+            VK_HOME => mv(self, 0),
+            VK_END => mv(self, n.saturating_sub(1)),
+            VK_NEXT => mv(self, cur.map(|c| c + page).unwrap_or(0)),
+            VK_PRIOR => mv(self, cur.map(|c| c.saturating_sub(page)).unwrap_or(0)),
+            VK_RETURN => self.open_selection(),
+            VK_BACK => self.go_back(),
+            VK_DELETE => self.on_menu(3),
+            VK_F2 => self.start_rename(),
+            VK_ESCAPE => {
+                if !self.search.text.is_empty() {
+                    self.search.set("");
+                    self.rebuild_view();
+                } else {
+                    self.clear_sel();
+                }
+            }
+            VK_A if ctrl => self.select_all(),
+            VK_C if ctrl => self.on_menu(9),
+            VK_X if ctrl => self.on_menu(8),
+            VK_V if ctrl => self.on_menu(10),
+            VK_D if ctrl => self.on_menu(6),
+            VK_APPS => {
+                let r = self.cursor.map(|c| self.item_rect(c)).unwrap_or(self.content());
+                self.right_click(r.left + self.s(40.0), (r.top + r.bottom) / 2.0);
+            }
+            _ => return false,
+        }
+        self.inv();
+        true
+    }
+
+    pub fn char(&mut self, c: u16) {
+        if c < 32 {
+            return;
+        }
+        if let Some(e) = self.edit_mut() {
+            e.char(c);
+            self.caret_on = true;
+            if self.focus == Focus::Search {
+                self.rebuild_view();
+            }
+            self.inv();
+            return;
+        }
+        if down(VK_CONTROL) {
+            return;
+        }
+        // type-ahead: jump to the first name starting with the typed text
+        self.typed.push(char::from_u32(c as u32).unwrap_or(' '));
+        unsafe {
+            SetTimer(self.hwnd, T_TYPE, 900, None);
+        }
+        let q = self.typed.to_lowercase();
+        if let Some(v) = (0..self.view.len()).find(|&v| self.display_name(&self.items[self.view[v]]).to_lowercase().starts_with(&q)) {
+            self.select_only(v);
+            self.ensure_visible(v);
+        }
+        self.inv();
+    }
+
+    pub fn typed_timeout(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_TYPE);
+        }
+        self.typed.clear();
+    }
+
+    // ---- Scrolling ------------------------------------------------------------------------
+    pub fn wheel(&mut self, delta: f32) {
+        self.scroll_to -= delta * self.s(ROW_H) * 3.0;
+        self.clamp_scroll();
+        unsafe {
+            SetTimer(self.hwnd, T_ANIM, 12, None);
+        }
+    }
+
+    pub fn anim_tick(&mut self) {
+        let d = self.scroll_to - self.scroll;
+        if d.abs() < 0.5 {
+            self.scroll = self.scroll_to;
+            unsafe {
+                let _ = KillTimer(self.hwnd, T_ANIM);
+            }
+        } else {
+            self.scroll += d * 0.35;
+        }
+        self.inv();
+    }
+
+    // ---- Window events --------------------------------------------------------------------
+    pub fn resize(&mut self, w: u32, h: u32) {
+        self.w = w as f32;
+        self.h = h as f32;
+        self.gfx.resize(w, h);
+        self.clamp_scroll();
+        self.inv();
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.gfx = Gfx::new(scale);
+        self.icons.clear();
+        self.inv();
+    }
+
+    pub fn activate(&mut self, on: bool) {
+        self.active = on;
+        if !on {
+            menu::close_all();
+        }
+        self.inv();
+    }
+
+    pub fn settings_tick(&mut self) {
+        let stamp = crate::theme::quasar_settings_path().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        if stamp != self.settings_stamp {
+            self.settings_stamp = stamp;
+            self.reload_theme();
+        }
+    }
+
+    pub fn reload_theme(&mut self) {
+        let t = Theme::load();
+        if t.dark != self.theme.dark || t.accent_index != self.theme.accent_index {
+            self.theme = t;
+            self.inv();
+        }
+    }
+
+    pub fn devices_changed(&mut self) {
+        self.build_side();
+        if matches!(self.loc, Loc::Pc) {
+            self.start_load(false);
+        }
+        self.inv();
+    }
+
+    /// Drop target support: folder under a client point.
+    pub fn drop_target_at(&mut self, x: f32, y: f32) -> Option<String> {
+        if x < self.s(SIDE_W) {
+            for (r, i) in self.side_rows() {
+                if inside(&r, x, y) {
+                    return match self.side_target(i) {
+                        Some(Loc::Dir(p)) => Some(p),
+                        _ => None,
+                    };
+                }
+            }
+            return None;
+        }
+        if matches!(self.loc, Loc::Pc) {
+            for (i, r) in self.pc_rects.iter().enumerate() {
+                if inside(r, x, y) {
+                    return match &self.pc[i] {
+                        PcTile::Folder(_, p, _) => Some(p.clone()),
+                        PcTile::Drive(d) => Some(d.root.clone()),
+                    };
+                }
+            }
+            return None;
+        }
+        if let Some(v) = self.item_at(x, y) {
+            let it = &self.items[self.view[v]];
+            if it.dir {
+                return Some(it.path.clone());
+            }
+        }
+        if inside(&self.content(), x, y) {
+            return self.current_dir();
+        }
+        None
+    }
+
+    pub fn drop_hover(&mut self, on: bool, x: f32, y: f32) {
+        self.drop_active = on;
+        if on {
+            self.hot = self.hit(x, y);
+            self.drop_row = match self.item_at(x, y) {
+                Some(v) if self.items[self.view[v]].dir => Some(v),
+                _ => None,
+            };
+        } else {
+            self.drop_row = None;
+            self.hot = Hot::None;
+        }
+        self.inv();
+    }
+
+    /// Selects this path once its folder has loaded (start with a file argument).
+    pub fn select_after_load(&mut self, path: &str) {
+        self.pending_select = Some(path.to_string());
+    }
+
+    pub fn save_prefs(&self) {
+        // remember the view mode for the next window
+        if let Some(p) = crate::theme::quasar_settings_path() {
+            let text = std::fs::read_to_string(&p).unwrap_or_default();
+            let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with("filesMode=")).map(|l| l.to_string()).collect();
+            lines.push(format!("filesMode={}", if self.mode == Mode::Icons { 1 } else { 0 }));
+            if p.parent().map(|d| d.exists()).unwrap_or(false) {
+                let _ = std::fs::write(&p, lines.join("\n") + "\n");
+            }
+        }
+    }
+}
+
+// ---- Free drawing helpers ------------------------------------------------------------------
+fn edit_draw(g: &Gfx, e: &TextEdit, r: Rect, size: f32, t: &Theme, caret_on: bool) -> f32 {
+    let s = e.string();
+    let (a, b) = e.sel();
+    if a != b {
+        let x0 = g.caret_x(&s, size, Weight::Regular, a);
+        let x1 = g.caret_x(&s, size, Weight::Regular, b);
+        g.fill(ltrb(r.left + x0, r.top + 4.0 * g.scale, (r.left + x1).min(r.right), r.bottom - 4.0 * g.scale), with_alpha(t.accent, 0.35));
+    }
+    g.text(&s, r, size, Weight::Regular, t.text, Align::Left);
+    let cx = r.left + g.caret_x(&s, size, Weight::Regular, e.caret);
+    if caret_on && a == b {
+        g.fill(ltrb(cx, r.top + 5.0 * g.scale, cx + 1.5 * g.scale, r.bottom - 5.0 * g.scale), t.accent);
+    }
+    cx
+}
+
+fn has_assoc(ext: &str) -> bool {
+    let mut buf = [0u16; 260];
+    let mut n = buf.len() as u32;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            &HSTRING::from(format!(".{ext}")),
+            None,
+            PWSTR(buf.as_mut_ptr()),
+            &mut n,
+        )
+        .is_ok()
+    }
+}
+
+fn draw_icon(g: &Gfx, icons: &mut IconCache, assoc: &mut HashMap<String, bool>, glyphs: &HashMap<String, Glyph>, it: &Item, r: Rect, dark: bool) {
+    let px = (r.right - r.left).round() as u32;
+    if it.dir {
+        let gl = glyphs.get(&it.path.to_lowercase()).copied().unwrap_or(Glyph::None);
+        icons::folder(g, r, gl);
+        return;
+    }
+    let cat = icons::category(&it.ext);
+    let bucket = if px <= 24 { 32 } else if px <= 48 { 64 } else { 128 };
+    if cat.image {
+        let key = format!("t:{}:{bucket}", it.path);
+        if let Some(b) = icons.get(&key, &it.path, bucket.max(64), true) {
+            icons::thumbnail(g, r, &b);
+            return;
+        }
+        icons::document(g, r, &cat, None);
+        return;
+    }
+    if cat.app {
+        let key = format!("a:{}:{bucket}", it.path);
+        let b = icons.get(&key, &it.path, bucket, false);
+        icons::app_plate(g, r, b.as_ref(), dark);
+        return;
+    }
+    // Documents of apps show the app's icon on the page (like macOS document icons).
+    let plain = matches!(cat.color, 0x5856D6) || matches!(it.ext.as_str(), "txt" | "log" | "md" | "ini" | "cfg" | "") || px < 28;
+    let inner = if plain {
+        None
+    } else {
+        let known = *assoc.entry(it.ext.clone()).or_insert_with(|| has_assoc(&it.ext));
+        if known {
+            let key = format!("e:{}:64", it.ext);
+            icons.get(&key, &it.path, 64, false)
+        } else {
+            None
+        }
+    };
+    icons::document(g, r, &cat, inner.as_ref());
+}
+
+fn cmd_glyph(g: &Gfx, id: u8, cx: f32, cy: f32, c: Color) {
+    let s = |v: f32| v * g.scale;
+    let w = s(1.5);
+    match id {
+        0 => {
+            g.line(cx - s(6.0), cy, cx + s(6.0), cy, c, s(1.7));
+            g.line(cx, cy - s(6.0), cx, cy + s(6.0), c, s(1.7));
+        }
+        1 => {
+            g.stroke_circle(cx - s(3.5), cy + s(4.5), s(2.5), c, w);
+            g.stroke_circle(cx + s(3.5), cy + s(4.5), s(2.5), c, w);
+            g.line(cx - s(2.0), cy + s(2.5), cx + s(4.0), cy - s(7.0), c, w);
+            g.line(cx + s(2.0), cy + s(2.5), cx - s(4.0), cy - s(7.0), c, w);
+        }
+        2 => {
+            g.stroke_rr(ltrb(cx - s(6.0), cy - s(3.5), cx + s(2.5), cy + s(7.0)), s(2.0), c, w);
+            g.stroke_rr(ltrb(cx - s(2.5), cy - s(7.0), cx + s(6.0), cy + s(3.5)), s(2.0), c, w);
+        }
+        3 => {
+            g.stroke_rr(ltrb(cx - s(6.0), cy - s(5.5), cx + s(6.0), cy + s(7.5)), s(2.0), c, w);
+            g.fill_rr(ltrb(cx - s(3.0), cy - s(7.5), cx + s(3.0), cy - s(3.5)), s(1.2), c);
+        }
+        4 => {
+            g.line(cx - s(6.0), cy + s(6.0), cx + s(5.0), cy - s(5.0), c, s(2.4));
+            g.line(cx - s(6.5), cy + s(6.5), cx - s(4.5), cy + s(6.0), c, w);
+            g.line(cx - s(6.0), cy + s(7.5), cx + s(6.5), cy + s(7.5), c, s(1.2));
+        }
+        5 => {
+            g.line(cx - s(6.5), cy - s(5.0), cx + s(6.5), cy - s(5.0), c, w);
+            g.line(cx - s(2.5), cy - s(7.0), cx + s(2.5), cy - s(7.0), c, w);
+            g.stroke_rr(ltrb(cx - s(5.0), cy - s(5.0), cx + s(5.0), cy + s(7.5)), s(1.8), c, w);
+            g.line(cx - s(1.7), cy - s(2.0), cx - s(1.7), cy + s(4.5), c, s(1.2));
+            g.line(cx + s(1.7), cy - s(2.0), cx + s(1.7), cy + s(4.5), c, s(1.2));
+        }
+        6 => {
+            g.line(cx - s(3.0), cy - s(6.0), cx - s(3.0), cy + s(6.0), c, w);
+            g.line(cx - s(6.0), cy - s(3.0), cx - s(3.0), cy - s(6.0), c, w);
+            g.line(cx, cy - s(3.0), cx - s(3.0), cy - s(6.0), c, w);
+            g.line(cx + s(3.0), cy - s(6.0), cx + s(3.0), cy + s(6.0), c, w);
+            g.line(cx + s(6.0), cy + s(3.0), cx + s(3.0), cy + s(6.0), c, w);
+            g.line(cx, cy + s(3.0), cx + s(3.0), cy + s(6.0), c, w);
+        }
+        7 | 9 => {
+            for k in 0..3 {
+                let y = cy - s(4.5) + k as f32 * s(4.5);
+                g.fill_circle(cx - s(5.5), y, s(1.1), c);
+                g.line(cx - s(2.5), y, cx + s(6.5), y, c, w);
+            }
+        }
+        8 => {
+            g.stroke_circle(cx, cy, s(7.0), c, w);
+            g.line(cx, cy - s(0.5), cx, cy + s(4.0), c, s(1.7));
+            g.fill_circle(cx, cy - s(3.5), s(1.1), c);
+        }
+        10 => {
+            for i in 0..2 {
+                for j in 0..2 {
+                    g.stroke_rr(rect(cx - s(6.5) + i as f32 * s(7.0), cy - s(6.5) + j as f32 * s(7.0), s(6.0), s(6.0)), s(1.5), c, w);
+                }
+            }
+        }
+        _ => {}
+    }
+}

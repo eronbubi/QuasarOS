@@ -1,0 +1,19 @@
+# Build output
+/build/
+/files/target/
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.lib
+
+# Local data: logs, backups, caches, personal pictures
+/data/
+*.log
+boot-background.jpg
+
+# Editors and OS
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini

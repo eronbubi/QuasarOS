@@ -1,0 +1,258 @@
+<div align="center">
+
+<img src="docs/banner.jpg" alt="Booting QuasarOS 1.0" width="100%">
+
+# QuasarOS
+
+**Windows 11, das aussieht und sich bedient wie macOS 27.**<br>
+Liquid Glass, Menüleiste, Dock, Ampeln, Spotlight, Kontrollzentrum und ein eigener Finder in Rust.
+Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurück, wie es war.
+
+<p>
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-0078D4?style=for-the-badge&logo=windows11&logoColor=white">
+  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
+  <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-0.2.0-34C759?style=for-the-badge">
+</p>
+
+<a href="#highlights">Highlights</a> ·
+<a href="#so-sieht-es-aus">Screenshots</a> ·
+<a href="#bauen-und-starten">Bauen</a> ·
+<a href="#tastenkürzel">Tastenkürzel</a> ·
+<a href="#sicherheit-und-beenden">Sicherheit</a> ·
+<a href="#grenzen">Grenzen</a>
+
+</div>
+
+<br>
+
+<img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
+
+<br>
+
+## Highlights
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Liquid Glass
+Eigener Direct3D-11-Shader mit Lichtbrechung am Rand, Farbtrennung, Glanzkante und Fresnel.
+Live auf Dock, Menüleiste, Menüs, Spotlight und Kontrollzentrum, alle Regler in den Einstellungen.
+
+</td>
+<td width="50%" valign="top">
+
+### Menüleiste und Dock
+Logo-Menü, Name und Menüs der aktiven App, WLAN, Akku, Spotlight, Kontrollzentrum und Uhr.
+Dock mit angehefteten und laufenden Apps, Hüpfen beim Start, Punkten, Tooltips und Rechtsklick-Menü.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Ampeln statt `– □ ×`
+Klassische Titelleisten bekommen eine Mac-Leiste. Apps mit eigener Titelleiste (Explorer, Chrome,
+Brave, VS Code, ...) behalten ihr Layout, nur ihre Knöpfe werden zu Ampeln in der Farbe der Leiste.
+
+</td>
+<td valign="top">
+
+### Dateien, ein Finder in Rust
+Schneller eigener Dateimanager: Mac-Ordner und -Dateisymbole, Vorschauen, Liste und Symbole,
+Suchen, Umbenennen, Drag & Drop, Papierkorb mit Rückgängig. Explorer-Fenster öffnen sich hier.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### Spotlight, Apps, Mission Control
+Alt+Leertaste sucht Apps, Dateien, Einstellungen und rechnet. Die Win-Taste öffnet das App-Raster,
+Win+Tab zeigt alle Fenster als Live-Vorschau.
+
+</td>
+<td valign="top">
+
+### Startbildschirm
+„Booting QuasarOS 1.0“ als Glasröhren-Schreibschrift, die sich ins Bild schreibt, während Windows
+hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
+
+</td>
+</tr>
+</table>
+
+## So sieht es aus
+
+<table>
+<tr>
+<td width="50%"><img src="docs/settings.png" alt="QuasarOS-Einstellungen"></td>
+<td width="50%"><img src="docs/files.png" alt="Dateimanager Dateien"></td>
+</tr>
+<tr>
+<td align="center"><b>QuasarOS-Einstellungen</b><br><sub>Im Stil der macOS-Systemeinstellungen, jede Änderung gilt sofort</sub></td>
+<td align="center"><b>Dateien</b><br><sub>Eigener Dateimanager in Rust mit Mac-Symbolen</sub></td>
+</tr>
+</table>
+
+<img src="docs/boot-screen.jpg" alt="Startbildschirm mit gezeichneter Stadt" width="100%">
+<p align="center"><sub>Der Startbildschirm. Ohne eigenes Foto zeichnet QuasarOS eine Stadt bei Nacht; mit
+<code>boot-background.jpg</code> im Datenordner wird stattdessen das eigene Foto verwendet.</sub></p>
+
+## Alle Funktionen
+
+<details>
+<summary><b>Funktionen im Detail</b></summary>
+
+<br>
+
+| Bereich | Was QuasarOS macht |
+|---|---|
+| Liquid Glass | Eigener GPU-Shader (Direct3D 11): Lichtbrechung am Rand, Farbtrennung, Glanzkante, Fresnel. Varianten „klar" (Dock, Knöpfe) und „regular" (Menüs, Spotlight). |
+| Menüleiste | Logo-Menü (Über diesen PC, Systemeinstellungen, Ruhezustand, Neustart, Ausschalten, Sperren, Abmelden), Name der aktiven App, echte App-Menüs (wenn das Programm eine klassische Menüleiste hat), sonst Ablage/Bearbeiten/Darstellung/Fenster/Hilfe. Rechts: WLAN, Akku, Spotlight, Kontrollzentrum, Uhr. Schrift wechselt hell/dunkel je nach Hintergrund. |
+| Dock | Angeheftete Apps (beim ersten Start aus der Windows-Taskleiste übernommen), laufende Apps mit Punkt, Hüpfen beim Start, Glas-Tooltips, Rechtsklick-Menü (Fenster, Im Dock behalten, Beenden), Apps, Downloads, Papierkorb. |
+| Titelleisten | Über normale Windows-Titelleisten wird eine Mac-Leiste gelegt: rote, gelbe und grüne Knöpfe links, Titel in der Mitte. Ziehen, Doppelklick (Zoomen) und Rechtsklick (Systemmenü) funktionieren. Apps mit eigener Titelleiste (Explorer, Chrome, Edge, Brave, Claude, VS Code, Einstellungen, …) behalten ihr Layout; nur ihre Knöpfe `– □ ×` werden durch Ampeln in der Farbe der Titelleiste ersetzt. Die Knöpfe findet QuasarOS über UI Automation. |
+| Dateien | Eigener Dateimanager (Rust, `QuasarFiles.exe`): Aufbau wie der Windows-Explorer (Pfadleiste, Befehlsleiste, Navigationsbereich, Detailliste, Statusleiste), Farben und Symbole wie im macOS-Finder. Ordner als blaue Mac-Ordner (Schreibtisch, Downloads usw. mit Symbol), Dateien als weisse Seiten mit Typ-Etikett und App-Symbol, Bildvorschauen, Laufwerke mit Füllstand. Liste und Symbole, Sortieren, Suchen (Filter und Enter für Unterordner), Umbenennen direkt im Namen, Kopieren/Ausschneiden/Einsetzen, Papierkorb mit Rückgängig, Drag & Drop, Öffnen mit, Informationen, Windows-Kontextmenü unter „Weitere Optionen“. Dock, Downloads, Schreibtisch-Ordner und neue Explorer-Fenster öffnen sich in „Dateien“ (abschaltbar). |
+| Schreibtisch | Rechtsklick auf den Schreibtisch öffnet ein macOS-Menü: Neuer Ordner (an der Klickstelle, gleich zum Umbenennen), Informationen, Objekt einsetzen, Hintergrundbild ändern, Sortieren nach, Aufräumen, Aufräumen nach, Darstellungsoptionen. Auf Symbolen: Öffnen, Öffnen mit, In den Papierkorb legen, Informationen, Umbenennen, Duplizieren, Alias erzeugen, Kopieren, Weitere Optionen (Windows-Menü). Alt+Rechtsklick zeigt immer das Windows-Menü. |
+| Spotlight | Alt+Leertaste: Apps, Dateien (Schreibtisch, Dokumente, Downloads, Bilder, Musik, Videos), Systemeinstellungen, Rechner, Websuche. |
+| Apps | Win-Taste: App-Raster über unscharfem Desktop mit Suche und Seiten. |
+| Mission Control | Win+Tab: alle Fenster als Live-Vorschau nebeneinander. |
+| Kontrollzentrum | WLAN/Ethernet, Bluetooth, Fokus, Hell/Dunkel, Bildschirmhelligkeit (DDC/CI, wenn der Monitor es kann), Lautstärke, „Wird gespielt" mit Zurück/Play/Weiter. |
+| Bildschirmfotos | Win+Shift+3 (ganzer Bildschirm), Win+Shift+4 (Bereich). Dateien landen auf dem Schreibtisch („Bildschirmfoto … um …"). |
+| Aussehen | Mac-Mauszeiger (nur für die Sitzung), eigenes Hintergrundbild im macOS-27-Stil, optional Sperrbildschirm-Bild. |
+
+</details>
+
+## Bauen und starten
+
+Voraussetzung: Visual Studio 2022 Build Tools mit C++ und Windows 10/11 SDK, für „Dateien“ zusätzlich
+Rust (stable, MSVC). `build.cmd` baut beides; ohne `cargo` entsteht nur `QuasarOS.exe`.
+
+```bat
+git clone https://github.com/eronbubi/QuasarOS.git
+cd QuasarOS
+build.cmd
+build\QuasarOS.exe
+```
+
+Ergebnis: `build\QuasarOS.exe` und `build\QuasarFiles.exe`, je eine Datei ohne Laufzeit-Abhängigkeiten.
+`QuasarFiles.exe [Ordner oder Datei]` startet den Dateimanager auch allein (ohne Argument: „Dieser PC“).
+
+Daten liegen in `%LOCALAPPDATA%\QuasarOS`. Liegt eine Datei `portable.flag` neben der exe, nutzt QuasarOS
+stattdessen den Ordner `data` neben der exe.
+
+## Tastenkürzel
+
+| Taste | Aktion |
+|---|---|
+| Win (allein) | Apps |
+| Alt+Leertaste | Spotlight |
+| Win+Tab | Mission Control |
+| Win+Shift+3 / Win+Shift+4 | Bildschirmfoto ganz / Bereich |
+| Alt+Rechtsklick auf den Schreibtisch | Windows-Kontextmenü statt Mac-Menü |
+| Strg+Alt+Shift+Q | QuasarOS sofort beenden (Notausgang, funktioniert immer) |
+
+<details>
+<summary><b>Tastenkürzel in „Dateien“</b></summary>
+
+<br>
+
+| Taste | Aktion |
+|---|---|
+| Enter / Doppelklick | Öffnen |
+| Rücktaste, Alt+Links / Alt+Rechts | Zurück / Vor |
+| Alt+Oben | Übergeordneter Ordner |
+| F2 oder langsamer zweiter Klick | Umbenennen |
+| Entf / Shift+Entf | Papierkorb / endgültig löschen (mit Rückfrage) |
+| Strg+C / X / V | Kopieren / Ausschneiden / Einsetzen |
+| Strg+Shift+N | Neuer Ordner |
+| Strg+F, Strg+L | Suchen, Pfad eingeben |
+| Strg+1 / Strg+2 | Symbole / Liste |
+| Strg+N, Strg+W | Neues Fenster, Fenster schließen |
+| Alt+Enter | Informationen |
+
+</details>
+
+## Einstellungen
+
+„QuasarOS-Einstellungen“ öffnet sich über das Logo-Menü, den Rechtsklick auf den Schreibtisch, das
+Tray-Symbol oder `QuasarOS.exe --settings`. Die App erscheint im Dock und in Alt+Tab.
+
+| Seite | Inhalt |
+|---|---|
+| Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, QuasarOS beenden |
+| Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, Mac-Mauszeiger |
+| Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Standard wiederherstellen |
+| Schreibtisch & Dock | Mac-Rechtsklickmenü, Symbolgröße, Symbole ein/aus, Hüpfen beim Öffnen, Punkte unter offenen Apps |
+| Menüleiste | Uhr mit Wochentag, Datum, Sekunden |
+| Hintergrundbild | QuasarOS-Bild oder eigenes Windows-Bild |
+| Sperrbildschirm | QuasarOS-Bild auf dem Sperrbildschirm (aus, wenn vorher Windows-Blickpunkt lief). Danach einmal mit Win+L sperren: Windows legt seine Kopie für den Bildschirm vor der Anmeldung erst an, wenn der Sperrbildschirm einmal angezeigt wurde. |
+| Tastatur | Übersicht aller Kurzbefehle |
+
+Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten beim nächsten Start.
+
+## Sicherheit und Beenden
+
+* Beenden über das Logo-Menü („QuasarOS beenden“), über **Strg+Alt+Shift+Q** oder über das Tray-Symbol.
+* Vor jeder Änderung an Windows wird der alte Zustand in `backup.ini` gespeichert: Taskleisten-Modus,
+  reservierter Bildschirmbereich, Hintergrundbild, Mauszeiger und, falls aktiviert, das Sperrbildschirm-Bild.
+* Ein zweiter Prozess (Watchdog) stellt alles wieder her, falls QuasarOS abstürzt oder hart beendet wird.
+  Findet QuasarOS beim Start noch ein `backup.ini` von einem früheren Absturz, stellt es zuerst wieder her.
+* Es werden keine Systemdateien verändert und kein Code in fremde Programme geladen.
+* Beim Abmelden oder Herunterfahren kommen Taskleiste, Bildschirmbereich und Mauszeiger zurück.
+  Ist „Bei der Anmeldung starten“ an, bleiben Hintergrund- und Sperrbildschirm-Bild im Mac-Look, damit
+  schon vor dem Start von QuasarOS alles passt. Beim normalen Beenden kommt immer alles zurück.
+
+## Grenzen
+
+* **Sperrbildschirm und Anmeldung** laufen auf einem geschützten Windows-Desktop. Dort darf keine App
+  zeichnen. Änderbar ist nur das Bild; Uhr, Schrift und Passwortfeld bleiben von Windows.
+* **Boot-Logo** bleibt das Windows-Logo.
+* **Apps mit eigener Titelleiste** bekommen die Ampeln an der Stelle ihrer Windows-Knöpfe (rechts oben),
+  weil links ihre eigenen Inhalte liegen (Tabs, Menüs). Apps, die ihre Knöpfe nicht über UI Automation
+  melden oder sie in Webinhalt zeichnen (z. B. Discord), behalten ihre eigenen Knöpfe.
+* **Explorer-Farben**: Das Innere fremder Fenster (Explorer-Liste, Seitenleiste) kann ohne Code-Injektion
+  nicht umgefärbt werden; QuasarOS lädt keinen Code in fremde Programme.
+* **Programme mit Administratorrechten** bekommen keine Mac-Titelleiste (Windows blockiert Eingaben dorthin).
+* **Bildschirmaufnahmen anderer Programme** (Snipping Tool, OBS) zeigen Dock, Menüleiste und Menüs nicht,
+  weil diese Ebenen vom Capture ausgeschlossen sind (sonst würde das Glas sich selbst spiegeln). Die
+  eigenen Bildschirmfotos (Win+Shift+3/4) enthalten alles.
+* **Kopiergeschützte Videos** (z. B. Netflix im Browser) erscheinen hinter dem Glas schwarz.
+* **Nur der Hauptbildschirm** bekommt Menüleiste und Dock.
+* Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
+  Compositor.
+
+## Für Entwickler
+
+<details>
+<summary><b>Entwickler-Schalter</b></summary>
+
+<br>
+
+| Schalter | Wirkung |
+|---|---|
+| `--test` | Keine Änderungen an Windows (Taskleiste, Wallpaper, Zeiger bleiben) |
+| `--settings` / `--settings-page <id>` | Nur die Einstellungen (ohne Shell); läuft QuasarOS schon, öffnen sie sich dort |
+| `--snapshot <png> --snapshot-delay <s> --exit-after-snapshot` | Selbsttest-Bildschirmfoto inklusive QuasarOS-Ebenen |
+| `--open spotlight\|apps\|mission\|control\|menu<N>\|settings[:id]\|deskmenu[:x,y]` | Öffnet eine Ansicht automatisch (Selbsttest) |
+| `--set name=wert` | Überschreibt einen Glas-Parameter |
+| `--no-exclude` | Ebenen nicht vom Bildschirm-Capture ausschließen (Diagnose) |
+| `--hello-test <s>` | Zeigt den Startbildschirm für s Sekunden |
+| `--hello-png <datei>` | Speichert den fertigen Startbildschirm als Bild |
+| `--hello-font <name>`, `--hello-skew <grad>`, `--hello-look <röhre> <milchig> <höhe>` | Schrift, Neigung und Glas des Startbildschirms ausprobieren |
+
+`tools\snap.ps1` startet einen Selbsttest und schneidet einen Bildausschnitt zu. `tools\shotfiles.ps1`
+öffnet „Dateien“ kurz und speichert ein Bildschirmfoto davon.
+
+</details>
+
+## Hinweise
+
+* QuasarOS ist ein unabhängiges Projekt und steht in keiner Verbindung zu Apple oder Microsoft.
+  macOS ist eine Marke von Apple Inc., Windows eine Marke von Microsoft.
+* Alle Grafiken, Symbole und Hintergründe in QuasarOS sind selbst gezeichnet. Es werden keine Apple-Grafiken
+  und nicht die Schrift SF Pro mitgeliefert; ist SF Pro oder Inter installiert, wird sie verwendet, sonst
+  Segoe UI Variable.
+* Die exe ist nicht signiert, deshalb können SmartScreen und Virenscanner beim ersten Start warnen.

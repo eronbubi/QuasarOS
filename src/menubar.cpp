@@ -1,0 +1,539 @@
+// QuasarOS - the menu bar.
+#include "menubar.h"
+#include <thread>
+#include <atomic>
+#include "capture.h"
+#include <wlanapi.h>
+#include <powrprof.h>
+#define SECURITY_WIN32
+#include <security.h>
+#pragma comment(lib, "secur32.lib")
+
+#pragma comment(lib, "wlanapi.lib")
+#pragma comment(lib, "powrprof.lib")
+
+namespace q {
+
+MenuBar* menubar = nullptr;
+
+// ---- helpers ------------------------------------------------------------
+static std::wstring StripAmp(const std::wstring& s) {
+    std::wstring r;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == L'&') {
+            if (i + 1 < s.size() && s[i + 1] == L'&') { r += L'&'; ++i; }
+            continue;
+        }
+        r += s[i];
+    }
+    return r;
+}
+
+static std::wstring MacShortcut(std::wstring s) {
+    auto rep = [&](const wchar_t* a, const wchar_t* b) {
+        size_t p;
+        while ((p = s.find(a)) != std::wstring::npos) s.replace(p, wcslen(a), b);
+    };
+    rep(L"Strg+", L"\u2303"); rep(L"Ctrl+", L"\u2303"); rep(L"STRG+", L"\u2303"); rep(L"CTRL+", L"\u2303");
+    rep(L"Umschalt+", L"\u21E7"); rep(L"Shift+", L"\u21E7"); rep(L"UMSCHALT+", L"\u21E7"); rep(L"SHIFT+", L"\u21E7");
+    rep(L"Alt+", L"\u2325"); rep(L"ALT+", L"\u2325");
+    rep(L"Entf", L"\u2326"); rep(L"Del", L"\u2326");
+    return s;
+}
+
+static std::vector<MenuItem> ReadHMenu(HWND owner, HMENU m, int depth) {
+    std::vector<MenuItem> out;
+    SendMessageTimeoutW(owner, WM_INITMENUPOPUP, (WPARAM)m, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, nullptr);
+    int n = GetMenuItemCount(m);
+    for (int i = 0; i < n && i < 80; ++i) {
+        wchar_t buf[300] = {};
+        MENUITEMINFOW mi{sizeof(mi)};
+        mi.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING;
+        mi.dwTypeData = buf;
+        mi.cch = 299;
+        if (!GetMenuItemInfoW(m, i, TRUE, &mi)) continue;
+        if (mi.fType & MFT_SEPARATOR) {
+            if (!out.empty() && !out.back().separator) out.push_back(MenuItem::Sep());
+            continue;
+        }
+        std::wstring t = buf;
+        if (t.empty()) continue;   // owner-drawn without text
+        MenuItem it;
+        size_t tab = t.find(L'\t');
+        if (tab != std::wstring::npos) { it.shortcut = MacShortcut(t.substr(tab + 1)); t = t.substr(0, tab); }
+        it.text = StripAmp(t);
+        it.disabled = (mi.fState & MFS_DISABLED) != 0;
+        it.checked = (mi.fState & MFS_CHECKED) != 0;
+        if (mi.hSubMenu) {
+            if (depth < 3) it.sub = ReadHMenu(owner, mi.hSubMenu, depth + 1);
+            if (it.sub.empty()) it.disabled = true;
+        } else {
+            UINT id = mi.wID;
+            it.action = [owner, id] {
+                apps::ForceForeground(owner);
+                PostMessageW(owner, WM_COMMAND, MAKEWPARAM(id, 0), 0);
+            };
+        }
+        out.push_back(std::move(it));
+    }
+    while (!out.empty() && out.back().separator) out.pop_back();
+    return out;
+}
+
+static MenuItem Act(const std::wstring& text, const std::wstring& sc, std::function<void()> f, bool disabled = false) {
+    MenuItem m;
+    m.text = text;
+    m.shortcut = sc;
+    m.action = std::move(f);
+    m.disabled = disabled;
+    return m;
+}
+
+static std::function<void()> Keys(std::initializer_list<WORD> k) {
+    std::vector<WORD> v(k);
+    return [v] {
+        // re-expand into an initializer list equivalent
+        INPUT in[8]{};
+        int n = 0;
+        if (focus.hwnd && GetForegroundWindow() != focus.hwnd) apps::ForceForeground(focus.hwnd);
+        for (WORD w : v) { in[n].type = INPUT_KEYBOARD; in[n].ki.wVk = w; ++n; }
+        for (auto it = v.rbegin(); it != v.rend(); ++it) { in[n].type = INPUT_KEYBOARD; in[n].ki.wVk = *it; in[n].ki.dwFlags = KEYEVENTF_KEYUP; ++n; }
+        SendInput(n, in, sizeof(INPUT));
+    };
+}
+
+static bool Confirm(const wchar_t* text) {
+    return MessageBoxW(nullptr, text, L"QuasarOS", MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDOK;
+}
+
+static void RunCmd(const std::wstring& cmd) {
+    STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring c = cmd;
+    if (CreateProcessW(nullptr, c.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+static std::wstring UserName() {
+    wchar_t b[256];
+    ULONG n = 256;
+    if (GetUserNameExW(NameDisplay, b, &n) && b[0]) return b;
+    DWORD m = 256;
+    if (GetUserNameW(b, &m)) return b;
+    return L"";
+}
+
+// ---- MenuBar ------------------------------------------------------------
+static bool g_clockWeekday = true, g_clockDate = true, g_clockSeconds = false;
+
+void MenuBar::applySettings() {
+    g_clockWeekday = SettingI(L"clockWeekday", 1) != 0;
+    g_clockDate = SettingI(L"clockDate", 1) != 0;
+    g_clockSeconds = SettingI(L"clockSeconds", 0) != 0;
+    tick();
+    layout();
+    invalidate();
+}
+
+bool MenuBar::init() {
+    if (!create(L"QuasarOS Menu Bar", false)) return false;
+    g_clockWeekday = SettingI(L"clockWeekday", 1) != 0;
+    g_clockDate = SettingI(L"clockDate", 1) != 0;
+    g_clockSeconds = SettingI(L"clockSeconds", 0) != 0;
+    RECT m = g.monitor;
+    setBounds(m.left, m.top, m.right - m.left, barHeight());
+    clock_ = clockText();
+    tick();
+    focusChanged();
+    show(true);
+    return true;
+}
+
+std::wstring MenuBar::clockText() const { return ClockText(g_clockWeekday, g_clockDate, g_clockSeconds); }
+
+std::wstring ClockText(bool g_clockWeekday, bool g_clockDate, bool g_clockSeconds) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t d[32] = {}, mo[32] = {}, t[32] = {};
+    const wchar_t* loc = g.german ? L"de-DE" : LOCALE_NAME_USER_DEFAULT;
+    GetDateFormatEx(loc, 0, &st, L"ddd", d, 32, nullptr);
+    GetDateFormatEx(loc, 0, &st, L"MMM", mo, 32, nullptr);
+    std::wstring ms = mo;
+    while (!ms.empty() && ms.back() == L'.') ms.pop_back();
+    std::wstring out, time;
+    wchar_t buf[64];
+    if (g.german) {
+        std::wstring ds = d;
+        while (!ds.empty() && ds.back() == L'.') ds.pop_back();
+        if (g_clockWeekday) out += ds + L".";
+        if (g_clockDate) {
+            swprintf_s(buf, L"%d. %s.", st.wDay, ms.c_str());
+            out += (out.empty() ? L"" : L" ") + std::wstring(buf);
+        }
+        if (g_clockSeconds) swprintf_s(buf, L"%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
+        else swprintf_s(buf, L"%02d:%02d", st.wHour, st.wMinute);
+        time = buf;
+    } else {
+        if (g_clockWeekday) out += d;
+        if (g_clockDate) {
+            swprintf_s(buf, L"%s %d", ms.c_str(), st.wDay);
+            out += (out.empty() ? L"" : L" ") + std::wstring(buf);
+        }
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, g_clockSeconds ? 0 : TIME_NOSECONDS, &st, nullptr, t, 32);
+        time = t;
+    }
+    return out.empty() ? time : out + L"  " + time;
+}
+
+static std::atomic<bool> g_wifiOn{false};
+static std::atomic<int> g_wifiBars{3};
+
+static void PollWifi() {
+    bool wifi = false;
+    int bars = 3;
+    HANDLE wh = nullptr;
+    DWORD ver = 0;
+    if (WlanOpenHandle(2, nullptr, &ver, &wh) == ERROR_SUCCESS) {
+        PWLAN_INTERFACE_INFO_LIST list = nullptr;
+        if (WlanEnumInterfaces(wh, nullptr, &list) == ERROR_SUCCESS && list) {
+            for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
+                if (list->InterfaceInfo[i].isState == wlan_interface_state_connected) {
+                    wifi = true;
+                    PWLAN_CONNECTION_ATTRIBUTES ca = nullptr;
+                    DWORD sz = 0;
+                    if (WlanQueryInterface(wh, &list->InterfaceInfo[i].InterfaceGuid, wlan_intf_opcode_current_connection,
+                                           nullptr, &sz, (PVOID*)&ca, nullptr) == ERROR_SUCCESS && ca) {
+                        ULONG q = ca->wlanAssociationAttributes.wlanSignalQuality;
+                        bars = q > 66 ? 3 : q > 33 ? 2 : 1;
+                        WlanFreeMemory(ca);
+                    }
+                }
+            }
+            WlanFreeMemory(list);
+        }
+        WlanCloseHandle(wh, nullptr);
+    }
+    g_wifiOn = wifi;
+    g_wifiBars = bars;
+}
+
+void MenuBar::tick() {
+    static bool started = false;
+    if (!started) {
+        started = true;
+        std::thread([] {
+            SetThreadDescription(GetCurrentThread(), L"QuasarOS Wi-Fi");
+            for (;;) { PollWifi(); Sleep(2000); }
+        }).detach();
+    }
+    std::wstring c = clockText();
+    bool wifi = g_wifiOn;
+    int bars = g_wifiBars;
+    SYSTEM_POWER_STATUS ps{};
+    bool bat = GetSystemPowerStatus(&ps) && ps.BatteryFlag != 128 && ps.BatteryFlag != 255;
+    float lvl = ps.BatteryLifePercent <= 100 ? ps.BatteryLifePercent / 100.0f : 1.0f;
+    bool chg = ps.ACLineStatus == 1;
+    bool changed = c != clock_ || wifi != wifi_ || bat != battery_ || bars != wifiBars_ || std::fabs(lvl - batteryLevel_) > 0.005f || chg != charging_;
+    clock_ = c; wifi_ = wifi; battery_ = bat; wifiBars_ = bars; batteryLevel_ = lvl; charging_ = chg;
+    if (changed) { layout(); invalidate(); }
+}
+
+void MenuBar::focusChanged() {
+    menuTitles_.clear();
+    appMenu_ = nullptr;
+    if (focus.hwnd && !focus.desktop) {
+        HMENU m = GetMenu(focus.hwnd);
+        if (m && IsMenu(m)) {
+            int n = GetMenuItemCount(m);
+            for (int i = 0; i < n && i < 16; ++i) {
+                wchar_t buf[128] = {};
+                MENUITEMINFOW mi{sizeof(mi)};
+                mi.fMask = MIIM_STRING | MIIM_FTYPE | MIIM_SUBMENU;
+                mi.dwTypeData = buf;
+                mi.cch = 127;
+                if (GetMenuItemInfoW(m, i, TRUE, &mi) && buf[0] && mi.hSubMenu) menuTitles_.push_back(StripAmp(buf));
+            }
+            if (!menuTitles_.empty()) appMenu_ = m;
+        }
+    }
+    if (!appMenu_) {
+        bool explorer = focus.desktop || focus.key == L"microsoft.windows.explorer";
+        menuTitles_ = {T(L"Ablage", L"File"), T(L"Bearbeiten", L"Edit"), T(L"Darstellung", L"View")};
+        if (explorer) menuTitles_.push_back(T(L"Gehe zu", L"Go"));
+        menuTitles_.push_back(T(L"Fenster", L"Window"));
+        menuTitles_.push_back(T(L"Hilfe", L"Help"));
+    }
+    if (popup_.isOpen()) popup_.close();
+    layout();
+    invalidate();
+}
+
+void MenuBar::layout() {
+    items_.clear();
+    float hgt = (float)barHeight();
+    float xx = S(10);
+    auto add = [&](Kind k, int id, const std::wstring& text, float wdt) {
+        Item it{k, id, text, D2D1::RectF(xx, 0, xx + wdt, hgt)};
+        items_.push_back(it);
+        xx += wdt;
+    };
+    add(kLogo, 0, L"", S(34));
+    std::wstring app = focus.desktop ? T(L"Explorer", L"Explorer") : focus.name;
+    add(kApp, 0, app, MeasureText(app, Font(S(13), Weight::Bold)).width + S(20));
+    for (int i = 0; i < (int)menuTitles_.size(); ++i)
+        add(kMenu, i, menuTitles_[i], MeasureText(menuTitles_[i], Font(S(13))).width + S(20));
+    // Right side, laid out from the right edge.
+    float rx = (float)w - S(10);
+    std::vector<Item> right;
+    auto addR = [&](int id, const std::wstring& text, float wdt) {
+        right.push_back({kStatus, id, text, D2D1::RectF(rx - wdt, 0, rx, hgt)});
+        rx -= wdt;
+    };
+    addR(sClock, clock_, MeasureText(clock_, Font(S(13))).width + S(18));
+    addR(sControl, L"", S(36));
+    addR(sSearch, L"", S(34));
+    if (battery_) addR(sBattery, L"", S(40));
+    if (wifi_) addR(sWifi, L"", S(36));
+    for (auto it = right.rbegin(); it != right.rend(); ++it) items_.push_back(*it);
+}
+
+int MenuBar::itemAt(float px) const {
+    for (int i = 0; i < (int)items_.size(); ++i)
+        if (px >= items_[i].r.left && px < items_[i].r.right) return i;
+    return -1;
+}
+
+void MenuBar::update(float) {
+    RECT r{x, y, x + w, y + h};
+    float l = capture.luma(r);
+    if (l >= 0) {
+        bool dark = darkText_;
+        if (l > 0.62f) dark = true;
+        else if (l < 0.48f) dark = false;
+        if (dark != darkText_) { darkText_ = dark; invalidate(); }
+    }
+}
+
+void MenuBar::draw(ID2D1DeviceContext* dc) {
+    D2D1_COLOR_F fg = darkText_ ? Rgba(0, 0, 0, 0.88f) : Rgba(1, 1, 1, 0.96f);
+    for (int i = 0; i < (int)items_.size(); ++i) {
+        auto& it = items_[i];
+        bool active = (i == open_);
+        if (active) {
+            D2D1_ROUNDED_RECT rr{D2D1::RectF(it.r.left + S(1), S(3), it.r.right - S(1), (float)h - S(3)), S(7), S(7)};
+            dc->FillRoundedRectangle(rr, Brush(dc, darkText_ ? Rgba(0, 0, 0, 0.12f) : Rgba(1, 1, 1, 0.24f)));
+        }
+        float cx = (it.r.left + it.r.right) / 2, cy = (float)h / 2;
+        switch (it.kind) {
+        case kLogo: glyph::Logo(dc, cx, cy, S(15), fg); break;
+        case kApp: DrawText(dc, it.text, Font(S(13), Weight::Bold, true), it.r, fg); break;
+        case kMenu: DrawText(dc, it.text, Font(S(13), Weight::Regular, true), it.r, fg); break;
+        case kStatus:
+            switch (it.id) {
+            case sClock:
+                clockRect = it.r;
+                clockColor = fg;
+                if (!hideClock) DrawText(dc, it.text, Font(S(13), Weight::Regular, true), it.r, fg);
+                break;
+            case sControl: glyph::ControlCenter(dc, cx, cy, S(16), fg); break;
+            case sSearch: glyph::Search(dc, cx, cy, S(15), fg); break;
+            case sWifi: glyph::Wifi(dc, cx, cy, S(17), fg, wifiBars_); break;
+            case sBattery: glyph::Battery(dc, cx, cy, S(18), fg, batteryLevel_, charging_); break;
+            }
+            break;
+        }
+    }
+}
+
+std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
+    std::vector<MenuItem> m;
+    std::wstring app = focus.desktop ? std::wstring(T(L"Explorer", L"Explorer")) : focus.name;
+    if (it.kind == kLogo) {
+        m.push_back(Act(T(L"Über diesen PC", L"About This PC"), L"", [] { apps::Open(L"ms-settings:about"); }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(T(L"Systemeinstellungen …", L"System Settings…"), L"", [] { apps::Open(L"ms-settings:"); }));
+        m.push_back(Act(T(L"QuasarOS-Einstellungen …", L"QuasarOS Settings…"), L"", [] { OpenSettings(); }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(T(L"Sofort beenden …", L"Force Quit…"), ShortcutLabel(true, true, false, L"\u238B"), [] { apps::Open(L"taskmgr.exe"); }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(T(L"Ruhezustand", L"Sleep"), L"", [] { SetSuspendState(FALSE, FALSE, FALSE); }));
+        m.push_back(Act(T(L"Neustart …", L"Restart…"), L"", [] {
+            if (Confirm(T(L"Möchtest du den Computer jetzt neu starten?", L"Restart the computer now?"))) RunCmd(L"shutdown.exe /r /t 0");
+        }));
+        m.push_back(Act(T(L"Ausschalten …", L"Shut Down…"), L"", [] {
+            if (Confirm(T(L"Möchtest du den Computer jetzt ausschalten?", L"Shut down the computer now?"))) RunCmd(L"shutdown.exe /s /t 0");
+        }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(T(L"Bildschirm sperren", L"Lock Screen"), L"", [] { LockWorkStation(); }));
+        std::wstring un = UserName();
+        m.push_back(Act(std::wstring(T(L"", L"Log Out ")) + un + T(L" abmelden …", L"…"), L"", [] {
+            if (Confirm(T(L"Möchtest du dich jetzt abmelden? Nicht gesicherte Arbeit geht verloren.",
+                          L"Log out now? Unsaved work will be lost.")))
+                ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
+        }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(T(L"QuasarOS beenden", L"Quit QuasarOS"), ShortcutLabel(true, true, true, L"Q"), [] { QuitQuasar(); }));
+        return m;
+    }
+    if (it.kind == kApp && focus.key == L"quasaros.settings") {
+        m.push_back(Act(T(L"Über QuasarOS", L"About QuasarOS"), L"", [] { OpenSettings(L"general"); }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(app + T(L" ausblenden", L" Hide"), ShortcutLabel(true, false, false, L"H"), [] {
+            if (HWND h = SettingsWindow()) ShowWindow(h, SW_MINIMIZE);
+        }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(app + T(L" beenden", L" Quit"), ShortcutLabel(true, false, false, L"W"), [] { CloseSettings(); }));
+        return m;
+    }
+    if (it.kind == kApp) {
+        std::wstring key = focus.key;
+        HWND fh = focus.hwnd;
+        m.push_back(Act(std::wstring(T(L"Über ", L"About ")) + app, L"", [fh] {
+            std::wstring exe = GetWindowExePath(fh);
+            if (!exe.empty()) {
+                SHELLEXECUTEINFOW si{sizeof(si)};
+                si.fMask = SEE_MASK_INVOKEIDLIST;
+                si.lpVerb = L"properties";
+                si.lpFile = exe.c_str();
+                si.nShow = SW_SHOW;
+                ShellExecuteExW(&si);
+            }
+        }, focus.desktop));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(app + T(L" ausblenden", L" Hide"), ShortcutLabel(true, false, false, L"H"), [key] {
+            for (auto& w : apps::Windows()) if (w.key == key) ShowWindow(w.hwnd, SW_MINIMIZE);
+        }, focus.desktop));
+        m.push_back(Act(T(L"Andere ausblenden", L"Hide Others"), ShortcutLabel(true, false, true, L"H"), [key] {
+            for (auto& w : apps::Windows()) if (w.key != key) ShowWindow(w.hwnd, SW_MINIMIZE);
+        }));
+        m.push_back(Act(T(L"Alle einblenden", L"Show All"), L"", [] {
+            for (auto& w : apps::Windows()) if (w.minimized) ShowWindow(w.hwnd, SW_RESTORE);
+        }));
+        m.push_back(MenuItem::Sep());
+        m.push_back(Act(app + T(L" beenden", L" Quit"), ShortcutLabel(false, false, true, L"F4"), [key] { apps::CloseApp(key); },
+                        focus.desktop));
+        return m;
+    }
+    if (it.kind == kMenu) {
+        if (appMenu_ && focus.hwnd) {
+            HMENU sub = GetSubMenu(appMenu_, it.id);
+            if (sub) return ReadHMenu(focus.hwnd, sub, 0);
+            return m;
+        }
+        const std::wstring& t = menuTitles_[it.id];
+        bool explorer = focus.desktop || focus.key == L"microsoft.windows.explorer";
+        if (t == T(L"Ablage", L"File")) {
+            m.push_back(Act(explorer ? T(L"Neues Fenster", L"New Window") : T(L"Neu", L"New"), ShortcutLabel(true, false, false, L"N"),
+                            explorer ? std::function<void()>([] { apps::Open(L"explorer.exe"); }) : Keys({VK_CONTROL, 'N'})));
+            if (explorer) m.push_back(Act(T(L"Neuer Ordner", L"New Folder"), ShortcutLabel(true, true, false, L"N"), Keys({VK_CONTROL, VK_SHIFT, 'N'}), focus.desktop));
+            else m.push_back(Act(T(L"Öffnen …", L"Open…"), ShortcutLabel(true, false, false, L"O"), Keys({VK_CONTROL, 'O'})));
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Fenster schließen", L"Close Window"), ShortcutLabel(true, false, false, L"W"), Keys({VK_CONTROL, 'W'}), focus.desktop));
+            if (!explorer) {
+                m.push_back(Act(T(L"Sichern", L"Save"), ShortcutLabel(true, false, false, L"S"), Keys({VK_CONTROL, 'S'})));
+                m.push_back(MenuItem::Sep());
+                m.push_back(Act(T(L"Drucken …", L"Print…"), ShortcutLabel(true, false, false, L"P"), Keys({VK_CONTROL, 'P'})));
+            }
+        } else if (t == T(L"Bearbeiten", L"Edit")) {
+            m.push_back(Act(T(L"Widerrufen", L"Undo"), ShortcutLabel(true, false, false, L"Z"), Keys({VK_CONTROL, 'Z'})));
+            m.push_back(Act(T(L"Wiederholen", L"Redo"), ShortcutLabel(true, false, false, L"Y"), Keys({VK_CONTROL, 'Y'})));
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Ausschneiden", L"Cut"), ShortcutLabel(true, false, false, L"X"), Keys({VK_CONTROL, 'X'})));
+            m.push_back(Act(T(L"Kopieren", L"Copy"), ShortcutLabel(true, false, false, L"C"), Keys({VK_CONTROL, 'C'})));
+            m.push_back(Act(T(L"Einsetzen", L"Paste"), ShortcutLabel(true, false, false, L"V"), Keys({VK_CONTROL, 'V'})));
+            m.push_back(Act(T(L"Alles auswählen", L"Select All"), ShortcutLabel(true, false, false, L"A"), Keys({VK_CONTROL, 'A'})));
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Suchen", L"Find"), ShortcutLabel(true, false, false, L"F"), Keys({VK_CONTROL, 'F'})));
+        } else if (t == T(L"Darstellung", L"View")) {
+            m.push_back(Act(T(L"Vollbildmodus", L"Enter Full Screen"), L"F11", Keys({VK_F11}), focus.desktop));
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Vergrößern", L"Zoom In"), ShortcutLabel(true, false, false, L"+"), Keys({VK_CONTROL, VK_OEM_PLUS})));
+            m.push_back(Act(T(L"Verkleinern", L"Zoom Out"), ShortcutLabel(true, false, false, L"-"), Keys({VK_CONTROL, VK_OEM_MINUS})));
+            m.push_back(Act(T(L"Originalgröße", L"Actual Size"), ShortcutLabel(true, false, false, L"0"), Keys({VK_CONTROL, '0'})));
+        } else if (t == T(L"Gehe zu", L"Go")) {
+            struct F { const wchar_t* de; const wchar_t* en; const KNOWNFOLDERID* id; };
+            F fs[] = {{L"Dokumente", L"Documents", &FOLDERID_Documents}, {L"Schreibtisch", L"Desktop", &FOLDERID_Desktop},
+                      {L"Downloads", L"Downloads", &FOLDERID_Downloads}, {L"Persönlich", L"Home", &FOLDERID_Profile},
+                      {L"Bilder", L"Pictures", &FOLDERID_Pictures}, {L"Musik", L"Music", &FOLDERID_Music}};
+            for (auto& f : fs) {
+                PWSTR p = nullptr;
+                std::wstring path;
+                if (SUCCEEDED(SHGetKnownFolderPath(*f.id, 0, nullptr, &p))) { path = p; CoTaskMemFree(p); }
+                m.push_back(Act(T(f.de, f.en), L"", [path] { apps::Open(path); }, path.empty()));
+            }
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Dieser PC", L"Computer"), L"", [] { apps::Open(L"shell:MyComputerFolder"); }));
+            m.push_back(Act(T(L"Netzwerk", L"Network"), L"", [] { apps::Open(L"shell:NetworkPlacesFolder"); }));
+            m.push_back(Act(T(L"Papierkorb", L"Trash"), L"", [] { apps::Open(L"shell:RecycleBinFolder"); }));
+        } else if (t == T(L"Fenster", L"Window")) {
+            HWND fh = focus.hwnd;
+            m.push_back(Act(T(L"Im Dock ablegen", L"Minimize"), ShortcutLabel(true, false, false, L"M"), [fh] { ShowWindow(fh, SW_MINIMIZE); }, focus.desktop));
+            m.push_back(Act(T(L"Zoomen", L"Zoom"), L"", [fh] { ShowWindow(fh, IsZoomed(fh) ? SW_RESTORE : SW_MAXIMIZE); }, focus.desktop));
+            m.push_back(MenuItem::Sep());
+            std::wstring key = focus.key;
+            m.push_back(Act(T(L"Alle nach vorne bringen", L"Bring All to Front"), L"", [key] { apps::ActivateApp(key); }, focus.desktop));
+            auto ws = apps::Windows();
+            bool any = false;
+            for (auto& w : ws) {
+                if (w.key != focus.key) continue;
+                if (!any) { m.push_back(MenuItem::Sep()); any = true; }
+                MenuItem mi = Act(w.title, L"", [hh = w.hwnd] { apps::ForceForeground(hh); });
+                mi.checked = w.hwnd == focus.hwnd;
+                m.push_back(mi);
+            }
+        } else if (t == T(L"Hilfe", L"Help")) {
+            m.push_back(Act(app + T(L"-Hilfe", L" Help"), L"F1", Keys({VK_F1}), focus.desktop));
+        }
+        return m;
+    }
+    return m;
+}
+
+void MenuBar::openItem(int i) {
+    if (i < 0) return;
+    auto& it = items_[i];
+    if (it.kind == kStatus) {
+        popup_.close();
+        open_ = -1;
+        if (it.id == sSearch) ToggleSpotlight();
+        else if (it.id == sControl) ToggleControlCenter(x + (int)it.r.right);
+        else if (it.id == sClock) ToggleControlCenter(x + (int)it.r.right);
+        invalidate();
+        return;
+    }
+    auto menu = buildMenu(it);
+    if (menu.empty()) return;
+    open_ = i;
+    invalidate();
+    int idx = i;
+    popup_.open(std::move(menu), x + (int)it.r.left, y + h + Si(2), [this, idx] {
+        if (open_ == idx) { open_ = -1; invalidate(); }
+    });
+}
+
+void MenuBar::onMouseDown(float mx, float, int button) {
+    if (button != 0) return;
+    int i = itemAt(mx);
+    if (i < 0) { popup_.close(); return; }
+    if (i == open_ && popup_.isOpen()) { popup_.close(); open_ = -1; invalidate(); return; }
+    popup_.close();
+    openItem(i);
+}
+
+void MenuBar::onMouseMove(float mx, float) {
+    int i = itemAt(mx);
+    hot_ = i;
+    // While a menu is open, sliding over other titles switches menus (like macOS).
+    if (open_ >= 0 && popup_.isOpen() && i >= 0 && i != open_ && items_[i].kind != kStatus) {
+        popup_.close();
+        openItem(i);
+    }
+}
+
+void MenuBar::onMouseLeave() { hot_ = -1; }
+
+} // namespace q

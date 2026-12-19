@@ -1,0 +1,60 @@
+// QuasarOS - the menu bar at the top of the primary screen.
+#pragma once
+#include "popup.h"
+#include "shell.h"
+
+namespace q {
+
+class MenuBar : public Layer {
+public:
+    bool init();
+    int barHeight() const { return Si(26); }
+    void focusChanged();
+    void tick();                    // once per second (clock)
+    void applySettings();           // clock options from settings.ini
+    // Boot picture of the menu bar: drawn without the clock, which the boot splash draws live.
+    bool hideClock = false;
+    D2D1_RECT_F clockRect{};
+    D2D1_COLOR_F clockColor{};
+    void closeMenus() { popup_.close(); }
+    void testOpen(int index) { if (index >= 0 && index < (int)items_.size()) openItem(index); }   // self-test
+
+    void update(float dt) override;
+    bool usesGlass() const override { return false; }
+    void draw(ID2D1DeviceContext* dc) override;
+    void onMouseMove(float x, float y) override;
+    void onMouseDown(float x, float y, int button) override;
+    void onMouseLeave() override;
+
+private:
+    enum Kind { kLogo, kApp, kMenu, kStatus };
+    enum Status { sWifi, sBattery, sSearch, sControl, sClock };
+    struct Item {
+        Kind kind;
+        int id;                      // menu index or status id
+        std::wstring text;
+        D2D1_RECT_F r{};
+    };
+    void layout();
+    int itemAt(float x) const;
+    void openItem(int i);
+    std::vector<MenuItem> buildMenu(const Item& it);
+    std::wstring clockText() const;
+
+    std::vector<Item> items_;
+    std::vector<std::wstring> menuTitles_;
+    HMENU appMenu_ = nullptr;        // real menu of the focused app (if it has one)
+    int hot_ = -1, open_ = -1;
+    PopupMenu popup_;
+    float textLuma_ = 0.5f;
+    bool darkText_ = true;
+    std::wstring clock_;
+    bool wifi_ = false, battery_ = false;
+    int wifiBars_ = 3;
+    float batteryLevel_ = 1;
+    bool charging_ = false;
+};
+extern MenuBar* menubar;
+std::wstring ClockText(bool weekday, bool date, bool seconds);
+
+} // namespace q
