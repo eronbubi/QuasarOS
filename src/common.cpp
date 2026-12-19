@@ -192,6 +192,19 @@ void SetSettingI(const wchar_t* key, int v) {
     k.save(SettingsPath());
 }
 
+std::wstring SettingS(const wchar_t* key, const std::wstring& def) {
+    KeyFile k;
+    k.load(SettingsPath());
+    return k.get(key, def);
+}
+
+void SetSettingS(const wchar_t* key, const std::wstring& v) {
+    KeyFile k;
+    k.load(SettingsPath());
+    k.set(key, v);
+    k.save(SettingsPath());
+}
+
 // ---- Misc ---------------------------------------------------------------
 double NowSeconds() {
     static LARGE_INTEGER freq{};

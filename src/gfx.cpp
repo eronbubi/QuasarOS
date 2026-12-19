@@ -85,8 +85,9 @@ static std::wstring PickFamily(bool display) {
 std::wstring UiFontFamily() { return PickFamily(false); }
 
 IDWriteTextFormat* Font(float sizePx, Weight w, bool center) {
-    static std::map<std::tuple<int, int, bool>, ComPtr<IDWriteTextFormat>> cache;
-    auto key = std::make_tuple((int)std::lround(sizePx * 4), (int)w, center);
+    // One format per UI language: the locale picks the right glyphs in the font fallback (zh-CN).
+    static std::map<std::tuple<int, int, bool, int>, ComPtr<IDWriteTextFormat>> cache;
+    auto key = std::make_tuple((int)std::lround(sizePx * 4), (int)w, center, (int)g.lang);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second.Get();
     DWRITE_FONT_WEIGHT fw = DWRITE_FONT_WEIGHT_REGULAR;
@@ -96,7 +97,7 @@ IDWriteTextFormat* Font(float sizePx, Weight w, bool center) {
     ComPtr<IDWriteTextFormat> f;
     std::wstring fam = PickFamily(sizePx >= S(20));
     gfx.dw->CreateTextFormat(fam.c_str(), nullptr, fw, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sizePx,
-                             g.german ? L"de-de" : L"en-us", &f);
+                             LocaleName(), &f);
     f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     f->SetTextAlignment(center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -124,10 +125,88 @@ ID2D1SolidColorBrush* Brush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c) {
     return b.Get();
 }
 
+// Arabic UI: true when the first strong character of s is right-to-left (like dir="auto" in HTML).
+bool StartsRtl(const std::wstring& s) {
+    if (!IsRtl() || s.empty()) return false;
+    std::vector<WORD> types(s.size());
+    if (!GetStringTypeW(CT_CTYPE2, s.c_str(), (int)s.size(), types.data())) return false;
+    for (WORD t : types) {
+        if (t == C2_RIGHTTOLEFT) return true;
+        if (t == C2_LEFTTORIGHT) return false;
+    }
+    return false;
+}
+
+// Mirrored layouts (Arabic): the caller draws with a world transform that mirrors x (see
+// MirrorTransform); text and pictures are then drawn unmirrored at the mirrored place.
+static bool g_mirror = false;
+static float g_mirrorW = 0;
+
+D2D1_MATRIX_3X2_F MirrorTransform(float width) { return D2D1::Matrix3x2F::Scale(-1.0f, 1.0f, D2D1::Point2F(width / 2, 0)); }
+void SetTextMirror(bool on, float width) { g_mirror = on; g_mirrorW = width; }
+bool TextMirrored() { return g_mirror; }
+
+void DrawBitmapUnmirrored(ID2D1DeviceContext* dc, ID2D1Bitmap* bmp, const D2D1_RECT_F& r, float opacity) {
+    if (!g_mirror) { dc->DrawBitmap(bmp, r, opacity); return; }
+    D2D1_MATRIX_3X2_F cur;
+    dc->GetTransform(&cur);
+    dc->SetTransform(MirrorTransform(g_mirrorW) * cur);
+    dc->DrawBitmap(bmp, D2D1::RectF(g_mirrorW - r.right, r.top, g_mirrorW - r.left, r.bottom), opacity);
+    dc->SetTransform(cur);
+}
+
+enum class VAlign { Left, Center, Right };
+
+static VAlign VisualAlign(DWRITE_TEXT_ALIGNMENT a) {
+    if (a == DWRITE_TEXT_ALIGNMENT_CENTER) return VAlign::Center;
+    return a == DWRITE_TEXT_ALIGNMENT_TRAILING ? VAlign::Right : VAlign::Left;
+}
+
+// Draws s with a text layout: rtl sets a right-to-left paragraph, v is where the text sits in r.
+static void DrawTextLayoutAt(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+                             const D2D1_COLOR_F& c, bool clip, bool rtl, VAlign v) {
+    ComPtr<IDWriteTextLayout> l;
+    float w = std::max(0.0f, r.right - r.left), h = std::max(0.0f, r.bottom - r.top);
+    if (FAILED(gfx.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, w, h, &l))) return;
+    l->SetReadingDirection(rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+    // "Leading" is the left edge in a left-to-right paragraph and the right edge in a right-to-left one.
+    DWRITE_TEXT_ALIGNMENT a = DWRITE_TEXT_ALIGNMENT_CENTER;
+    if (v == VAlign::Left) a = rtl ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+    if (v == VAlign::Right) a = rtl ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_TRAILING;
+    l->SetTextAlignment(a);
+    dc->DrawTextLayout(D2D1::Point2F(r.left, r.top), l.Get(), Brush(dc, c),
+                       clip ? D2D1_DRAW_TEXT_OPTIONS_CLIP : D2D1_DRAW_TEXT_OPTIONS_NONE);
+}
+
+// Text in r at visual alignment v; in a mirrored layout it goes to the mirrored rect, with the
+// alignment mirrored too (left becomes right).
+static void DrawTextAligned(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+                            const D2D1_COLOR_F& c, bool clip, VAlign v) {
+    bool rtl = StartsRtl(s);
+    if (!g_mirror) { DrawTextLayoutAt(dc, s, f, r, c, clip, rtl, v); return; }
+    D2D1_MATRIX_3X2_F cur;
+    dc->GetTransform(&cur);
+    dc->SetTransform(MirrorTransform(g_mirrorW) * cur);
+    VAlign mv = v == VAlign::Left ? VAlign::Right : v == VAlign::Right ? VAlign::Left : VAlign::Center;
+    DrawTextLayoutAt(dc, s, f, D2D1::RectF(g_mirrorW - r.right, r.top, g_mirrorW - r.left, r.bottom), c, clip, rtl, mv);
+    dc->SetTransform(cur);
+}
+
 void DrawText(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
               const D2D1_COLOR_F& c, bool clip) {
-    dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, Brush(dc, c),
-                 clip ? D2D1_DRAW_TEXT_OPTIONS_CLIP : D2D1_DRAW_TEXT_OPTIONS_NONE);
+    // Fast path for every language but Arabic.
+    if (!g_mirror && !StartsRtl(s)) {
+        dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, Brush(dc, c),
+                     clip ? D2D1_DRAW_TEXT_OPTIONS_CLIP : D2D1_DRAW_TEXT_OPTIONS_NONE);
+        return;
+    }
+    // Arabic keeps the visual alignment of the format (left stays left) unless the layout is mirrored.
+    DrawTextAligned(dc, s, f, r, c, clip, VisualAlign(f->GetTextAlignment()));
+}
+
+void DrawTextRight(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r,
+                   const D2D1_COLOR_F& c, bool clip) {
+    DrawTextAligned(dc, s, f, r, c, clip, VAlign::Right);
 }
 
 // ---- Squircle -----------------------------------------------------------

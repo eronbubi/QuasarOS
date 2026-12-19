@@ -158,35 +158,7 @@ std::wstring MenuBar::clockText() const { return ClockText(g_clockWeekday, g_clo
 std::wstring ClockText(bool g_clockWeekday, bool g_clockDate, bool g_clockSeconds) {
     SYSTEMTIME st;
     GetLocalTime(&st);
-    wchar_t d[32] = {}, mo[32] = {}, t[32] = {};
-    const wchar_t* loc = g.german ? L"de-DE" : LOCALE_NAME_USER_DEFAULT;
-    GetDateFormatEx(loc, 0, &st, L"ddd", d, 32, nullptr);
-    GetDateFormatEx(loc, 0, &st, L"MMM", mo, 32, nullptr);
-    std::wstring ms = mo;
-    while (!ms.empty() && ms.back() == L'.') ms.pop_back();
-    std::wstring out, time;
-    wchar_t buf[64];
-    if (g.german) {
-        std::wstring ds = d;
-        while (!ds.empty() && ds.back() == L'.') ds.pop_back();
-        if (g_clockWeekday) out += ds + L".";
-        if (g_clockDate) {
-            swprintf_s(buf, L"%d. %s.", st.wDay, ms.c_str());
-            out += (out.empty() ? L"" : L" ") + std::wstring(buf);
-        }
-        if (g_clockSeconds) swprintf_s(buf, L"%02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond);
-        else swprintf_s(buf, L"%02d:%02d", st.wHour, st.wMinute);
-        time = buf;
-    } else {
-        if (g_clockWeekday) out += d;
-        if (g_clockDate) {
-            swprintf_s(buf, L"%s %d", ms.c_str(), st.wDay);
-            out += (out.empty() ? L"" : L" ") + std::wstring(buf);
-        }
-        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, g_clockSeconds ? 0 : TIME_NOSECONDS, &st, nullptr, t, 32);
-        time = t;
-    }
-    return out.empty() ? time : out + L"  " + time;
+    return LocalClockText(st, g_clockWeekday, g_clockDate, g_clockSeconds);   // per UI language (i18n.cpp)
 }
 
 static std::atomic<bool> g_wifiOn{false};
@@ -370,7 +342,7 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
         m.push_back(MenuItem::Sep());
         m.push_back(Act(T(L"Bildschirm sperren", L"Lock Screen"), L"", [] { LockWorkStation(); }));
         std::wstring un = UserName();
-        m.push_back(Act(std::wstring(T(L"", L"Log Out ")) + un + T(L" abmelden …", L"…"), L"", [] {
+        m.push_back(Act(TF(L"%s abmelden …", L"Log Out %s…", un), L"", [] {
             if (Confirm(T(L"Möchtest du dich jetzt abmelden? Nicht gesicherte Arbeit geht verloren.",
                           L"Log out now? Unsaved work will be lost.")))
                 ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
@@ -382,17 +354,17 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
     if (it.kind == kApp && focus.key == L"quasaros.settings") {
         m.push_back(Act(T(L"Über QuasarOS", L"About QuasarOS"), L"", [] { OpenSettings(L"general"); }));
         m.push_back(MenuItem::Sep());
-        m.push_back(Act(app + T(L" ausblenden", L" Hide"), ShortcutLabel(true, false, false, L"H"), [] {
+        m.push_back(Act(TF(L"%s ausblenden", L"Hide %s", app), ShortcutLabel(true, false, false, L"H"), [] {
             if (HWND h = SettingsWindow()) ShowWindow(h, SW_MINIMIZE);
         }));
         m.push_back(MenuItem::Sep());
-        m.push_back(Act(app + T(L" beenden", L" Quit"), ShortcutLabel(true, false, false, L"W"), [] { CloseSettings(); }));
+        m.push_back(Act(TF(L"%s beenden", L"Quit %s", app), ShortcutLabel(true, false, false, L"W"), [] { CloseSettings(); }));
         return m;
     }
     if (it.kind == kApp) {
         std::wstring key = focus.key;
         HWND fh = focus.hwnd;
-        m.push_back(Act(std::wstring(T(L"Über ", L"About ")) + app, L"", [fh] {
+        m.push_back(Act(TF(L"Über %s", L"About %s", app), L"", [fh] {
             std::wstring exe = GetWindowExePath(fh);
             if (!exe.empty()) {
                 SHELLEXECUTEINFOW si{sizeof(si)};
@@ -404,7 +376,7 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
             }
         }, focus.desktop));
         m.push_back(MenuItem::Sep());
-        m.push_back(Act(app + T(L" ausblenden", L" Hide"), ShortcutLabel(true, false, false, L"H"), [key] {
+        m.push_back(Act(TF(L"%s ausblenden", L"Hide %s", app), ShortcutLabel(true, false, false, L"H"), [key] {
             for (auto& w : apps::Windows()) if (w.key == key) ShowWindow(w.hwnd, SW_MINIMIZE);
         }, focus.desktop));
         m.push_back(Act(T(L"Andere ausblenden", L"Hide Others"), ShortcutLabel(true, false, true, L"H"), [key] {
@@ -414,7 +386,7 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
             for (auto& w : apps::Windows()) if (w.minimized) ShowWindow(w.hwnd, SW_RESTORE);
         }));
         m.push_back(MenuItem::Sep());
-        m.push_back(Act(app + T(L" beenden", L" Quit"), ShortcutLabel(false, false, true, L"F4"), [key] { apps::CloseApp(key); },
+        m.push_back(Act(TF(L"%s beenden", L"Quit %s", app), ShortcutLabel(false, false, true, L"F4"), [key] { apps::CloseApp(key); },
                         focus.desktop));
         return m;
     }
@@ -456,6 +428,7 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
             m.push_back(Act(T(L"Originalgröße", L"Actual Size"), ShortcutLabel(true, false, false, L"0"), Keys({VK_CONTROL, '0'})));
         } else if (t == T(L"Gehe zu", L"Go")) {
             struct F { const wchar_t* de; const wchar_t* en; const KNOWNFOLDERID* id; };
+            // i18n-table: {de, en} pairs below are translated with T()
             F fs[] = {{L"Dokumente", L"Documents", &FOLDERID_Documents}, {L"Schreibtisch", L"Desktop", &FOLDERID_Desktop},
                       {L"Downloads", L"Downloads", &FOLDERID_Downloads}, {L"Persönlich", L"Home", &FOLDERID_Profile},
                       {L"Bilder", L"Pictures", &FOLDERID_Pictures}, {L"Musik", L"Music", &FOLDERID_Music}};
@@ -486,7 +459,7 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
                 m.push_back(mi);
             }
         } else if (t == T(L"Hilfe", L"Help")) {
-            m.push_back(Act(app + T(L"-Hilfe", L" Help"), L"F1", Keys({VK_F1}), focus.desktop));
+            m.push_back(Act(TF(L"%s-Hilfe", L"%s Help", app), L"F1", Keys({VK_F1}), focus.desktop));
         }
         return m;
     }

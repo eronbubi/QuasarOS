@@ -145,7 +145,7 @@ static void InitGlobals() {
             CreateDirectoryW(g.dataDir.c_str(), nullptr);
         }
     }
-    g.german = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_GERMAN;
+    SetLanguage(SavedLanguage());   // setting "language", English unless chosen in the settings
     g.dark = IsDarkModeSystem();
     g.accent = std::clamp(SettingI(L"accent", 0), 0, kAccentCount - 1);
     HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
