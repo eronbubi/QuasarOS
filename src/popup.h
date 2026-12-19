@@ -3,6 +3,7 @@
 #include "layer.h"
 
 namespace q {
+float PopupMargin();
 
 struct MenuItem {
     std::wstring text;
@@ -29,6 +30,8 @@ public:
 
     void update(float dt) override;
     bool animating() const override { return !appear_.settled(); }
+    float appearScale() const override { return 0.92f + 0.08f * appear_.x; }
+    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F(PopupMargin(), PopupMargin()); }
     void glassShapes(std::vector<GlassShape>& out) override;
     void draw(ID2D1DeviceContext* dc) override;
     void onMouseMove(float x, float y) override;

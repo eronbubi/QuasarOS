@@ -9,6 +9,7 @@ static float ItemH() { return S(24); }
 static float SepH() { return S(11); }
 static float HeaderH() { return S(22); }
 static float Margin() { return S(glassParams.shadowRadius) + S(8); }
+float PopupMargin() { return Margin(); }
 
 std::wstring ShortcutLabel(bool ctrl, bool shift, bool alt, const std::wstring& key) {
     std::wstring s;
@@ -87,7 +88,7 @@ void PopupMenu::open(std::vector<MenuItem> items, int sx, int sy, std::function<
     setBounds(lx, ly, (int)(menuW_ + 2 * m), (int)(menuH_ + 2 * m));
     std::vector<RegionRect> rr{{RectF(m, m, menuW_, menuH_), S(12)}};
     setHitRegion(rr);
-    appear_.stiffness = 900; appear_.damping = 60;
+    appear_.stiffness = 620; appear_.damping = 34;   // a little overshoot, like macOS menus
     appear_.snap(0.0f);
     appear_.target = 1.0f;
     if (std::find(g_open.begin(), g_open.end(), this) == g_open.end()) g_open.push_back(this);

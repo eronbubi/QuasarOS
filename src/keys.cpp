@@ -143,6 +143,30 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
         }
         if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)
             PostMessageW(g_notify, WM_APP + 12, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
+        // Shake to find the pointer (macOS): several quick left-right swings.
+        if (wp == WM_MOUSEMOVE && !injected) {
+            static LONG lastX = 0, segStart = 0;
+            static int dir = 0, swings = 0;
+            static DWORD firstSwing = 0, lastShake = 0;
+            DWORD t = m->time;
+            int d = m->pt.x > lastX ? 1 : (m->pt.x < lastX ? -1 : 0);
+            if (d != 0) {
+                if (dir != 0 && d != dir) {
+                    if (std::abs(lastX - segStart) > 60) {   // a real swing, not jitter
+                        if (swings == 0 || t - firstSwing > 900) { swings = 0; firstSwing = t; }
+                        ++swings;
+                    }
+                    segStart = lastX;
+                }
+                dir = d;
+            }
+            lastX = m->pt.x;
+            if (swings >= 5 && t - firstSwing <= 900 && t - lastShake > 1500) {
+                lastShake = t;
+                swings = 0;
+                PostMessageW(g_notify, WM_Q_KEY, KA_SHAKECURSOR, 0);
+            }
+        }
     }
     return CallNextHookEx(g_mouse, code, wp, lp);
 }

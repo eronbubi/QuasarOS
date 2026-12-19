@@ -1,5 +1,6 @@
 // QuasarOS - entry point.
 #include "layer.h"
+#include "update.h"
 #include "capture.h"
 #include "snapshot.h"
 #include "menubar.h"
@@ -56,6 +57,8 @@ struct Args {
     double bootPictureTest = 0; // --boot-picture-test <s>: show only the boot picture (developer)
     double helloTest = 0;       // --hello-test <s>: show only the boot screen (developer)
     std::wstring helloPng;      // --hello-png <file>: save the finished boot screen (developer)
+    std::wstring updateSrc, updateDst;   // --apply-update <src> <dst> <pid> (started by the updater)
+    DWORD updatePid = 0;
     std::wstring iconMode, iconFile;   // --desktop-icons dump|arrange <file> (developer)
     bool lab = false;           // --settings (or the old --lab): settings window without the shell
     std::wstring settingsPage;
@@ -165,6 +168,10 @@ static void ParseArgs() {
         else if (a == L"--hello-test" && i + 1 < argc) args.helloTest = _wtof(argv[++i]);
         else if (a == L"--hello-font" && i + 1 < argc) SetHelloFont(argv[++i]);
         else if (a == L"--hello-png" && i + 1 < argc) args.helloPng = argv[++i];
+        else if (a == L"--apply-update" && i + 3 < argc) {
+            args.updateSrc = argv[i + 1]; args.updateDst = argv[i + 2]; args.updatePid = (DWORD)_wtoi(argv[i + 3]);
+            i += 3;
+        }
         else if (a == L"--hello-skew" && i + 1 < argc) SetHelloSkew((float)_wtof(argv[++i]));
         else if (a == L"--hello-look" && i + 3 < argc) {
             float t = (float)_wtof(argv[i + 1]), l = (float)_wtof(argv[i + 2]), y = (float)_wtof(argv[i + 3]);
@@ -200,6 +207,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!args.systemLock.empty()) return sys::RunSystemLockScreen(args.systemLock);
     if (!args.iconMode.empty()) return desk::IconTool(args.iconMode, args.iconFile);
     if (!args.helloPng.empty()) return HelloPng(args.helloPng) ? 0 : 1;
+    if (!args.updateSrc.empty()) return ApplyUpdate(args.updateSrc, args.updateDst, args.updatePid);
     if (args.helloTest > 0) {
         HelloStart();
         Sleep((DWORD)(args.helloTest * 1000));

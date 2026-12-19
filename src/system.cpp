@@ -303,8 +303,8 @@ static ComPtr<ID2D1PathGeometry> Poly(const std::vector<D2D1_POINT_2F>& pts) {
     return p;
 }
 
-static HCURSOR MakeArrow() {
-    int size = (int)std::lround(CursorBaseSize() * g.scale);
+static HCURSOR MakeArrow(float grow = 1.0f) {
+    int size = (int)std::lround(CursorBaseSize() * g.scale * grow);
     float k = size / 32.0f;
     std::vector<uint8_t> px;
     std::vector<D2D1_POINT_2F> pts = {{4, 3}, {4, 23.5f}, {8.9f, 18.9f}, {12.4f, 26.6f}, {15.6f, 25.2f}, {12.2f, 17.7f}, {18.6f, 17.7f}};
@@ -346,6 +346,14 @@ static HCURSOR MakeIBeam() {
         drawBeam(Rgba(0, 0, 0, 1), 1.5f * k);
     }, px);
     return ok ? (HCURSOR)IconFromPixels(px, size, size, true, (int)(16 * k), (int)(16 * k)) : nullptr;
+}
+
+// Shake to find the pointer: the Mac arrow at k times its size (k = 1: normal again).
+void SetArrowScale(float k) {
+    HCURSOR arrow = MakeArrow(std::clamp(k, 1.0f, 4.0f));
+    if (!arrow) return;
+    SetSystemCursor(CopyCursor(arrow), 32512 /*OCR_NORMAL*/);
+    DestroyCursor(arrow);
 }
 
 void ApplyCursors() {

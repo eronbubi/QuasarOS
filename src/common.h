@@ -52,6 +52,7 @@ enum KeyAction : int {
     KA_SCREENSHOT_FULL = 5,
     KA_SCREENSHOT_AREA = 6,
     KA_SHOWDESKTOP = 7,
+    KA_SHAKECURSOR = 8,
 };
 
 namespace q {

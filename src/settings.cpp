@@ -6,10 +6,11 @@
 #include "popup.h"
 #include "textfield.h"
 #include "system.h"
+#include "update.h"
 
 namespace q {
 
-static const wchar_t* kVersion = L"0.2.0";
+static const wchar_t* const& kVersion = kQuasarVersion;
 
 // ---- Small drawing helpers ---------------------------------------------------------
 static IDWriteTextFormat* WrapFont(float size) {
@@ -384,6 +385,11 @@ public:
             start.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1,
                                         T(L"Sonst öffnet die Win-Taste das Windows-Startmenü.", L"Otherwise the Win key opens the Windows Start menu.")));
             p.sections.push_back(start);
+            SSection upd{T(L"Softwareupdate", L"Software Update")};
+            upd.rows.push_back(toggle(T(L"Automatisch nach Updates suchen", L"Check for updates automatically"), L"updateCheck", 1,
+                                      T(L"Eine neue Version zeigt QuasarOS oben rechts an.", L"QuasarOS shows a new version at the top right.")));
+            upd.rows.push_back(button(T(L"Nach Updates suchen", L"Check for Updates"), T(L"Jetzt suchen", L"Check Now"), [] { CheckForUpdates(true); }));
+            p.sections.push_back(upd);
             SSection more;
             more.rows.push_back(button(T(L"Windows-Einstellungen", L"Windows Settings"), T(L"Öffnen …", L"Open…"), [] { apps::Open(L"ms-settings:"); }));
             SRow quit = button(T(L"QuasarOS beenden", L"Quit QuasarOS"), T(L"Beenden", L"Quit"), [] { QuitQuasar(); },
@@ -512,6 +518,7 @@ public:
                 k.rows.push_back(mz);
             }
             k.rows.push_back(toggle(T(L"Öffnen von Apps animieren", L"Animate opening applications"), L"dockBounce", 1));
+            k.rows.push_back(toggle(T(L"Zeiger durch Schütteln finden", L"Shake mouse pointer to locate"), L"shakeCursor", 1));
             k.rows.push_back(toggle(T(L"Fenster-Animationen", L"Window animations"), L"windowAnimations", 1,
                                     T(L"Genie beim Minimieren ins Dock, Zoom beim Öffnen, Schreibtisch zeigen mit Win+D.",
                                       L"Genie when minimising into the Dock, zoom when opening, Show Desktop with Win+D.")));

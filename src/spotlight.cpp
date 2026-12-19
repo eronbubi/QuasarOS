@@ -194,7 +194,7 @@ public:
         int W = (int)(fieldW() + 2 * margin());
         int H = (int)(margin() * 2 + fieldH() + S(10) + S(560));
         setBounds(m.left + (m.right - m.left - W) / 2, m.top + (int)((m.bottom - m.top) * 0.20f) - (int)margin(), W, H);
-        appear.stiffness = 700; appear.damping = 48;
+        appear.stiffness = 520; appear.damping = 30;   // springy, like macOS
         panelH.stiffness = 600; panelH.damping = 50;
         shell.add(this);
     }
@@ -346,6 +346,8 @@ public:
     }
 
     bool animating() const override { return !appear.settled() || !panelH.settled(); }
+    float appearScale() const override { return 0.94f + 0.06f * appear.x; }
+    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w / 2, margin() + fieldH() / 2); }
     void update(float dt) override {
         appear.step(dt);
         bool was = panelH.settled();

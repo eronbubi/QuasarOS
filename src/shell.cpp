@@ -1,6 +1,7 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
 #include "windowfx.h"
+#include "update.h"
 #include <shellscalingapi.h>
 #include "menubar.h"
 #include "dock.h"
@@ -106,6 +107,9 @@ static void UpdateFocus(HWND fg) {
 }
 
 static bool CheckDisplayScale();
+static const UINT_PTR kUpdateTimer = 0x5A02;
+static void StartShakeCursor();
+static void ShakeCursorTick();
 void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
 
 static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
@@ -283,6 +287,7 @@ bool StartShell() {
     AddTray();
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
+    SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 6 hours
     PumpPending();
     TitlebarsStart();
     g_started = true;
@@ -324,6 +329,33 @@ void StopShell(bool endingSession) {
 }
 
 void QuitQuasar() { PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0); }
+
+// ---- Shake to find the pointer -------------------------------------------------------
+static const UINT_PTR kShakeTimer = 0x5A01;
+static double g_shakeStart = 0;
+
+static void StartShakeCursor() {
+    if (!SettingI(L"shakeCursor", 1)) return;
+    g_shakeStart = NowSeconds();
+    SetTimer(g.mainWnd, kShakeTimer, 25, nullptr);
+}
+
+static void ShakeCursorTick() {
+    double t = NowSeconds() - g_shakeStart;
+    // Grows quickly to 3.2x, stays a moment, shrinks back.
+    float k;
+    if (t < 0.18) k = 1.0f + 2.2f * (float)(t / 0.18);
+    else if (t < 0.75) k = 3.2f;
+    else if (t < 1.1) k = 3.2f - 2.2f * (float)((t - 0.75) / 0.35);
+    else {
+        KillTimer(g.mainWnd, kShakeTimer);
+        if (SettingI(L"cursors", 1) && g_systemApplied) sys::SetArrowScale(1.0f);
+        else sys::RestoreCursors();
+        return;
+    }
+    static float last = 0;
+    if (std::fabs(k - last) > 0.12f || k == 3.2f) { sys::SetArrowScale(k); last = k; }
+}
 
 // A lost graphics device (driver update, driver reset) or a new resolution or scaling: QuasarOS
 // quits cleanly and starts again, which rebuilds every layer, the glass and the capture.
@@ -406,6 +438,12 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
             TitlebarsTick();
             return true;
         }
+        if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
+        if (wp == kUpdateTimer) {
+            SetTimer(h, kUpdateTimer, 6 * 60 * 60 * 1000, nullptr);
+            if (!g.testMode) CheckForUpdates(false);
+            return true;
+        }
         if (wp == kIconTimer1 || wp == kIconTimer2) {
             KillTimer(h, wp);
             desk::RestoreIconPositions(0);
@@ -426,6 +464,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_SCREENSHOT_FULL: TakeScreenshot(false); break;
         case KA_SCREENSHOT_AREA: TakeScreenshot(true); break;
         case KA_SHOWDESKTOP: fx::ToggleShowDesktop(); break;
+        case KA_SHAKECURSOR: StartShakeCursor(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {

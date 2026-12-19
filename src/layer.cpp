@@ -160,6 +160,15 @@ void Layer::render(bool captureChanged) {
 void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
     std::vector<GlassShape> shapes;
     glassShapes(shapes);
+    float sc = appearScale();
+    D2D1_POINT_2F pv = appearPivot();
+    if (std::fabs(sc - 1.0f) > 0.001f) {
+        for (auto& s : shapes) {
+            s.rect = D2D1::RectF(pv.x + (s.rect.left - pv.x) * sc, pv.y + (s.rect.top - pv.y) * sc,
+                                 pv.x + (s.rect.right - pv.x) * sc, pv.y + (s.rect.bottom - pv.y) * sc);
+            s.radius *= sc;
+        }
+    }
     GpuLock l;
     RECT clampRc{};
     bool clamped = sampleClamp(clampRc);
@@ -167,8 +176,9 @@ void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
     auto* dc = gfx.dc.Get();
     dc->SetTarget(bmp);
     dc->BeginDraw();
-    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->SetTransform(std::fabs(sc - 1.0f) > 0.001f ? D2D1::Matrix3x2F::Scale(sc, sc, pv) : D2D1::Matrix3x2F::Identity());
     draw(dc);
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
     HRESULT hr = dc->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) RequestRestart(L"graphics device lost (EndDraw)");
     else if (FAILED(hr)) Log(L"EndDraw 0x%08X", hr);
