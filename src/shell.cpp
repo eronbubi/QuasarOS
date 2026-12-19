@@ -1,5 +1,6 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
+#include "windowfx.h"
 #include <shellscalingapi.h>
 #include "menubar.h"
 #include "dock.h"
@@ -111,10 +112,10 @@ static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !h) return;
     if (ev == EVENT_SYSTEM_FOREGROUND) { UpdateFocus(h); RefreshDock(); return; }
     if (ev == EVENT_OBJECT_LOCATIONCHANGE) { TitlebarsOnEvent(ev, h); return; }
-    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); return; }
+    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); fx::OnWindowDestroyed(h); return; }
     if (IsOwnWindow(h)) return;
     if (GetAncestor(h, GA_ROOT) != h) return;
-    if (ev == EVENT_OBJECT_SHOW) ExplorerRedirectOnShow(h);
+    if (ev == EVENT_OBJECT_SHOW) { ExplorerRedirectOnShow(h); fx::OnWindowShown(h); }
     RefreshDock();
     TitlebarsOnEvent(ev, h);
 }
@@ -167,6 +168,8 @@ static void ApplySystem() {
     sys::HideTaskbar();
     PumpPending();
     sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+    // The Genie replaces Windows' own minimise animation.
+    if (st.geti(L"windowAnimations", 1)) sys::DisableMinAnimate();
     g_systemApplied = true;
     // Explorer re-arranges the icons a moment after the work area changed: put them back then.
     SetTimer(g.mainWnd, kIconTimer1, 1200, nullptr);
@@ -214,6 +217,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
     else if (!g_systemApplied) return;
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
+    else if (key == L"windowAnimations") { if (v) sys::DisableMinAnimate(); else sys::RestoreMinAnimate(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
     else if (key == L"lockscreen") {
         if (v) sys::ApplyLockScreen();
@@ -421,6 +425,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_QUIT: QuitQuasar(); break;
         case KA_SCREENSHOT_FULL: TakeScreenshot(false); break;
         case KA_SCREENSHOT_AREA: TakeScreenshot(true); break;
+        case KA_SHOWDESKTOP: fx::ToggleShowDesktop(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {

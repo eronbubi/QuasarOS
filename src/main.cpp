@@ -264,6 +264,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
+    if (args.lab) g.autostart = AutostartEnabled();   // the settings page shows the cached value
     bool ok = args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out

@@ -201,7 +201,15 @@ LRESULT CALLBACK Layer::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         self->onMouseLeave();
         return 0;
     case WM_LBUTTONDOWN: SetCapture(h); self->onMouseDown((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0); return 0;
-    case WM_LBUTTONUP: ReleaseCapture(); self->onMouseUp((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0); return 0;
+    case WM_LBUTTONUP:
+        self->inMouseUp_ = true;
+        self->onMouseUp((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0);
+        ReleaseCapture();
+        self->inMouseUp_ = false;
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (!self->inMouseUp_ && (HWND)lp != h) self->onCaptureLost();
+        return 0;
     case WM_RBUTTONDOWN: self->onMouseDown((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 1); return 0;
     case WM_RBUTTONUP: self->onMouseUp((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 1); return 0;
     case WM_LBUTTONDBLCLK: self->onDoubleClick((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp)); return 0;
@@ -268,6 +276,15 @@ bool Shell::frame() {
         bool will = l->visible() && (l->isDirty() || l->animating() || hit);
         if (will && l->usesGlass()) needMips = true;
         plan.push_back({l, hit});
+    }
+    // The menu bar picks its text colour from the brightness behind it (capture luma), which is
+    // only refreshed with the mips: refresh it too when the strip under the menu bar changed.
+    if (cap && !needMips) {
+        static double lastLuma = 0;
+        RECT top{g.monitor.left, g.monitor.top, g.monitor.right, g.monitor.top + Si(40)};
+        bool topHit = all;
+        for (auto& r : dirty) { RECT o; if (!topHit && IntersectRect(&o, &top, &r)) topHit = true; }
+        if (topHit && NowSeconds() - lastLuma > 0.25) { needMips = true; lastLuma = NowSeconds(); }
     }
     if (needMips && mipsStale_) {
         GpuLock lock;

@@ -86,6 +86,11 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         g_winSwallowed = true;
         return 1;
     }
+    if (down && g_winDown && vk == 'D' && !Down(VK_MENU) && !Down(VK_CONTROL) && !Down(VK_SHIFT)) {
+        PostMessageW(g_notify, WM_Q_KEY, KA_SHOWDESKTOP, 0);   // Show Desktop with the macOS animation
+        g_winSwallowed = true;
+        return 1;
+    }
     if (down && g_winDown && Down(VK_SHIFT) && (vk == '3' || vk == '4')) {
         PostMessageW(g_notify, WM_Q_KEY, vk == '3' ? KA_SCREENSHOT_FULL : KA_SCREENSHOT_AREA, 0);
         g_winSwallowed = true;

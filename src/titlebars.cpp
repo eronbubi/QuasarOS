@@ -9,6 +9,7 @@
 //    buttons and shows traffic lights instead.
 // No code runs inside other programs.
 #include "shell.h"
+#include "windowfx.h"
 #include "gfx.h"
 #include "capture.h"
 #include "system.h"
@@ -319,7 +320,7 @@ public:
         invalidate();
         if (b < 0 || b != was) return;
         if (b == 0) PostMessageW(target, WM_SYSCOMMAND, SC_CLOSE, 0);
-        if (b == 1 && has[1]) PostMessageW(target, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        if (b == 1 && has[1] && !fx::GenieMinimize(target)) PostMessageW(target, WM_SYSCOMMAND, SC_MINIMIZE, 0);
         if (b == 2 && has[2]) PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
     }
     void onDoubleClick(float mx, float my) override {

@@ -176,6 +176,32 @@ void OnAppbarMessage(HWND h, WPARAM wp, LPARAM lp) {
     }
 }
 
+// ---- Minimise animation ---------------------------------------------------
+void DisableMinAnimate() {
+    ANIMATIONINFO ai{sizeof(ai)};
+    if (!SystemParametersInfoW(SPI_GETANIMATION, sizeof(ai), &ai, 0)) return;
+    {
+        BackupGuard bg(BackupMutex());
+        KeyFile k = LoadBackup();
+        if (!k.has(L"minanim")) { k.seti(L"minanim", ai.iMinAnimate); SaveBackup(k); }
+    }
+    if (ai.iMinAnimate) {
+        ai.iMinAnimate = 0;
+        SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+    }
+}
+
+void RestoreMinAnimate() {
+    BackupGuard bg(BackupMutex());
+    KeyFile k = LoadBackup();
+    if (!k.has(L"minanim")) return;
+    ANIMATIONINFO ai{sizeof(ai)};
+    ai.iMinAnimate = k.geti(L"minanim", 1);
+    SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+    k.erase(L"minanim");
+    SaveBackup(k);
+}
+
 // ---- Rendering helpers ------------------------------------------------------
 // Renders with the shared D2D context into BGRA pixels (straight alpha).
 static bool RenderPixels(int w, int h, const std::function<void(ID2D1DeviceContext*)>& fn, std::vector<uint8_t>& out) {
@@ -632,6 +658,12 @@ void KeepLookForNextSession() {
     // The taskbar stays on auto-hide (taskbar.state keeps the original for a real quit), so no
     // Windows taskbar shows up at sign-in before the Dock is there.
     if (k.has(L"cursors")) { RestoreCursors(); k.erase(L"cursors"); }
+    if (k.has(L"minanim")) {
+        ANIMATIONINFO ai{sizeof(ai)};
+        ai.iMinAnimate = k.geti(L"minanim", 1);
+        SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+        k.erase(L"minanim");
+    }
     bool keep = k.has(L"wallpaper.count") || k.has(L"lock.changed") || k.has(L"taskbar.state");
     if (keep) {
         k.seti(L"persist", 1);
@@ -654,6 +686,7 @@ void RestoreAll() {
     }
     ShowTaskbar();
     if (k.has(L"cursors")) RestoreCursors();
+    if (k.has(L"minanim")) RestoreMinAnimate();
     RestoreWallpaper();
     RestoreLockScreen();
     DeleteFileW(BackupPath().c_str());

@@ -295,6 +295,7 @@ public:
 
     void hide() {
         menu.close();
+        KillTimer(hwnd, 1);   // caret blink
         show(false);
         searchFocus = false;
         RefreshDock();
@@ -377,7 +378,7 @@ public:
             as.kind = SRow::Toggle;
             as.label = T(L"Bei der Anmeldung starten", L"Open at login");
             as.sub = T(L"QuasarOS startet automatisch, wenn du dich bei Windows anmeldest.", L"QuasarOS starts when you sign in to Windows.");
-            as.getB = [] { return AutostartEnabled(); };
+            as.getB = [] { return g.autostart; };   // cached: drawing must not ask Task Scheduler
             as.setB = [this](bool v) { SetAutostart(v); invalidate(); };
             start.rows.push_back(as);
             start.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1,
@@ -498,7 +499,22 @@ public:
             fm.rows.push_back(redirect);
             p.sections.push_back(fm);
             SSection k{L"Dock"};
+            k.rows.push_back(toggle(T(L"Vergrößerung", L"Magnification"), L"dockMagnify", 1,
+                                    T(L"Symbole unter dem Zeiger werden größer.", L"Icons under the pointer get bigger.")));
+            {
+                SRow mz;
+                mz.kind = SRow::Slider;
+                mz.label = T(L"Stärke der Vergrößerung", L"Magnification size");
+                mz.lo = 1.2f; mz.hi = 2.2f; mz.fmt = L"%.1f×";
+                mz.getF = [this] { return geti(L"dockMagnifySize", 165) / 100.0f; };
+                mz.setF = [this](float x) { seti(L"dockMagnifySize", (int)std::lround(x * 100)); };
+                mz.enabled = [this] { return geti(L"dockMagnify", 1) != 0; };
+                k.rows.push_back(mz);
+            }
             k.rows.push_back(toggle(T(L"Öffnen von Apps animieren", L"Animate opening applications"), L"dockBounce", 1));
+            k.rows.push_back(toggle(T(L"Fenster-Animationen", L"Window animations"), L"windowAnimations", 1,
+                                    T(L"Genie beim Minimieren ins Dock, Zoom beim Öffnen, Schreibtisch zeigen mit Win+D.",
+                                      L"Genie when minimising into the Dock, zoom when opening, Show Desktop with Win+D.")));
             k.rows.push_back(toggle(T(L"Anzeige für geöffnete Apps einblenden", L"Show indicators for open applications"), L"dockDots", 1));
             p.sections.push_back(k);
             pages.push_back(p);
@@ -1102,7 +1118,11 @@ public:
     }
 
     void onActivate(bool active) override {
-        if (!active) { menu.close(); dragRow = nullptr; }
+        if (!active) {
+            menu.close();
+            if (dragRow && dragRow->commit) dragRow->commit();   // keep a slider value that is already in effect
+            dragRow = nullptr;
+        }
         invalidate();
     }
 

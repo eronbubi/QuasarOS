@@ -4,6 +4,10 @@
 #include "common.h"
 
 namespace q::sys {
+// Windows' own minimise animation (replaced by the Genie). Not written to the user profile:
+// it comes back at the next sign-in in any case.
+void DisableMinAnimate();
+void RestoreMinAnimate();
 
 // Restores whatever a previous (crashed) run left behind, then records the current state.
 void PrepareBackup();

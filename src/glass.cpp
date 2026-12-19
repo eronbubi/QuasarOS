@@ -114,7 +114,7 @@ float scene(float2 p, out int nearest) {
         r += float4(shrink, shrink, -2.0 * shrink, -2.0 * shrink);
         float d = sdBox(p, r, pr.x);
         if (d < best) { best = d; nearest = i; }
-        int gid = (int)extra[i].x;
+        int gid = ((int)extra[i].x) & 7;
         float k = smoothK * scale;
         if (gid == 0) g0 = smin(g0, d, k);
         else if (gid == 1) g1 = smin(g1, d, k);
@@ -126,8 +126,9 @@ float scene(float2 p, out int nearest) {
 
 float sceneD(float2 p) { int n; return scene(p, n); }
 
+static bool g_clampOn = true;
 float2 clampPix(float2 q) {
-    return sampleClamp.z > sampleClamp.x ? clamp(q, sampleClamp.xy, sampleClamp.zw) : q;
+    return (g_clampOn && sampleClamp.z > sampleClamp.x) ? clamp(q, sampleClamp.xy, sampleClamp.zw) : q;
 }
 
 float3 blurSample(float2 pix, float rad) {
@@ -150,6 +151,7 @@ float4 PS(VSOut i) : SV_Target {
     float d = scene(p, ni);
     float4 pr = params[ni];
     float opacity = pr.y;
+    g_clampOn = (((int)extra[ni].x) & 8) == 0;
 
     // Drop shadow (below the glass).
     float sr = max(shadowRadius * scale, 1.0);
@@ -311,7 +313,7 @@ void GlassRenderer::render(ID3D11RenderTargetView* rtv, int w, int h, POINT laye
         params[i * 4 + 1] = std::clamp(s.opacity, 0.0f, 1.0f);
         params[i * 4 + 2] = s.press;
         params[i * 4 + 3] = s.tintBoost;
-        extra[i * 4 + 0] = (float)std::clamp(s.group, 0, 3);
+        extra[i * 4 + 0] = (float)(std::clamp(s.group, 0, 3) + (s.noClamp ? 8 : 0));
         extra[i * 4 + 1] = s.regular ? 1.0f : 0.0f;
         extra[i * 4 + 2] = s.blurPx;
         extra[i * 4 + 3] = s.darken;

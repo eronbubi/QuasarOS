@@ -53,6 +53,7 @@ public:
     virtual void onMouseUp(float x, float y, int button) {}
     virtual void onDoubleClick(float x, float y) {}
     virtual void onMouseLeave() {}
+    virtual void onCaptureLost() {}   // another window took the mouse capture
     virtual void onWheel(float delta) {}
     virtual bool onKey(UINT vk, bool down) { return false; }
     virtual void onChar(wchar_t c) {}
@@ -83,6 +84,7 @@ protected:
     bool visible_ = false;
     bool excluded_ = true;
     bool dirty_ = true;
+    bool inMouseUp_ = false;
     bool tracking_ = false;
     std::vector<RegionRect> region_;
 };
