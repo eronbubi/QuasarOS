@@ -724,6 +724,7 @@ public:
             if (searchFocus && field.caretOn) {
                 float cw = MeasureText(field.text, Font(S(13))).width;
                 float cx = std::min(tr.left + cw + S(1), tr.right);
+                if (TextMirrored() && !StartsRtl(field.text)) cx = tr.left + S(1);   // Latin text in the mirrored field ends on the right
                 dc->FillRectangle(D2D1::RectF(cx, tr.top + S(7), cx + S(1.5f), tr.bottom - S(7)), Brush(dc, Accent()));
             }
         }
