@@ -331,6 +331,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!args.lab) StopShell();
         capture.stop();
         if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        gfx.wic.Reset();   // COM object: release before CoUninitialize
         CoUninitialize();
         return 1;
     }
