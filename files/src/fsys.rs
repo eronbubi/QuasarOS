@@ -176,14 +176,30 @@ pub fn drives() -> Vec<Drive> {
         if kind == 4 {
             // Network drive: any query can block for a long time while the share is offline.
             let letter = root.trim_end_matches('\\').to_string();
-            out.push(Drive { name: format!("Netzlaufwerk ({letter})"), root, total: 0, free: 0, removable: false });
+            out.push(Drive { name: crate::i18n::f1(crate::i18n::T::NetworkDrive, &letter), root, total: 0, free: 0, removable: false });
             continue;
         }
-        let mut info = SHFILEINFOW::default();
-        unsafe {
-            SHGetFileInfoW(&hroot, FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME);
-        }
-        let mut name = from_wide(&info.szDisplayName);
+        let letter = root.trim_end_matches('\\').to_string();
+        let mut name = if shell_speaks_ui_language() {
+            let mut info = SHFILEINFOW::default();
+            unsafe {
+                SHGetFileInfoW(&hroot, FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME);
+            }
+            from_wide(&info.szDisplayName)
+        } else {
+            // The shell would name unlabelled drives in the Windows language: use the volume
+            // label, else a generic name in the UI language.
+            let mut label = [0u16; 261];
+            let ok = unsafe { GetVolumeInformationW(&hroot, Some(&mut label), None, None, None, None).is_ok() };
+            let label = if ok { from_wide(&label) } else { String::new() };
+            use crate::i18n::{tr, T};
+            let generic = match kind {
+                2 => tr(T::UsbDrive),
+                5 => tr(T::OpticalDrive),
+                _ => tr(T::LocalDisk),
+            };
+            format!("{} ({letter})", if label.is_empty() { generic } else { label.as_str() })
+        };
         if name.is_empty() {
             name = root.clone();
         }
@@ -229,6 +245,12 @@ pub fn parent(p: &str) -> Option<String> {
     if t.len() <= 2 {
         return None; // "C:" -> This PC
     }
+    if let Some(rest) = t.strip_prefix("\\\\") {
+        // "\\server\share" is the root of a network path
+        if rest.split('\\').filter(|s| !s.is_empty()).count() <= 2 {
+            return None;
+        }
+    }
     let i = t.rfind('\\')?;
     let par = &t[..i];
     Some(if par.len() == 2 && par.ends_with(':') { format!("{par}\\") } else { par.to_string() })
@@ -242,22 +264,49 @@ pub fn leaf(p: &str) -> String {
     }
 }
 
-pub fn shell_display_name(p: &str) -> String {
-    let mut info = SHFILEINFOW::default();
-    unsafe {
-        SHGetFileInfoW(&HSTRING::from(p), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME);
-    }
-    let s = from_wide(&info.szDisplayName);
-    if s.is_empty() {
-        leaf(p)
-    } else {
-        s
-    }
+/// Is the Windows display language the same as the app language? Then the shell's own type
+/// names fit; otherwise Dateien names the kinds itself (no German names in an English UI).
+fn shell_speaks_ui_language() -> bool {
+    use crate::i18n::Lang;
+    let primary = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF;
+    let want = match crate::i18n::lang() {
+        Lang::En => 0x09,
+        Lang::De => 0x07,
+        Lang::Ru => 0x19,
+        Lang::Zh => 0x04,
+        Lang::Hi => 0x39,
+        Lang::Ar => 0x01,
+    };
+    primary == want
+}
+
+fn own_kind(ext: &str) -> String {
+    use crate::i18n::{f1, tr, T};
+    let up = ext.to_uppercase();
+    let t = match ext {
+        "" => return tr(T::KindFile).to_string(),
+        "txt" | "log" | "text" => return tr(T::KindText).to_string(),
+        "pdf" => return tr(T::KindPdf).to_string(),
+        "exe" | "msi" | "appx" | "msix" | "appref-ms" => return tr(T::KindApp).to_string(),
+        "lnk" | "url" => return tr(T::KindAlias).to_string(),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "heic" | "tif" | "tiff" | "ico" | "svg" | "avif" => T::KindImage,
+        "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "wma" | "mid" | "opus" => T::KindAudio,
+        "mp4" | "mov" | "mkv" | "avi" | "webm" | "wmv" | "m4v" => T::KindVideo,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "cab" | "iso" => T::KindArchive,
+        "doc" | "docx" | "rtf" | "odt" | "xls" | "xlsx" | "ods" | "csv" | "ppt" | "pptx" | "odp" | "md" => T::KindDoc,
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp" | "cs" | "java" | "go" | "html" | "css" | "json" | "xml" | "yml" | "yaml" | "toml"
+        | "ps1" | "bat" | "cmd" | "sh" | "lua" | "kt" | "swift" | "sql" | "ini" => T::KindCode,
+        _ => T::KindExtFile,
+    };
+    f1(t, &up)
 }
 
 pub fn type_name(ext: &str, dir: bool) -> String {
     if dir {
-        return "Ordner".into();
+        return crate::i18n::tr(crate::i18n::T::Folder).into();
+    }
+    if !shell_speaks_ui_language() {
+        return own_kind(ext);
     }
     let probe = if ext.is_empty() { "file".to_string() } else { format!("x.{ext}") };
     let mut info = SHFILEINFOW::default();
@@ -272,26 +321,15 @@ pub fn type_name(ext: &str, dir: bool) -> String {
     }
     let t = from_wide(&info.szTypeName);
     if t.is_empty() {
-        if ext.is_empty() { "Datei".into() } else { format!("{}-Datei", ext.to_uppercase()) }
+        own_kind(ext)
     } else {
         t
     }
 }
 
-/// macOS style sizes: decimal units, German decimal comma.
+/// macOS style sizes in the UI language.
 pub fn fmt_size(b: u64) -> String {
-    if b < 1000 {
-        return format!("{b} Byte");
-    }
-    let units = ["KB", "MB", "GB", "TB", "PB"];
-    let mut v = b as f64 / 1000.0;
-    let mut i = 0;
-    while v >= 1000.0 && i < units.len() - 1 {
-        v /= 1000.0;
-        i += 1;
-    }
-    let s = if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
-    format!("{} {}", s.replace('.', ","), units[i])
+    crate::i18n::size(b)
 }
 
 fn local(ft: u64) -> SYSTEMTIME {
@@ -314,7 +352,8 @@ fn day_number(st: &SYSTEMTIME) -> i64 {
     d + (153 * mm + 2) / 5 + 365 * yy + yy / 4 - yy / 100 + yy / 400 - 32045
 }
 
-/// "Heute, 18:37", "Gestern, 09:12" or "12.12.2026, 10:20" like the Finder.
+/// "Today at 6:37 PM", "Heute, 18:37" or "Dec 12, 2026 at 10:20 AM" like the Finder, in the
+/// UI language.
 pub fn fmt_date(ft: u64) -> String {
     if ft == 0 {
         return "--".into();
@@ -323,16 +362,28 @@ pub fn fmt_date(ft: u64) -> String {
     let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let dn = day_number(&st);
     let today = day_number(&now);
-    let time = format!("{:02}:{:02}", st.wHour, st.wMinute);
-    if dn == today {
-        format!("Heute, {time}")
-    } else if dn == today - 1 {
-        format!("Gestern, {time}")
+    if dn == today || dn == today - 1 {
+        crate::i18n::relative_day(dn == today, st.wHour, st.wMinute)
     } else {
-        format!("{:02}.{:02}.{}, {time}", st.wDay, st.wMonth, st.wYear)
+        crate::i18n::date_time(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute)
     }
 }
 
 pub fn explorer_flag(name: &str) -> Option<u32> {
     crate::theme::reg_dword("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parents() {
+        assert_eq!(parent("C:\\a\\b"), Some("C:\\a".into()));
+        assert_eq!(parent("C:\\a"), Some("C:\\".into()));
+        assert_eq!(parent("C:\\"), None);
+        assert_eq!(parent("\\\\srv\\share\\dir"), Some("\\\\srv\\share".into()));
+        assert_eq!(parent("\\\\srv\\share"), None);
+        assert_eq!(leaf("C:\\a\\b.txt"), "b.txt");
+    }
 }

@@ -179,10 +179,8 @@ pub fn category(ext: &str) -> Category {
         "exe" | "msi" | "lnk" | "url" | "appref-ms" | "msix" | "appx" => (0x8E8E93, false, true),
         _ => (0x8E8E93, false, false),
     };
-    let mut label = e.to_uppercase();
-    if label.len() > 5 {
-        label.truncate(5);
-    }
+    // At most five characters (not bytes: extensions can contain any Unicode character).
+    let label: String = e.to_uppercase().chars().take(5).collect();
     Category { label, color, image, app }
 }
 
@@ -323,9 +321,14 @@ struct Loaded {
     px: Vec<u8>,
 }
 
+/// Bitmaps kept at most; the least recently drawn ones go first.
+const CACHE_MAX: usize = 1500;
+const CACHE_KEEP: usize = 1100;
+
 pub struct IconCache {
-    map: HashMap<String, Option<ID2D1Bitmap>>,
+    map: HashMap<String, (Option<ID2D1Bitmap>, u64)>,
     pending: HashSet<String>,
+    tick: u64,
     tx: Sender<Req>,
     rx: Receiver<Loaded>,
 }
@@ -397,14 +400,25 @@ fn load(r: &Req) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
     }
+    shell_image(&r.path, r.size, r.thumb)
+}
+
+/// Shell thumbnail (thumb = true) or icon of a file as premultiplied BGRA pixels.
+/// Call on a thread with COM initialised.
+pub fn shell_image(path: &str, size: u32, thumb: bool) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(r.path.as_str()), None).ok()?;
-        let flags = if r.thumb { SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
-        let hb = f.GetImage(SIZE { cx: r.size as i32, cy: r.size as i32 }, flags).ok()?;
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let flags = if thumb { SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK } else { SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK };
+        let hb = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, flags).ok()?;
         let out = hbitmap_pixels(hb);
         let _ = DeleteObject(hb);
         out
     }
+}
+
+/// Decodes a picture with WIC, fitted into max x max pixels (keeps the aspect ratio).
+pub fn decode_image(path: &str, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    load_wic(path, max)
 }
 
 impl IconCache {
@@ -433,13 +447,16 @@ impl IconCache {
                 }
             });
         }
-        IconCache { map: HashMap::new(), pending: HashSet::new(), tx, rx }
+        IconCache { map: HashMap::new(), pending: HashSet::new(), tick: 0, tx, rx }
     }
 
-    /// Cached bitmap or None (and starts loading it).
+    /// Cached bitmap or None (and starts loading it). Keys of thumbnails contain the file's
+    /// modification time, so a changed file gets a new picture.
     pub fn get(&mut self, key: &str, path: &str, size: u32, thumb: bool) -> Option<ID2D1Bitmap> {
-        if let Some(v) = self.map.get(key) {
-            return v.clone();
+        self.tick += 1;
+        if let Some(v) = self.map.get_mut(key) {
+            v.1 = self.tick;
+            return v.0.clone();
         }
         if self.pending.insert(key.to_string()) {
             let _ = self.tx.send(Req { key: key.to_string(), path: path.to_string(), size, thumb });
@@ -449,7 +466,7 @@ impl IconCache {
 
     /// True if loading failed for this key (draw the fallback).
     pub fn failed(&self, key: &str) -> bool {
-        matches!(self.map.get(key), Some(None))
+        matches!(self.map.get(key), Some((None, _)))
     }
 
     pub fn pump(&mut self, g: &Gfx) -> bool {
@@ -457,8 +474,15 @@ impl IconCache {
         while let Ok(l) = self.rx.try_recv() {
             self.pending.remove(&l.key);
             let b = if l.px.is_empty() { None } else { g.bitmap(l.w, l.h, &l.px) };
-            self.map.insert(l.key, b);
+            self.tick += 1;
+            self.map.insert(l.key, (b, self.tick));
             any = true;
+        }
+        if self.map.len() > CACHE_MAX {
+            let mut ages: Vec<u64> = self.map.values().map(|v| v.1).collect();
+            ages.sort_unstable();
+            let cut = ages[self.map.len() - CACHE_KEEP];
+            self.map.retain(|_, v| v.1 >= cut);
         }
         any
     }
@@ -466,5 +490,15 @@ impl IconCache {
     pub fn clear(&mut self) {
         self.map.clear();
         self.pending.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn labels_are_cut_by_characters() {
+        // used to panic: truncate(5) inside a multi-byte character
+        assert_eq!(super::category("äöüßéè").label, "ÄÖÜSS");
+        assert_eq!(super::category("png").label, "PNG");
     }
 }

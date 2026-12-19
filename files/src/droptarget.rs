@@ -1,10 +1,13 @@
 // Drop target: files dragged onto the window are copied or moved into the folder under the
-// pointer (or the open folder), with the usual Windows key rules.
+// pointer (or the open folder), with the usual Windows key rules and the effects the source allows.
 use crate::fsys;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::*;
 use windows::Win32::UI::Shell::*;
@@ -20,12 +23,13 @@ pub type TargetFn = fn(HWND, i32, i32) -> Option<String>;
 pub struct DropTarget {
     hwnd: HWND,
     files: RefCell<Vec<String>>,
+    allowed: Cell<DROPEFFECT>,
     target: TargetFn,
 }
 
 impl DropTarget {
     pub fn new(hwnd: HWND, target: TargetFn) -> IDropTarget {
-        DropTarget { hwnd, files: RefCell::new(Vec::new()), target }.into()
+        DropTarget { hwnd, files: RefCell::new(Vec::new()), allowed: Cell::new(DROPEFFECT_NONE), target }.into()
     }
 }
 
@@ -48,10 +52,58 @@ fn files_of(d: &IDataObject) -> Vec<String> {
     out
 }
 
+/// Volume of a path: "c:" for drive paths, "\\server\share" for UNC paths.
+fn volume(p: &str) -> String {
+    let p = if let Some(r) = p.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{r}")
+    } else if let Some(r) = p.strip_prefix("\\\\?\\") {
+        r.to_string()
+    } else {
+        p.to_string()
+    };
+    if let Some(rest) = p.strip_prefix("\\\\") {
+        let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+        return match (parts.next(), parts.next()) {
+            (Some(server), Some(share)) => format!("\\\\{server}\\{share}").to_lowercase(),
+            _ => String::new(),
+        };
+    }
+    match p.get(..2) {
+        Some(d) if d.ends_with(':') => d.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
 fn same_volume(a: &str, b: &str) -> bool {
-    let va = a.get(..2).unwrap_or("").to_ascii_lowercase();
-    let vb = b.get(..2).unwrap_or("").to_ascii_lowercase();
+    let (va, vb) = (volume(a), volume(b));
     !va.is_empty() && va == vb
+}
+
+/// Tells the source what happened (Shell drag and drop protocol). A move is done by us
+/// ("optimized move"), so the source must not delete anything: performed = none, logical = move.
+fn report_effect(d: &IDataObject, e: DROPEFFECT) {
+    let performed = if e == DROPEFFECT_MOVE { DROPEFFECT_NONE } else { e };
+    set_dword(d, w!("Performed DropEffect"), performed.0);
+    set_dword(d, w!("Logical Performed DropEffect"), e.0);
+}
+
+fn set_dword(d: &IDataObject, format: PCWSTR, v: u32) {
+    unsafe {
+        let cf = RegisterClipboardFormatW(format);
+        let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, 4) else { return };
+        let p = GlobalLock(hg) as *mut u32;
+        if p.is_null() {
+            let _ = GlobalFree(hg);
+            return;
+        }
+        *p = v;
+        let _ = GlobalUnlock(hg);
+        let fe = FORMATETC { cfFormat: cf as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let sm = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: hg }, pUnkForRelease: ManuallyDrop::new(None) };
+        if d.SetData(&fe, &sm, true).is_err() {
+            let _ = GlobalFree(hg);
+        }
+    }
 }
 
 impl DropTarget_Impl {
@@ -65,19 +117,42 @@ impl DropTarget_Impl {
         if files.is_empty() || files.iter().any(|f| f.eq_ignore_ascii_case(&dest) || dest.to_lowercase().starts_with(&(f.to_lowercase() + "\\"))) {
             return (DROPEFFECT_NONE, Some(dest));
         }
+        let allowed = self.allowed.get();
+        let ok = |e: DROPEFFECT| allowed.0 & e.0 != 0;
         let ctrl = keys.0 & MK_CONTROL.0 != 0;
         let shift = keys.0 & MK_SHIFT.0 != 0;
         let alt = keys.0 & MK_ALT != 0;
-        let e = if alt || (ctrl && shift) {
-            DROPEFFECT_LINK
+        let explicit = if alt || (ctrl && shift) {
+            Some(DROPEFFECT_LINK)
         } else if ctrl {
-            DROPEFFECT_COPY
+            Some(DROPEFFECT_COPY)
         } else if shift {
-            DROPEFFECT_MOVE
-        } else if same_volume(&files[0], &dest) {
-            DROPEFFECT_MOVE
+            Some(DROPEFFECT_MOVE)
         } else {
-            DROPEFFECT_COPY
+            None
+        };
+        let e = match explicit {
+            // A key asks for one effect: only that one, if the source allows it.
+            Some(e) => {
+                if ok(e) {
+                    e
+                } else {
+                    DROPEFFECT_NONE
+                }
+            }
+            None => {
+                let first = if same_volume(&files[0], &dest) { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
+                let second = if first == DROPEFFECT_MOVE { DROPEFFECT_COPY } else { DROPEFFECT_MOVE };
+                if ok(first) {
+                    first
+                } else if ok(second) {
+                    second
+                } else if ok(DROPEFFECT_LINK) {
+                    DROPEFFECT_LINK
+                } else {
+                    DROPEFFECT_NONE
+                }
+            }
         };
         (e, Some(dest))
     }
@@ -95,15 +170,25 @@ impl DropTarget_Impl {
 impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(&self, d: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
         *self.files.borrow_mut() = d.map(files_of).unwrap_or_default();
+        unsafe {
+            self.allowed.set(if eff.is_null() { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK } else { *eff });
+        }
         let (e, _) = self.effect(keys, pt.x, pt.y);
-        unsafe { *eff = e };
+        if !eff.is_null() {
+            unsafe { *eff = e };
+        }
         self.hover(pt.x, pt.y, true);
         Ok(())
     }
 
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, eff: *mut DROPEFFECT) -> Result<()> {
+        if !eff.is_null() {
+            unsafe { self.allowed.set(*eff) };
+        }
         let (e, _) = self.effect(keys, pt.x, pt.y);
-        unsafe { *eff = e };
+        if !eff.is_null() {
+            unsafe { *eff = e };
+        }
         self.hover(pt.x, pt.y, true);
         Ok(())
     }
@@ -118,8 +203,13 @@ impl IDropTarget_Impl for DropTarget_Impl {
         if let Some(d) = d {
             *self.files.borrow_mut() = files_of(d);
         }
+        if !eff.is_null() {
+            unsafe { self.allowed.set(*eff) };
+        }
         let (e, dest) = self.effect(keys, pt.x, pt.y);
-        unsafe { *eff = e };
+        if !eff.is_null() {
+            unsafe { *eff = e };
+        }
         self.hover(0, 0, false);
         let files = std::mem::take(&mut *self.files.borrow_mut());
         if let (Some(dest), false) = (dest, files.is_empty()) {
@@ -129,7 +219,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 crate::ops::run(self.hwnd, crate::ops::Op::Copy(files, dest));
             } else if e == DROPEFFECT_LINK {
                 for f in &files {
-                    let target = crate::ops::unique_name(&dest, &format!("{} Alias", fsys::leaf(f)), ".lnk");
+                    let target = crate::ops::unique_name(&dest, &format!("{} {}", fsys::leaf(f), crate::i18n::tr(crate::i18n::T::AliasSuffix)), ".lnk");
                     unsafe {
                         if let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) {
                             let _ = link.SetPath(&HSTRING::from(f.as_str()));
@@ -140,10 +230,30 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     }
                 }
             }
+            if e != DROPEFFECT_NONE {
+                if let Some(d) = d {
+                    report_effect(d, e);
+                }
+            }
             unsafe {
                 let _ = PostMessageW(self.hwnd, WM_DROP_DONE, WPARAM(0), LPARAM(0));
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes() {
+        assert!(same_volume("C:\\a\\b.txt", "c:\\x"));
+        assert!(!same_volume("C:\\a", "D:\\a"));
+        assert!(same_volume("\\\\srv\\share\\a", "\\\\SRV\\Share\\b\\c"));
+        assert!(!same_volume("\\\\srv\\one\\a", "\\\\srv\\two\\a"));
+        assert!(same_volume("\\\\?\\UNC\\srv\\share\\a", "\\\\srv\\share"));
+        assert!(same_volume("\\\\?\\C:\\a", "C:\\b"));
     }
 }
