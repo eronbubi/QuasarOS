@@ -82,7 +82,7 @@ static D2D1_RECT_F Inflate(const D2D1_RECT_F& r, float d) { return D2D1::RectF(r
 static D2D1_ROUNDED_RECT RR(const D2D1_RECT_F& r, float rad) { return D2D1::RoundedRect(r, rad, rad); }
 
 // Sidebar icons: white symbol on a coloured rounded square.
-enum Icon { icGeneral, icAppearance, icGlass, icDock, icMenuBar, icWallpaper, icLock, icKeyboard };
+enum Icon { icGeneral, icAppearance, icGlass, icDock, icMenuBar, icWallpaper, icLock, icKeyboard, icIsland };
 
 static void DrawPageIcon(ID2D1DeviceContext* dc, int icon, const D2D1_RECT_F& r, uint32_t color) {
     if (g.dark && color == 0x1D1D1F) color = 0x48484A;
@@ -169,6 +169,11 @@ static void DrawPageIcon(ID2D1DeviceContext* dc, int icon, const D2D1_RECT_F& r,
             for (int i = 0; i < 4; ++i)
                 dc->FillRectangle(RectF(cx - W * 0.22f + i * W * 0.13f, cy - W * 0.10f + row * W * 0.10f, W * 0.06f, W * 0.05f), wb);
         dc->FillRectangle(D2D1::RectF(cx - W * 0.14f, cy + W * 0.10f, cx + W * 0.14f, cy + W * 0.14f), wb);
+        break;
+    }
+    case icIsland: {   // QuasarOS 2.0: phone outline with the island
+        dc->DrawRoundedRectangle(RR(D2D1::RectF(cx - W * 0.22f, cy - W * 0.32f, cx + W * 0.22f, cy + W * 0.32f), W * 0.09f), wb, sw);
+        dc->FillRoundedRectangle(RR(D2D1::RectF(cx - W * 0.10f, cy - W * 0.22f, cx + W * 0.10f, cy - W * 0.14f), W * 0.04f), wb);
         break;
     }
     }
@@ -542,6 +547,47 @@ public:
             c.rows.push_back(toggle(T(L"Wochentag anzeigen", L"Show the day of the week"), L"clockWeekday", 1));
             c.rows.push_back(toggle(T(L"Datum anzeigen", L"Show date"), L"clockDate", 1));
             c.rows.push_back(toggle(T(L"Sekunden anzeigen", L"Display the time with seconds"), L"clockSeconds", 0));
+            p.sections.push_back(c);
+            pages.push_back(p);
+        }
+        // ---- QuasarOS 2.0: Dynamic Island ----
+        {
+            SPage p{L"island", T(L"Dynamic Island", L"Dynamic Island"), icIsland, 0x1D1D1F};
+            auto islandOn = [this] { return geti(L"islandOn", 1) != 0; };
+            SSection s{L"", T(L"Klick auf die Form öffnet die große Ansicht mit Steuerung. Esc oder ein Klick daneben schließt sie.",
+                              L"Click the shape for the large view with controls. Esc or a click elsewhere closes it.")};
+            s.rows.push_back(toggle(T(L"Dynamic Island", L"Dynamic Island"), L"islandOn", 1,
+                                    T(L"Schwarze Form oben in der Mitte für Musik, Timer, Mitteilungen und mehr.",
+                                      L"Black shape at the top centre for music, timers, notifications and more.")));
+            SRow style;
+            style.kind = SRow::Choice;
+            style.label = T(L"Stil", L"Style");
+            style.options = {L"Dynamic Island", T(L"MacBook-Notch", L"MacBook notch")};
+            style.getI = [this] { return std::clamp(geti(L"islandStyle", 0), 0, 1); };
+            style.setI = [this](int i) { seti(L"islandStyle", i); };
+            style.enabled = islandOn;
+            s.rows.push_back(style);
+            p.sections.push_back(s);
+            SSection c{T(L"Anzeigen", L"Show")};
+            auto item = [&](const wchar_t* de, const wchar_t* en, const wchar_t* key, const wchar_t* subDe = nullptr, const wchar_t* subEn = nullptr) {
+                SRow r = toggle(T(de, en), key, 1, subDe ? std::wstring(T(subDe, subEn)) : std::wstring());
+                r.enabled = islandOn;
+                c.rows.push_back(r);
+            };
+            item(L"Musikwiedergabe", L"Now playing", L"islandMusic");
+            item(L"Lautstärke und Helligkeit", L"Volume and brightness", L"islandVolume",
+                 L"Die Lautstärketasten zeigen den Pegel hier statt im Windows-Fenster.", L"Volume keys show the level here instead of the Windows flyout.");
+            item(L"Laden", L"Charging", L"islandBattery");
+            item(L"Audiogeräte", L"Audio devices", L"islandAudio");
+            item(L"Bildschirmfotos", L"Screenshots", L"islandShot");
+            item(L"Kopieren in „Dateien“", L"Copying in Files", L"islandCopy");
+            item(L"Timer und Stoppuhr", L"Timer and stopwatch", L"islandTimer");
+            item(L"Mikrofon und Kamera", L"Microphone and camera", L"islandPrivacy");
+            item(L"Feststelltaste und Fokus", L"Caps Lock and Focus", L"islandKeys");
+            item(L"Mitteilungen", L"Notifications", L"islandNotify");
+            SRow ban = toggle(T(L"Banner oben rechts", L"Banners at the top right"), L"islandBanners", 1);
+            ban.enabled = [this] { return geti(L"islandOn", 1) != 0 && geti(L"islandNotify", 1) != 0; };
+            c.rows.push_back(ban);
             p.sections.push_back(c);
             pages.push_back(p);
         }

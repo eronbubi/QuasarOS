@@ -6,6 +6,7 @@
 //   Ctrl+Alt+Shift+Q   -> quit QuasarOS (emergency exit, always works)
 //   Right click on the desktop -> macOS desktop menu (Alt + right click keeps the Windows menu)
 #include "common.h"
+#include "island.h"
 #include <thread>
 #include <atomic>
 
@@ -41,6 +42,8 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
     if (k->flags & LLKHF_INJECTED) return CallNextHookEx(g_kb, code, wp, lp);
     bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
     bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+    // QuasarOS 2.0: volume keys go to the Dynamic Island (no Windows flyout), Caps Lock info.
+    if (IslandKeyHook(k->vkCode, down, up)) return 1;
     DWORD vk = k->vkCode;
     bool isWin = vk == VK_LWIN || vk == VK_RWIN;
     bool isAlt = vk == VK_LMENU || vk == VK_RMENU;

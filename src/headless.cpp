@@ -18,12 +18,15 @@
 //   key <vk>                   a key press to the newest visible layer (e.g. 27 = Esc)
 //   lang <en|de|ru|zh|hi|ar>   switch the UI language at run time (saved like the settings do)
 //   langmenu                   open the language pop-up of the settings window (General page)
+//   island <tokens> | island-move/-down/-up <x> <y> | island-leave | island-outside | island-copy <text> ...
+//                              Dynamic Island (see IslandHeadlessCommand in island.cpp)
 #include "shell.h"
 #include "capture.h"
 #include "snapshot.h"
 #include "menubar.h"
 #include "dock.h"
 #include "windowfx.h"
+#include "island.h"
 #include <sstream>
 
 namespace q {
@@ -130,6 +133,9 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"update") HeadlessUpdateCard();
         else if (op == L"lang") SettingsTestAction(L"lang:" + rest());
         else if (op == L"langmenu") SettingsTestAction(L"langmenu");
+        else if (op.rfind(L"island", 0) == 0) {   // Dynamic Island
+            if (!IslandHeadlessCommand(op, rest())) { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
+        }
         else { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
     }
     Log(L"headless: done, %d problem(s)", fails);

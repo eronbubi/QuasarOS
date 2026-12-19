@@ -1,5 +1,6 @@
 // QuasarOS - Control Center: network, focus, appearance, display brightness, sound, now playing.
 #include "shell.h"
+#include "island.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <physicalmonitorenumerationapi.h>
@@ -289,7 +290,11 @@ public:
     }
 
     void applySlider(int which, float v) {
-        if (which == 1) { g_brightWant = (int)std::lround(v * 100); g_bright = (int)std::lround(v * 100); }
+        if (which == 1) {
+            g_brightWant = (int)std::lround(v * 100);
+            g_bright = (int)std::lround(v * 100);
+            IslandBrightness(v);   // QuasarOS 2.0: level in the Dynamic Island
+        }
         if (which == 2) {
             volume = v;
             if (auto ep = Endpoint()) { ep->SetMasterVolumeLevelScalar(v, nullptr); if (muted && v > 0) { ep->SetMute(FALSE, nullptr); muted = false; } }
