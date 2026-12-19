@@ -7,6 +7,7 @@ mod droptarget;
 mod edit;
 mod fsys;
 mod gfx;
+mod i18n;
 mod icons;
 mod menu;
 mod ops;

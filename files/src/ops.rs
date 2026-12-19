@@ -1,6 +1,7 @@
 // Shell operations. File changes go through IFileOperation (undo, recycle bin, progress and
 // conflict dialogs exactly like Explorer) on their own STA threads.
 use crate::fsys;
+use crate::i18n::{tr, T};
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,7 +202,7 @@ pub fn run(hwnd: HWND, op: Op) {
     });
 }
 
-/// Name for a copy in the same folder: "Name Kopie.txt", "Name Kopie 2.txt" ... (macOS style).
+/// Name for a copy in the same folder: "Name copy.txt", "Name copy 2.txt" ... (macOS style).
 fn copy_target(p: &str, dir: &str) -> String {
     let leaf = fsys::leaf(p);
     let (stem, ext) = if fsys::is_dir(p) {
@@ -212,7 +213,7 @@ fn copy_target(p: &str, dir: &str) -> String {
             _ => (leaf.clone(), String::new()),
         }
     };
-    unique_name(dir, &format!("{stem} Kopie"), &ext)
+    unique_name(dir, &format!("{stem} {}", tr(T::CopySuffix)), &ext)
 }
 
 fn same_dir(a: &str, b: &str) -> bool {
@@ -306,13 +307,13 @@ pub fn unique_name(dir: &str, stem: &str, ext: &str) -> String {
 }
 
 pub fn new_folder(dir: &str) -> Option<String> {
-    let p = unique_name(dir, "Neuer Ordner", "");
+    let p = unique_name(dir, tr(T::NewFolder), "");
     std::fs::create_dir(&p).ok()?;
     Some(p)
 }
 
 pub fn new_text(dir: &str) -> Option<String> {
-    let p = unique_name(dir, "Neues Textdokument", ".txt");
+    let p = unique_name(dir, tr(T::NewTextDoc), ".txt");
     std::fs::write(&p, b"").ok()?;
     Some(p)
 }
@@ -320,7 +321,7 @@ pub fn new_text(dir: &str) -> Option<String> {
 pub fn make_alias(paths: &[String]) {
     for p in paths {
         let Some(dir) = fsys::parent(p) else { continue };
-        let target = unique_name(&dir, &format!("{} Alias", fsys::leaf(p)), ".lnk");
+        let target = unique_name(&dir, &format!("{} {}", fsys::leaf(p), tr(T::AliasSuffix)), ".lnk");
         unsafe {
             let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { continue };
             let _ = link.SetPath(&hs(p));

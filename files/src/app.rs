@@ -2,6 +2,7 @@
 // pane, details list, status bar) in macOS Finder colours, with macOS-style icons.
 use crate::edit::TextEdit;
 use crate::fsys::{self, Drive, Item, Loc};
+use crate::i18n::{self, f1, f2, tr, T};
 use crate::gfx::*;
 use crate::icons::{self, Glyph, IconCache};
 use crate::menu::{self, MItem};
@@ -28,6 +29,7 @@ pub const T_RELOAD: usize = 3;
 pub const T_SETTINGS: usize = 4;
 pub const T_TYPE: usize = 5;
 pub const T_SLOW: usize = 7;
+pub const T_TIP: usize = 8;
 
 /// A refresh waits this long for more change notifications, but never longer than RELOAD_MAX
 /// after the first one (continuous writes must not starve it).
@@ -203,6 +205,10 @@ pub struct App {
     reload_first: Option<std::time::Instant>,
     pending_tries: u8,
     path_token: u64,
+    /// Text widths (design px) of the labelled command buttons New, Sort, View.
+    label_w: [f32; 3],
+    /// Tooltip: element under the mouse and whether its tip is showing.
+    tip: Option<(Hot, bool)>,
 }
 
 type Marks = (Option<String>, Option<String>);
@@ -303,7 +309,11 @@ impl App {
             reload_first: None,
             pending_tries: 0,
             path_token: 0,
+            label_w: [40.0, 60.0, 60.0],
+            tip: None,
         };
+        i18n::set_lang(i18n::from_settings());
+        app.update_label_widths();
         if let Some(m) = crate::theme::quasar_setting("filesMode") {
             app.mode = if m == 1 { Mode::Icons } else { Mode::List };
         }
@@ -337,14 +347,14 @@ impl App {
 
     // ---- Sidebar ------------------------------------------------------------------
     fn build_side(&mut self) {
-        let mut v = vec![Side { label: "Favoriten".into(), kind: SideKind::Header }];
+        let mut v = vec![Side { label: tr(T::Favorites).into(), kind: SideKind::Header }];
         let favs = [
-            (FOLDERID_Desktop, "Schreibtisch", Glyph::Desktop),
-            (FOLDERID_Downloads, "Downloads", Glyph::Downloads),
-            (FOLDERID_Documents, "Dokumente", Glyph::Documents),
-            (FOLDERID_Pictures, "Bilder", Glyph::Pictures),
-            (FOLDERID_Music, "Musik", Glyph::Music),
-            (FOLDERID_Videos, "Filme", Glyph::Videos),
+            (FOLDERID_Desktop, tr(T::Desktop), Glyph::Desktop),
+            (FOLDERID_Downloads, tr(T::Downloads), Glyph::Downloads),
+            (FOLDERID_Documents, tr(T::Documents), Glyph::Documents),
+            (FOLDERID_Pictures, tr(T::Pictures), Glyph::Pictures),
+            (FOLDERID_Music, tr(T::Music), Glyph::Music),
+            (FOLDERID_Videos, tr(T::Movies), Glyph::Videos),
         ];
         for (id, name, gl) in favs.iter() {
             if let Some(p) = fsys::known_folder(id) {
@@ -354,12 +364,12 @@ impl App {
         if let Some(p) = fsys::known_folder(&FOLDERID_Profile) {
             v.push(Side { label: fsys::leaf(&p), kind: SideKind::Place(p, Glyph::Home) });
         }
-        v.push(Side { label: "Orte".into(), kind: SideKind::Header });
-        v.push(Side { label: "Dieser PC".into(), kind: SideKind::Pc });
+        v.push(Side { label: tr(T::Locations).into(), kind: SideKind::Header });
+        v.push(Side { label: tr(T::ThisPc).into(), kind: SideKind::Pc });
         for d in &self.drives {
             v.push(Side { label: d.name.clone(), kind: SideKind::Drive(d.root.clone(), d.removable) });
         }
-        v.push(Side { label: "Papierkorb".into(), kind: SideKind::Trash });
+        v.push(Side { label: tr(T::Trash).into(), kind: SideKind::Trash });
         self.side = v;
     }
 
@@ -575,7 +585,7 @@ impl App {
     }
 
     fn build_crumbs(&mut self) {
-        let mut c = vec![("Dieser PC".to_string(), Loc::Pc)];
+        let mut c = vec![(tr(T::ThisPc).to_string(), Loc::Pc)];
         match &self.loc {
             Loc::Dir(d) => {
                 let mut parts: Vec<String> = Vec::new();
@@ -591,7 +601,7 @@ impl App {
                 }
             }
             Loc::Search { root, query } => {
-                c.push((format!("Suche nach „{query}“ in {}", fsys::leaf(root)), self.loc.clone()));
+                c.push((f2(T::SearchIn, query, &fsys::leaf(root)), self.loc.clone()));
             }
             Loc::Pc => {}
         }
@@ -600,7 +610,7 @@ impl App {
 
     fn update_title(&self) {
         let t = match &self.loc {
-            Loc::Pc => "Dieser PC".to_string(),
+            Loc::Pc => tr(T::ThisPc).to_string(),
             Loc::Dir(d) => {
                 if fsys::parent(d).is_none() {
                     self.root_label(d)
@@ -608,7 +618,7 @@ impl App {
                     fsys::leaf(d)
                 }
             }
-            Loc::Search { query, .. } => format!("Suche: {query}"),
+            Loc::Search { query, .. } => f1(T::SearchTitle, query),
         };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(t));
@@ -714,12 +724,12 @@ impl App {
                     self.loading = false;
                     let mut tiles = Vec::new();
                     for (id, name, gl) in [
-                        (FOLDERID_Desktop, "Schreibtisch", Glyph::Desktop),
-                        (FOLDERID_Documents, "Dokumente", Glyph::Documents),
-                        (FOLDERID_Downloads, "Downloads", Glyph::Downloads),
-                        (FOLDERID_Pictures, "Bilder", Glyph::Pictures),
-                        (FOLDERID_Music, "Musik", Glyph::Music),
-                        (FOLDERID_Videos, "Filme", Glyph::Videos),
+                        (FOLDERID_Desktop, tr(T::Desktop), Glyph::Desktop),
+                        (FOLDERID_Documents, tr(T::Documents), Glyph::Documents),
+                        (FOLDERID_Downloads, tr(T::Downloads), Glyph::Downloads),
+                        (FOLDERID_Pictures, tr(T::Pictures), Glyph::Pictures),
+                        (FOLDERID_Music, tr(T::Music), Glyph::Music),
+                        (FOLDERID_Videos, tr(T::Movies), Glyph::Videos),
                     ] {
                         if let Some(p) = fsys::known_folder(&id) {
                             tiles.push(PcTile::Folder(name.into(), p, gl));
@@ -1045,15 +1055,17 @@ impl App {
         let h = self.s(28.0);
         let mut x = self.s(SIDE_W + 12.0);
         let mut out = Vec::new();
+        // labelled buttons are as wide as their text in the UI language (+ glyph and chevron)
+        let lw = |k: usize| self.label_w[k] + 56.0;
         let specs: [(u8, &str, f32); 10] = [
-            (0, "Neu", 70.0),
+            (0, tr(T::New), lw(0)),
             (1, "", 32.0),
             (2, "", 32.0),
             (3, "", 32.0),
             (4, "", 32.0),
             (5, "", 32.0),
-            (6, "Sortieren", 104.0),
-            (7, "Anzeigen", 100.0),
+            (6, tr(T::Sort), lw(1)),
+            (7, tr(T::View), lw(2)),
             (8, "", 32.0),
             (255, "", 0.0),
         ];
@@ -1402,7 +1414,7 @@ impl App {
         }
         let str_ = ltrb(sr.left + s(28.0), sr.top, sr.right - s(26.0), sr.bottom);
         if self.search.text.is_empty() && self.focus != Focus::Search {
-            g.text("Suchen", str_, s(13.0), Weight::Regular, t.text2, Align::Left);
+            g.text(tr(T::Search), str_, s(13.0), Weight::Regular, t.text2, Align::Left);
         } else {
             let c = edit_draw(g, &self.search, str_, s(13.0), t, self.caret_on);
             if self.focus == Focus::Search {
@@ -1455,25 +1467,25 @@ impl App {
             let c = self.content();
             g.stroke_rr(inflate(&c, -s(3.0)), s(6.0), t.accent, s(2.5));
         }
+        self.paint_tip(t);
     }
 
     fn status_text(&self) -> String {
-        let free = self.free.map(|f| format!(", {} verfügbar", fsys::fmt_size(f))).unwrap_or_default();
+        let free = self.free.map(|f| format!("{}{}", i18n::comma(), f1(T::Available, &fsys::fmt_size(f)))).unwrap_or_default();
         match &self.loc {
-            Loc::Pc => format!("{} Laufwerke", self.pc.iter().filter(|p| matches!(p, PcTile::Drive(_))).count()),
+            Loc::Pc => i18n::drives(self.pc.iter().filter(|p| matches!(p, PcTile::Drive(_))).count() as u64),
             _ => {
                 if self.loading && self.items.is_empty() {
-                    return "Wird geladen …".into();
+                    return tr(T::Loading).into();
                 }
                 let n = self.view.len();
                 let k = self.selected_count();
                 if k > 0 {
                     let size: u64 = self.view.iter().filter(|&&i| self.sel[i] && !self.items[i].dir).map(|&i| self.items[i].size).sum();
                     let sz = if size > 0 { format!(" ({})", fsys::fmt_size(size)) } else { String::new() };
-                    format!("{k} von {n} ausgewählt{sz}{free}")
+                    format!("{}{sz}{free}", f2(T::SelectedOf, &i18n::int(k as u64), &i18n::int(n as u64)))
                 } else {
-                    let obj = if n == 1 { "Objekt" } else { "Objekte" };
-                    format!("{n} {obj}{free}")
+                    format!("{}{free}", i18n::items(n as u64))
                 }
             }
         }
@@ -1497,13 +1509,13 @@ impl App {
         let s = |v: f32| v * g.scale;
         if !matches!(self.loc, Loc::Pc) && self.view.is_empty() {
             let msg = if let Some(e) = &self.error {
-                format!("Ordner kann nicht geöffnet werden: {e}")
+                f1(T::CantOpen, e)
             } else if self.loading {
-                if matches!(self.loc, Loc::Search { .. }) { "Suche läuft …".into() } else { String::new() }
+                if matches!(self.loc, Loc::Search { .. }) { tr(T::Searching).into() } else { String::new() }
             } else if !self.search.text.is_empty() || matches!(self.loc, Loc::Search { .. }) {
-                "Keine Treffer".into()
+                tr(T::NoResults).into()
             } else {
-                "Dieser Ordner ist leer.".into()
+                tr(T::EmptyFolder).into()
             };
             g.text(&msg, ltrb(c.left, c.top + s(80.0), c.right, c.top + s(120.0)), s(13.0), Weight::Regular, t.text2, Align::Center);
         }
@@ -1577,7 +1589,7 @@ impl App {
         let hr = ltrb(c.left, c.top, c.right, c.top + HEAD_H * s);
         g.fill(hr, t.bg);
         g.fill(ltrb(c.left + 8.0 * s, hr.bottom - 1.0, c.right - 8.0 * s, hr.bottom), t.sep);
-        let names = ["Name", "Änderungsdatum", if search { "Ort" } else { "Typ" }, "Größe"];
+        let names = [tr(T::ColName), tr(T::ColDate), if search { tr(T::ColWhere) } else { tr(T::ColKind) }, tr(T::ColSize)];
         let keys = [Sort::Name, Sort::Date, Sort::Type, Sort::Size];
         for k in 0..4 {
             let r = ltrb(edges[k], hr.top, edges[k + 1], hr.bottom);
@@ -1655,7 +1667,7 @@ impl App {
         let avail = c.right - x0 - 16.0 * s;
         let g = &self.gfx;
         // folders
-        g.text("Ordner", ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
+        g.text(tr(T::Folders), ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
         y += 28.0 * s;
         let fw = 200.0 * s;
         let fh = 58.0 * s;
@@ -1668,7 +1680,7 @@ impl App {
             rects[i] = r;
         }
         y += ((folders.len() + per - 1) / per) as f32 * fh + 18.0 * s;
-        g.text("Geräte und Laufwerke", ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
+        g.text(tr(T::DevicesDrives), ltrb(x0, y, c.right, y + 20.0 * s), 13.0 * s, Weight::Semibold, t.text, Align::Left);
         y += 28.0 * s;
         let dw = 270.0 * s;
         let dh = 70.0 * s;
@@ -1699,7 +1711,7 @@ impl App {
                         g.fill_rr(bar, 3.0 * s, t.field);
                         let fill = ltrb(bar.left, bar.top, bar.left + (bar.right - bar.left) * used.clamp(0.0, 1.0), bar.bottom);
                         g.fill_rr(fill, 3.0 * s, if used > 0.9 { hex(0xFF3B30, 1.0) } else { t.accent });
-                        let info = format!("{} frei von {}", fsys::fmt_size(d.free), fsys::fmt_size(d.total));
+                        let info = f2(T::FreeOf, &fsys::fmt_size(d.free), &fsys::fmt_size(d.total));
                         g.text(&info, ltrb(tx, r.top + 36.0 * s, r.right - 8.0 * s, r.top + 54.0 * s), 11.0 * s, Weight::Regular, t.text2, Align::Left);
                     }
                 }
@@ -1762,6 +1774,7 @@ impl App {
             self.hot = h;
             self.inv();
         }
+        self.update_tip();
     }
 
     fn update_marquee(&mut self) {
@@ -1786,11 +1799,13 @@ impl App {
             self.hot = Hot::None;
             self.inv();
         }
+        self.hide_tip();
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         menu::close_all();
         self.kill_slow_click();
+        self.hide_tip();
         let h = self.hit(x, y);
         self.hot = h;
         self.press_path = None;
@@ -2039,12 +2054,12 @@ impl App {
             }
             Hot::Pc(i) => {
                 self.pc_sel = Some(i);
-                vec![MItem::new("Öffnen", 60), MItem::new("In neuem Fenster öffnen", 61), MItem::sep(), MItem::new("Informationen", 62)]
+                vec![MItem::new(tr(T::Open), 60), MItem::new(tr(T::OpenNewWindow), 61), MItem::sep(), MItem::new(tr(T::GetInfo), 62)]
             }
             Hot::Side(i) => {
                 if self.side_target(i).is_some() {
                     self.pc_sel = None;
-                    vec![MItem::new("Öffnen", 70), MItem::new("In neuem Fenster öffnen", 71), MItem::new("Informationen", 72)]
+                    vec![MItem::new(tr(T::Open), 70), MItem::new(tr(T::OpenNewWindow), 71), MItem::new(tr(T::GetInfo), 72)]
                 } else {
                     Vec::new()
                 }
@@ -2064,7 +2079,7 @@ impl App {
         let paths = self.selected_paths();
         let single = paths.len() == 1;
         let one: Option<Item> = if single { self.view.iter().map(|&i| &self.items[i]).find(|it| it.path == paths[0]).cloned() } else { None };
-        let mut m = vec![MItem::new("Öffnen", 1)];
+        let mut m = vec![MItem::new(tr(T::Open), 1)];
         if let Some(it) = &one {
             if !it.dir {
                 self.openwith = ops::handlers(&it.ext);
@@ -2072,26 +2087,26 @@ impl App {
                 if !sub.is_empty() {
                     sub.push(MItem::sep());
                 }
-                sub.push(MItem::new("Andere …", 2));
-                m.push(MItem::submenu("Öffnen mit", sub));
+                sub.push(MItem::new(tr(T::Other), 2));
+                m.push(MItem::submenu(tr(T::OpenWith), sub));
             } else {
-                m.push(MItem::new("In neuem Fenster öffnen", 25));
+                m.push(MItem::new(tr(T::OpenNewWindow), 25));
             }
         }
         m.push(MItem::sep());
-        m.push(MItem::new("In den Papierkorb legen", 3).key("Entf"));
+        m.push(MItem::new(tr(T::MoveToTrash), 3).key(&i18n::key("Del")));
         m.push(MItem::sep());
-        m.push(MItem::new("Informationen", 4).key("Alt+Enter"));
-        m.push(MItem::new("Umbenennen", 5).key("F2").off(!single));
-        m.push(MItem::new("Duplizieren", 6));
-        m.push(MItem::new("Alias erzeugen", 7));
+        m.push(MItem::new(tr(T::GetInfo), 4).key("Alt+Enter"));
+        m.push(MItem::new(tr(T::Rename), 5).key("F2").off(!single));
+        m.push(MItem::new(tr(T::Duplicate), 6).key(&i18n::key("Ctrl+D")));
+        m.push(MItem::new(tr(T::MakeAlias), 7));
         m.push(MItem::sep());
-        m.push(MItem::new("Ausschneiden", 8).key("Strg+X"));
-        let copy = if let Some(it) = &one { format!("„{}“ kopieren", self.display_name(it)) } else { format!("{} Objekte kopieren", paths.len()) };
-        m.push(MItem::new(&copy, 9).key("Strg+C"));
-        m.push(MItem::new("Pfad kopieren", 11));
+        m.push(MItem::new(tr(T::Cut), 8).key(&i18n::key("Ctrl+X")));
+        let copy = if let Some(it) = &one { f1(T::CopyNamed, &self.display_name(it)) } else { f1(T::CopyItems, &i18n::int(paths.len() as u64)) };
+        m.push(MItem::new(&copy, 9).key(&i18n::key("Ctrl+C")));
+        m.push(MItem::new(tr(T::CopyPath), 11));
         m.push(MItem::sep());
-        m.push(MItem::new("Weitere Optionen …", 12));
+        m.push(MItem::new(tr(T::MoreOptions), 12));
         m
     }
 
@@ -2099,43 +2114,43 @@ impl App {
         let dir = matches!(self.loc, Loc::Dir(_));
         let sort = |label: &str, id: u32, k: Sort| MItem::new(label, id).check(self.sort == k);
         vec![
-            MItem::new("Neuer Ordner", 13).key("Strg+Umschalt+N").off(!dir),
-            MItem::new("Neues Textdokument", 14).off(!dir),
+            MItem::new(tr(T::NewFolder), 13).key(&i18n::key("Ctrl+Shift+N")).off(!dir),
+            MItem::new(tr(T::NewTextDoc), 14).off(!dir),
             MItem::sep(),
-            MItem::new("Informationen", 27).off(!dir),
-            MItem::new("Objekt einsetzen", 10).key("Strg+V").off(!dir || !ops::has_files()),
+            MItem::new(tr(T::GetInfo), 27).off(!dir),
+            MItem::new(tr(T::PasteItem), 10).key(&i18n::key("Ctrl+V")).off(!dir || !ops::has_files()),
             MItem::sep(),
             MItem::submenu(
-                "Darstellung",
-                vec![MItem::new("Als Liste", 16).check(self.mode == Mode::List), MItem::new("Als Symbole", 17).check(self.mode == Mode::Icons)],
+                tr(T::ViewMenu),
+                vec![MItem::new(tr(T::AsList), 16).check(self.mode == Mode::List), MItem::new(tr(T::AsIcons), 17).check(self.mode == Mode::Icons)],
             ),
             MItem::submenu(
-                "Sortieren nach",
+                tr(T::SortBy),
                 vec![
-                    sort("Name", 18, Sort::Name),
-                    sort("Änderungsdatum", 19, Sort::Date),
-                    sort("Typ", 20, Sort::Type),
-                    sort("Größe", 21, Sort::Size),
+                    sort(tr(T::ColName), 18, Sort::Name),
+                    sort(tr(T::ColDate), 19, Sort::Date),
+                    sort(tr(T::ColKind), 20, Sort::Type),
+                    sort(tr(T::ColSize), 21, Sort::Size),
                     MItem::sep(),
-                    MItem::new("Aufsteigend", 22).check(self.asc),
-                    MItem::new("Absteigend", 23).check(!self.asc),
+                    MItem::new(tr(T::Ascending), 22).check(self.asc),
+                    MItem::new(tr(T::Descending), 23).check(!self.asc),
                 ],
             ),
             MItem::sep(),
-            MItem::new("Im Terminal öffnen", 15).off(!dir),
-            MItem::new("Aktualisieren", 26).key("F5"),
+            MItem::new(tr(T::OpenTerminal), 15).off(!dir),
+            MItem::new(tr(T::Refresh), 26).key("F5"),
             MItem::sep(),
-            MItem::new("Weitere Optionen …", 12).off(!dir),
+            MItem::new(tr(T::MoreOptions), 12).off(!dir),
         ]
     }
 
     fn view_menu(&self) -> Vec<MItem> {
         vec![
-            MItem::new("Als Liste", 16).check(self.mode == Mode::List).key("Strg+2"),
-            MItem::new("Als Symbole", 17).check(self.mode == Mode::Icons).key("Strg+1"),
+            MItem::new(tr(T::AsList), 16).check(self.mode == Mode::List).key(&i18n::key("Ctrl+2")),
+            MItem::new(tr(T::AsIcons), 17).check(self.mode == Mode::Icons).key(&i18n::key("Ctrl+1")),
             MItem::sep(),
-            MItem::new("Ausgeblendete Objekte", 30).check(self.show_hidden),
-            MItem::new("Dateinamenerweiterungen", 31).check(!self.hide_ext),
+            MItem::new(tr(T::HiddenItems), 30).check(self.show_hidden),
+            MItem::new(tr(T::Extensions), 31).check(!self.hide_ext),
         ]
     }
 
@@ -2146,7 +2161,7 @@ impl App {
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut sp);
         }
         match id {
-            0 => menu::show(self.hwnd, &self.theme, self.gfx.scale, vec![MItem::new("Ordner", 13), MItem::new("Textdokument", 14)], sp.x, sp.y),
+            0 => menu::show(self.hwnd, &self.theme, self.gfx.scale, vec![MItem::new(tr(T::Folder), 13), MItem::new(tr(T::TextDoc), 14)], sp.x, sp.y),
             1 => self.on_menu(8),
             2 => self.on_menu(9),
             3 => self.on_menu(10),
@@ -2154,7 +2169,7 @@ impl App {
             5 => self.on_menu(3),
             6 => {
                 let mut m = self.background_menu();
-                let sub = m.iter_mut().find(|i| i.text == "Sortieren nach").map(|i| std::mem::take(&mut i.sub)).unwrap_or_default();
+                let sub = m.iter_mut().find(|i| i.text == tr(T::SortBy)).map(|i| std::mem::take(&mut i.sub)).unwrap_or_default();
                 menu::show(self.hwnd, &self.theme, self.gfx.scale, sub, sp.x, sp.y);
             }
             7 => menu::show(self.hwnd, &self.theme, self.gfx.scale, self.view_menu(), sp.x, sp.y),
@@ -2499,7 +2514,7 @@ impl App {
                         let p = self.path_edit.string().trim().trim_matches('"').to_string();
                         let p = std::env::var("USERPROFILE").map(|h| if p.starts_with('~') { p.replacen('~', &h, 1) } else { p.clone() }).unwrap_or(p);
                         self.set_focus(Focus::Content);
-                        if p.is_empty() || p.eq_ignore_ascii_case("dieser pc") {
+                        if p.is_empty() || p.eq_ignore_ascii_case("dieser pc") || p.eq_ignore_ascii_case("this pc") || p == tr(T::ThisPc) {
                             self.go(Loc::Pc, true);
                         } else {
                             // The check can hang on network paths: do it on a worker thread.
@@ -2673,6 +2688,7 @@ impl App {
             T_SETTINGS => self.settings_tick(),
             T_TYPE => self.typed_timeout(),
             T_SLOW => self.slow_click_timer(),
+            T_TIP => self.tip_timer(),
             _ => {}
         }
     }
@@ -2725,6 +2741,7 @@ impl App {
     pub fn set_scale(&mut self, scale: f32) {
         self.gfx = Gfx::new(scale);
         self.icons.clear();
+        self.update_label_widths();
         self.inv();
     }
 
@@ -2732,6 +2749,10 @@ impl App {
         self.active = on;
         if !on {
             menu::close_all();
+            self.hide_tip();
+        } else {
+            // a language change in the QuasarOS settings applies when the window comes back
+            self.apply_language();
         }
         self.inv();
     }
@@ -2741,7 +2762,128 @@ impl App {
         if stamp != self.settings_stamp {
             self.settings_stamp = stamp;
             self.reload_theme();
+            self.apply_language();
         }
+    }
+
+    fn update_label_widths(&mut self) {
+        let sc = self.gfx.scale.max(0.1);
+        for (k, t) in [T::New, T::Sort, T::View].into_iter().enumerate() {
+            self.label_w[k] = self.gfx.text_w(tr(t), self.s(13.0), Weight::Regular) / sc;
+        }
+    }
+
+    /// Re-reads `language` from settings.ini and rebuilds every text if it changed.
+    pub fn apply_language(&mut self) {
+        let l = i18n::from_settings();
+        if l == i18n::lang() {
+            return;
+        }
+        i18n::set_lang(l);
+        self.types.clear();
+        self.update_label_widths();
+        self.build_side();
+        self.build_crumbs();
+        self.update_title();
+        self.scan_drives();
+        if matches!(self.loc, Loc::Pc) {
+            self.start_load(false);
+        }
+        if self.sort == Sort::Type {
+            self.rebuild_view();
+        }
+        self.inv();
+    }
+
+    // ---- Tooltips (icon-only toolbar buttons) ---------------------------------------------
+    fn tip_text(h: Hot) -> Option<String> {
+        let t = match h {
+            Hot::Back => T::Back,
+            Hot::Fwd => T::Forward,
+            Hot::Up => T::Enclosing,
+            Hot::Refresh => T::Refresh,
+            Hot::Cmd(1) => T::Cut,
+            Hot::Cmd(2) => T::Copy,
+            Hot::Cmd(3) => T::Paste,
+            Hot::Cmd(4) => T::Rename,
+            Hot::Cmd(5) => T::MoveToTrash,
+            Hot::Cmd(8) => T::GetInfo,
+            Hot::Cmd(9) => T::AsList,
+            Hot::Cmd(10) => T::AsIcons,
+            _ => return None,
+        };
+        Some(tr(t).to_string())
+    }
+
+    fn update_tip(&mut self) {
+        let h = self.hot;
+        if self.tip.map(|t| t.0) == Some(h) {
+            return;
+        }
+        let was_shown = self.tip.map(|t| t.1).unwrap_or(false);
+        self.tip = None;
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_TIP);
+        }
+        if Self::tip_text(h).is_some() && self.press.is_none() {
+            // moving between buttons while a tip shows switches at once, like macOS
+            self.tip = Some((h, was_shown));
+            if !was_shown {
+                unsafe {
+                    SetTimer(self.hwnd, T_TIP, 700, None);
+                }
+            }
+        }
+        if was_shown {
+            self.inv();
+        }
+    }
+
+    fn hide_tip(&mut self) {
+        if self.tip.take().map(|t| t.1).unwrap_or(false) {
+            self.inv();
+        }
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_TIP);
+        }
+    }
+
+    fn tip_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_TIP);
+        }
+        if let Some(t) = self.tip.as_mut() {
+            t.1 = true;
+            self.inv();
+        }
+    }
+
+    fn hot_rect(&self, h: Hot) -> Option<Rect> {
+        match h {
+            Hot::Back => Some(self.nav_rect(0)),
+            Hot::Fwd => Some(self.nav_rect(1)),
+            Hot::Up => Some(self.nav_rect(2)),
+            Hot::Refresh => Some(self.refresh_rect()),
+            Hot::Cmd(id) => self.cmd_buttons().into_iter().find(|b| b.0 == id).map(|b| b.1),
+            _ => None,
+        }
+    }
+
+    fn paint_tip(&self, t: &Theme) {
+        let Some((h, true)) = self.tip else { return };
+        let (Some(text), Some(r)) = (Self::tip_text(h), self.hot_rect(h)) else { return };
+        let g = &self.gfx;
+        let s = |v: f32| v * g.scale;
+        let tw = g.text_w(&text, s(12.0), Weight::Regular) + s(16.0);
+        let th = s(22.0);
+        let cx = (r.left + r.right) / 2.0;
+        let x = (cx - tw / 2.0).clamp(s(4.0), (self.w - tw - s(4.0)).max(s(4.0)));
+        let y = r.bottom + s(6.0);
+        let tr_ = rect(x, y, tw, th);
+        g.fill_rr(rect(x, y + s(1.0), tw, th), s(5.0), rgba(0.0, 0.0, 0.0, 0.18));
+        g.fill_rr(tr_, s(5.0), t.menu_bg);
+        g.stroke_rr(tr_, s(5.0), t.menu_border, 1.0);
+        g.text(&text, tr_, s(12.0), Weight::Regular, t.text, Align::Center);
     }
 
     pub fn reload_theme(&mut self) {

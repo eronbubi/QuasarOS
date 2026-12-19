@@ -106,13 +106,24 @@ pub struct Gfx {
     pub f: std::rc::Rc<Factories>,
     pub rt: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
-    formats: RefCell<HashMap<(i32, Weight, Align), IDWriteTextFormat>>,
+    formats: RefCell<HashMap<(i32, Weight, Align, bool), IDWriteTextFormat>>,
+    /// Locale the cached formats were made for (font fallback picks e.g. Simplified Chinese
+    /// glyphs for zh-CN).
+    locale: RefCell<String>,
     pub scale: f32,
 }
 
 impl Gfx {
     pub fn new(scale: f32) -> Gfx {
-        Gfx { f: factories(), rt: None, brush: None, formats: RefCell::new(HashMap::new()), scale }
+        Gfx { f: factories(), rt: None, brush: None, formats: RefCell::new(HashMap::new()), locale: RefCell::new(crate::i18n::locale().to_string()), scale }
+    }
+
+    fn check_locale(&self) {
+        let l = crate::i18n::locale();
+        if *self.locale.borrow() != l {
+            *self.locale.borrow_mut() = l.to_string();
+            self.formats.borrow_mut().clear();
+        }
     }
 
     pub fn s(&self, v: f32) -> f32 {
@@ -179,23 +190,34 @@ impl Gfx {
     }
 
     pub fn fmt(&self, size: f32, w: Weight, a: Align) -> IDWriteTextFormat {
-        let key = ((size * 4.0).round() as i32, w, a);
+        self.fmt_dir(size, w, a, false)
+    }
+
+    /// Text format; `rtl` = right-to-left reading direction with the same visual alignment
+    /// (Arabic text keeps its place in the layout, only its own order is right to left).
+    pub fn fmt_dir(&self, size: f32, w: Weight, a: Align, rtl: bool) -> IDWriteTextFormat {
+        self.check_locale();
+        let key = ((size * 4.0).round() as i32, w, a, rtl);
         if let Some(f) = self.formats.borrow().get(&key) {
             return f.clone();
         }
+        let loc = HSTRING::from(self.locale.borrow().as_str());
         let f = unsafe {
             self.f
                 .dw
-                .CreateTextFormat(&self.f.family, None, w.dw(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("de-de"))
+                .CreateTextFormat(&self.f.family, None, w.dw(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &loc)
                 .expect("text format")
         };
         unsafe {
             let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = f.SetTextAlignment(match a {
-                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            if rtl {
+                let _ = f.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
+            let _ = f.SetTextAlignment(match (a, rtl) {
+                (Align::Left, false) | (Align::Right, true) => DWRITE_TEXT_ALIGNMENT_LEADING,
+                (Align::Center, _) => DWRITE_TEXT_ALIGNMENT_CENTER,
+                (Align::Right, false) | (Align::Left, true) => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
             let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             if let Ok(sign) = self.f.dw.CreateEllipsisTrimmingSign(&f) {
@@ -208,10 +230,12 @@ impl Gfx {
 
     /// Wrapping format for two-line labels (icon view).
     pub fn fmt_wrap(&self, size: f32, w: Weight) -> IDWriteTextFormat {
+        self.check_locale();
+        let loc = HSTRING::from(self.locale.borrow().as_str());
         let f = unsafe {
             self.f
                 .dw
-                .CreateTextFormat(&self.f.family, None, w.dw(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("de-de"))
+                .CreateTextFormat(&self.f.family, None, w.dw(), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &loc)
                 .expect("text format")
         };
         unsafe {
@@ -227,7 +251,7 @@ impl Gfx {
     }
 
     pub fn text(&self, s: &str, r: Rect, size: f32, w: Weight, c: Color, a: Align) {
-        let f = self.fmt(size, w, a);
+        let f = self.fmt_dir(size, w, a, crate::i18n::is_rtl_text(s));
         let ws = wide(s);
         unsafe {
             self.rt().DrawText(&ws, &f, &r, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
@@ -237,12 +261,13 @@ impl Gfx {
     pub fn text_with(&self, s: &str, r: Rect, f: &IDWriteTextFormat, c: Color) {
         let ws = wide(s);
         unsafe {
+            let _ = f.SetReadingDirection(if crate::i18n::is_rtl_text(s) { DWRITE_READING_DIRECTION_RIGHT_TO_LEFT } else { DWRITE_READING_DIRECTION_LEFT_TO_RIGHT });
             self.rt().DrawText(&ws, f, &r, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
     pub fn layout(&self, s: &str, size: f32, w: Weight) -> Option<IDWriteTextLayout> {
-        let f = self.fmt(size, w, Align::Left);
+        let f = self.fmt_dir(size, w, Align::Left, crate::i18n::is_rtl_text(s));
         let ws = wide(s);
         unsafe { self.f.dw.CreateTextLayout(&ws, &f, 100000.0, 1000.0).ok() }
     }

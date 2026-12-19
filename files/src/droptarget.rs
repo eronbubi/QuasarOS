@@ -219,7 +219,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 crate::ops::run(self.hwnd, crate::ops::Op::Copy(files, dest));
             } else if e == DROPEFFECT_LINK {
                 for f in &files {
-                    let target = crate::ops::unique_name(&dest, &format!("{} Alias", fsys::leaf(f)), ".lnk");
+                    let target = crate::ops::unique_name(&dest, &format!("{} {}", fsys::leaf(f), crate::i18n::tr(crate::i18n::T::AliasSuffix)), ".lnk");
                     unsafe {
                         if let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) {
                             let _ = link.SetPath(&HSTRING::from(f.as_str()));
