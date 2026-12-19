@@ -103,6 +103,7 @@ void Layer::setBounds(int nx, int ny, int nw, int nh) {
 }
 
 void Layer::show(bool on, bool activate) {
+    if (g.headless) { visible_ = on; dirty_ = true; return; }   // offscreen tests: no window ever appears
     if (on == visible_) {
         if (on && activate) SetForegroundWindow(hwnd);
         return;

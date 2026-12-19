@@ -15,4 +15,6 @@ void OnWindowDestroyed(HWND h);
 // Win+D: every window flies to the screen edge; again: they come back.
 void ToggleShowDesktop();
 bool DesktopShown();
+// Offscreen tests: one frame of an animation with a drawn test window ("genie", "genie-out", "zoom", "fly").
+void DebugFrame(const std::wstring& kind, float progress);
 } // namespace q::fx

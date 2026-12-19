@@ -45,6 +45,7 @@ void HelloStart();
 void HelloFinish(bool wait);
 void SetHelloFont(const std::wstring& f);
 void SetHelloLook(float tube, float lift, float y);
+int RunHeadless(const std::wstring& script, const std::wstring& outDir, const std::wstring& background);
 void SetHelloSkew(float deg);
 bool HelloPng(const std::wstring& file);
 }
@@ -59,6 +60,7 @@ struct Args {
     std::wstring helloPng;      // --hello-png <file>: save the finished boot screen (developer)
     std::wstring updateSrc, updateDst;   // --apply-update <src> <dst> <pid> (started by the updater)
     DWORD updatePid = 0;
+    std::wstring headlessScript, headlessOut, headlessBackground;   // --headless "<script>" <outdir> [background.png]
     std::wstring iconMode, iconFile;   // --desktop-icons dump|arrange <file> (developer)
     bool lab = false;           // --settings (or the old --lab): settings window without the shell
     std::wstring settingsPage;
@@ -168,6 +170,11 @@ static void ParseArgs() {
         else if (a == L"--hello-test" && i + 1 < argc) args.helloTest = _wtof(argv[++i]);
         else if (a == L"--hello-font" && i + 1 < argc) SetHelloFont(argv[++i]);
         else if (a == L"--hello-png" && i + 1 < argc) args.helloPng = argv[++i];
+        else if (a == L"--headless" && i + 2 < argc) {
+            args.headlessScript = argv[i + 1]; args.headlessOut = argv[i + 2];
+            i += 2;
+            if (i + 1 < argc && argv[i + 1][0] != L'-') args.headlessBackground = argv[++i];
+        }
         else if (a == L"--apply-update" && i + 3 < argc) {
             args.updateSrc = argv[i + 1]; args.updateDst = argv[i + 2]; args.updatePid = (DWORD)_wtoi(argv[i + 3]);
             i += 3;
@@ -208,6 +215,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!args.iconMode.empty()) return desk::IconTool(args.iconMode, args.iconFile);
     if (!args.helloPng.empty()) return HelloPng(args.helloPng) ? 0 : 1;
     if (!args.updateSrc.empty()) return ApplyUpdate(args.updateSrc, args.updateDst, args.updatePid);
+    if (!args.headlessScript.empty()) {
+        // Offscreen tests: no window appears, nothing takes the focus, Windows is not changed.
+        if (!gfx.init() || !glass.init()) return 4;
+        glassParams.load();
+        WNDCLASSEXW hc{sizeof(hc)};
+        hc.lpfnWndProc = DefWindowProcW; hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
+        RegisterClassExW(&hc);
+        g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, hc.lpszClassName, L"QuasarOS headless", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+        std::wstring bg = args.headlessBackground.empty() ? sys::QuasarWallpaperFile() : args.headlessBackground;
+        int rc = RunHeadless(args.headlessScript, args.headlessOut, bg);
+        CoUninitialize();
+        return rc;
+    }
     if (args.helloTest > 0) {
         HelloStart();
         Sleep((DWORD)(args.helloTest * 1000));

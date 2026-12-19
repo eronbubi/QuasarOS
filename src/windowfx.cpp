@@ -370,5 +370,38 @@ void ToggleShowDesktop() {
 
 bool DesktopShown() { return g_desktopShown; }
 
+void DebugFrame(const std::wstring& kind, float progress) {
+    // A simple light window with a title bar stands in for a real one.
+    int W = Si(760), H = Si(480);
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            uint8_t* p = px.data() + ((size_t)y * W + x) * 4;
+            bool bar = y < Si(40);
+            bool block = x > Si(40) && x < Si(330) && y > Si(80) && y < Si(300);
+            uint8_t v = bar ? 236 : 252;
+            p[0] = block ? 240 : v; p[1] = block ? 170 : v; p[2] = block ? 60 : v; p[3] = 255;
+        }
+    Shot s;
+    {
+        GpuLock lock;
+        D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(gfx.dc->CreateBitmap(D2D1::SizeU(W, H), px.data(), W * 4, bp, &s.bmp))) return;
+    }
+    float left = (float)g.monitor.left + Si(380), top = (float)g.monitor.top + Si(160);
+    s.rect = D2D1::RectF(left, top, left + W, top + H);
+    Anim a;
+    a.shot = s;
+    a.dur = 1000;
+    a.t0 = NowSeconds() - progress * 1000;
+    D2D1_RECT_F icon{};
+    if (!dock || !dock->iconScreenRect(L"quasar.files", icon)) icon = D2D1::RectF(s.rect.left, (float)g.monitor.bottom - Si(60), s.rect.left + Si(50), (float)g.monitor.bottom - Si(10));
+    if (kind == L"genie" || kind == L"genie-out") { a.kind = Anim::Genie; a.to = icon; a.reverse = kind == L"genie-out"; }
+    else if (kind == L"zoom") { a.kind = Anim::Zoom; a.to = icon; }
+    else { a.kind = Anim::Fly; a.to = D2D1::RectF(s.rect.left - Si(1400), s.rect.top - Si(300), s.rect.right - Si(1400), s.rect.bottom - Si(300)); }
+    Fx()->anims.clear();
+    Fx()->start(a);
+}
+
 } // namespace fx
 } // namespace q

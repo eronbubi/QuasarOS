@@ -313,6 +313,15 @@ std::atomic<bool> g_checking{false};
 
 } // namespace
 
+// Offscreen tests: the card for a made-up newer version.
+void HeadlessUpdateCard() {
+    Release r;
+    r.tag = L"v2.0.1";
+    r.version = L"2.0.1";
+    if (!g_card) g_card = new UpdateCard();
+    g_card->open(r);
+}
+
 void CheckForUpdates(bool userAsked) {
     if (!userAsked && !SettingI(L"updateCheck", 1)) return;
     if (g_checking.exchange(true)) return;

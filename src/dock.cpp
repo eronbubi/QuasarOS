@@ -554,7 +554,7 @@ void Dock::onMouseMove(float mx, float my) {
             tip_.target = 0;
             hover_ = -1;
             mag_.target = 0;
-            SetCapture(hwnd);
+            if (!g.headless) SetCapture(hwnd);
             updateRegion();
             invalidate();
             return;

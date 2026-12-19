@@ -563,8 +563,8 @@ public:
             SSection s{L"", T(L"Uhr, Anmeldefeld und Startlogo gestaltet Windows selbst, die lassen sich nicht ändern.",
                               L"Windows draws the clock, the sign-in box and the boot logo itself; they cannot be changed.")};
             s.rows.push_back(toggle(T(L"QuasarOS-Bild auf dem Sperrbildschirm", L"QuasarOS picture on the lock screen"), L"lockscreen", 0,
-                                    T(L"Für das Bild beim Hochfahren fragt Windows einmal nach Administratorrechten. Wenn vorher Windows-Blickpunkt lief, musst du es danach selbst wieder einschalten.",
-                                      L"Lock once with Win+L afterwards: only then does Windows also show the picture at startup. If Windows Spotlight was on before, you have to switch it back on yourself afterwards.")));
+                                    T(L"Für das Bild beim Hochfahren fragt Windows einmal nach Administratorrechten. Dieses Bild bleibt auch nach dem Beenden von QuasarOS, bis du die Option hier ausschaltest. Wenn vorher Windows-Blickpunkt lief, musst du es danach selbst wieder einschalten.",
+                                      L"For the picture at startup Windows asks once for administrator rights. That picture stays after quitting QuasarOS until you switch this option off here. If Windows Spotlight was on before, you have to switch it back on yourself afterwards.")));
             p.sections.push_back(s);
             pages.push_back(p);
         }

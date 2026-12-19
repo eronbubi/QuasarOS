@@ -73,6 +73,7 @@ struct Globals {
     bool shellRunning = false;     // the shell (menu bar, Dock, system changes) is active
     bool autostart = false;        // QuasarOS starts at sign-in (cached for shutdown)
     bool restartRequested = false; // start a fresh QuasarOS after this one quit (GPU reset, new resolution)
+    bool headless = false;         // --headless: layers render offscreen only, nothing is shown or focused
 };
 extern Globals g;
 
