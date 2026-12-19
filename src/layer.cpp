@@ -153,7 +153,8 @@ void Layer::render(bool captureChanged) {
     if (!dirty_ && !animating() && !(captureChanged && usesGlass())) return;
     dirty_ = false;
     renderInto(rtv_.Get(), d2dTarget_.Get());
-    swap_->Present(0, 0);
+    HRESULT hr = swap_->Present(0, 0);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) RequestRestart(L"graphics device lost (Present)");
 }
 
 void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
@@ -169,7 +170,8 @@ void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     draw(dc);
     HRESULT hr = dc->EndDraw();
-    if (FAILED(hr)) Log(L"EndDraw 0x%08X", hr);
+    if (hr == D2DERR_RECREATE_TARGET) RequestRestart(L"graphics device lost (EndDraw)");
+    else if (FAILED(hr)) Log(L"EndDraw 0x%08X", hr);
     dc->SetTarget(nullptr);
 }
 

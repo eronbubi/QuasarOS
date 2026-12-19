@@ -34,6 +34,11 @@ bool Capture::createDupl() {
         static HRESULT lastHr = S_OK;
         if (hr != lastHr) Log(L"capture: DuplicateOutput failed 0x%08X", hr);
         lastHr = hr;
+        static bool reported = false;
+        if (!reported && gfx.dev->GetDeviceRemovedReason() != S_OK) {
+            reported = true;
+            PostToMain([] { RequestRestart(L"graphics device lost (capture)"); });
+        }
         return false;
     }
     DXGI_OUTPUT_DESC d{};

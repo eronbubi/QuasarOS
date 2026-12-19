@@ -64,11 +64,21 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         }
         return CallNextHookEx(g_kb, code, wp, lp);
     }
+    // Low-level hooks do not see input on the secure desktop (Win+L, UAC): a Win release there is
+    // never seen. Trust the real key state before acting on a remembered Win press.
+    if (g_winDown && !Down(VK_LWIN) && !Down(VK_RWIN)) { g_winDown = false; g_winSwallowed = false; g_winUsed = false; }
     if (down && g_winDown) g_winUsed = true;
 
-    // Emergency exit
+    // Emergency exit. If the UI thread does not end QuasarOS within 12 s (for example because it
+    // hangs), the process is ended here; the watchdog then puts Windows back.
     if (down && vk == 'Q' && Down(VK_CONTROL) && Down(VK_MENU) && Down(VK_SHIFT)) {
         PostMessageW(g_notify, WM_Q_KEY, KA_QUIT, 0);
+        static std::atomic<bool> armed{false};
+        if (!armed.exchange(true)) std::thread([] {
+            Sleep(12000);
+            Log(L"emergency exit: UI thread did not quit, ending the process");
+            TerminateProcess(GetCurrentProcess(), 3);
+        }).detach();
         return 1;
     }
     if (down && g_winDown && vk == VK_TAB && !Down(VK_MENU) && !Down(VK_CONTROL)) {

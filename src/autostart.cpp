@@ -45,11 +45,25 @@ static ComPtr<ITaskFolder> RootFolder() {
     return root;
 }
 
+// True only if the task exists AND is enabled (it can be switched off in Task Scheduler).
 static bool TaskExists() {
     auto root = RootFolder();
     if (!root) return false;
     ComPtr<IRegisteredTask> t;
-    return SUCCEEDED(root->GetTask(BStr(kTaskName), &t));
+    if (FAILED(root->GetTask(BStr(kTaskName), &t)) || !t) return false;
+    VARIANT_BOOL en = VARIANT_TRUE;
+    if (SUCCEEDED(t->get_Enabled(&en)) && en == VARIANT_FALSE) return false;
+    return true;
+}
+
+// Task Manager > Startup apps can disable the Run entry without removing it.
+static bool RunEntryApproved() {
+    BYTE data[12] = {};
+    DWORD sz = sizeof(data);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                     L"QuasarOS", RRF_RT_REG_BINARY, nullptr, data, &sz) != ERROR_SUCCESS)
+        return true;   // no entry: enabled
+    return (data[0] & 1) == 0;   // 02 = enabled, 03 = disabled
 }
 
 static bool CreateLogonTask() {
@@ -126,7 +140,8 @@ static void SetRunKey(bool on) {
 
 bool AutostartEnabled() {
     DWORD sz = 0;
-    bool run = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"QuasarOS", RRF_RT_REG_SZ, nullptr, nullptr, &sz) == ERROR_SUCCESS;
+    bool run = RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"QuasarOS", RRF_RT_REG_SZ, nullptr, nullptr, &sz) == ERROR_SUCCESS &&
+               RunEntryApproved();
     return run || TaskExists();
 }
 

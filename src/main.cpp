@@ -231,8 +231,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     // At sign-in: the "Booting QuasarOS" screen covers Windows starting up (no graphics driver needed).
     if (args.autostart && !args.lab) HelloStart();
-    if (!gfx.init()) { MessageBoxW(nullptr, L"Direct3D 11 konnte nicht gestartet werden.", L"QuasarOS", MB_ICONERROR); return 1; }
-    if (!glass.init()) { MessageBoxW(nullptr, L"Glass-Shader konnte nicht kompiliert werden.", L"QuasarOS", MB_ICONERROR); return 1; }
+    auto fail = [&](const wchar_t* de, const wchar_t* en) {
+        if (args.autostart && !args.lab) HelloFinish(true);   // the boot screen must not cover the message
+        MessageBoxW(nullptr, T(de, en), L"QuasarOS", MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        return 1;
+    };
+    if (!gfx.init()) return fail(L"Direct3D 11 konnte nicht gestartet werden.", L"Direct3D 11 could not be started.");
+    if (!glass.init()) return fail(L"Der Glas-Shader konnte nicht kompiliert werden.", L"The glass shader could not be compiled.");
     glassParams.load();
     for (auto& [k, v] : args.sets)
         if (!glassParams.set(k, v)) Log(L"unknown --set %s", k.c_str());
@@ -265,7 +271,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     HangWatchStart();   // only after startup: driver start-up at sign-in is slow, not a hang
     if (args.lab && !args.settingsPage.empty()) OpenSettings(args.settingsPage);
-    if (!ok) { Log(L"startup failed"); }
+    if (!ok) {
+        // Nothing was changed in Windows yet; end instead of staying as an invisible process.
+        Log(L"startup failed");
+        if (!args.lab) StopShell();
+        capture.stop();
+        if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        CoUninitialize();
+        return 1;
+    }
     if (!args.snapshot.empty()) SetTimer(g.mainWnd, kSnapTimer, (UINT)(args.snapshotDelay * 1000), nullptr);
     if (args.quitAfter > 0) SetTimer(g.mainWnd, kQuitTimer, (UINT)(args.quitAfter * 1000), nullptr);
     if (!args.openFeature.empty()) SetTimer(g.mainWnd, kOpenTimer, 800, nullptr);
@@ -288,6 +302,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     capture.stop();
     Log(L"QuasarOS exit");
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    if (g.restartRequested && !args.lab) {
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
     CoUninitialize();
     return 0;
 }

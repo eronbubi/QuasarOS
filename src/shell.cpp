@@ -1,5 +1,6 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
+#include <shellscalingapi.h>
 #include "menubar.h"
 #include "dock.h"
 #include "system.h"
@@ -9,6 +10,7 @@
 #include <thread>
 #pragma comment(lib, "winmm.lib")
 
+namespace q { void HangWatchStop(); }
 namespace q {
 namespace keys { void Start(HWND); void Stop(); }
 void TitlebarsStart();
@@ -102,6 +104,7 @@ static void UpdateFocus(HWND fg) {
     TitlebarsFocusChanged();
 }
 
+static bool CheckDisplayScale();
 void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
 
 static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
@@ -117,6 +120,7 @@ static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject
 }
 
 static void AddTray() {
+    if (g_tray.hIcon) DestroyIcon(g_tray.hIcon);
     g_tray = {};
     g_tray.cbSize = sizeof(g_tray);
     g_tray.hWnd = g.mainWnd;
@@ -286,6 +290,7 @@ bool StartShell() {
 
 void StopShell(bool endingSession) {
     if (!g_started || g_stopped) return;
+    HangWatchStop();   // stopping blocks the UI thread for seconds on purpose
     g_stopped = true;
     g.shellRunning = false;
     Log(L"shell stopping");
@@ -316,6 +321,29 @@ void StopShell(bool endingSession) {
 
 void QuitQuasar() { PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0); }
 
+// A lost graphics device (driver update, driver reset) or a new resolution or scaling: QuasarOS
+// quits cleanly and starts again, which rebuilds every layer, the glass and the capture.
+void RequestRestart(const wchar_t* why) {
+    if (g.restartRequested) return;
+    g.restartRequested = true;
+    Log(L"restart requested: %s", why);
+    QuitQuasar();
+}
+
+static bool CheckDisplayScale() {
+    if (!g_started || g.restartRequested) return false;
+    HMONITOR prim = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(prim, &mi);
+    UINT dx = 96, dy = 96;
+    GetDpiForMonitor(prim, MDT_EFFECTIVE_DPI, &dx, &dy);
+    int w = mi.rcMonitor.right - mi.rcMonitor.left, h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+    bool sizeChanged = w != g.monitor.right - g.monitor.left || h != g.monitor.bottom - g.monitor.top;
+    bool dpiChanged = std::fabs(dx / 96.0f - g.scale) > 0.01f;
+    if (sizeChanged || dpiChanged) { RequestRestart(L"display size or scaling changed"); return true; }
+    return false;
+}
+
 
 void TakeScreenshot(bool area) {
     if (area) { AreaShotStart(); return; }
@@ -330,19 +358,19 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
     if (!g_started) return false;
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         AddTray();
-        if (g_systemApplied) { sys::HideTaskbar(); sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight()); }
+        if (g_systemApplied) {
+            // A new Explorer knows nothing about our appbars: register them again from scratch.
+            sys::HideTaskbar();
+            sys::UnregisterAppbars();
+            sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+        }
         return true;
     }
     switch (msg) {
     case WM_TIMER:
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
-            // Picture of menu bar and Dock for the next sign-in (shown before the GPU is ready).
-            static int bootCacheCountdown = 8;
-            if (--bootCacheCountdown <= 0) {
-                bootCacheCountdown = 60;
-                if (!g.testMode) SaveBootCache();
-            }
+            CheckDisplayScale();
             // Live-reload the glass look when the settings window saves it.
             static FILETIME lastGlass{};
             WIN32_FILE_ATTRIBUTE_DATA fa{};
@@ -423,17 +451,29 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
                 g.dark = d;
                 ClearIconCache();
                 for (Layer* l : shell.layers) l->invalidate();
+                // The QuasarOS wallpaper has a light and a dark version.
+                if (g_systemApplied && SettingI(L"wallpaper", 1)) std::thread([] {
+                    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    sys::ApplyWallpaper();
+                    CoUninitialize();
+                }).detach();
             }
         }
         return false;
     case WM_DISPLAYCHANGE:
-        Relayout();
+        if (!CheckDisplayScale()) Relayout();
         return false;
     case WM_QUERYENDSESSION:
         result = TRUE;
         return true;
     case WM_ENDSESSION:
-        if (wp) StopShell(true);
+        if (wp) {
+            // ENDSESSION_CLOSEAPP: only this app is closed (installer, Restart Manager), the session
+            // goes on: put everything back and end, like a normal quit.
+            bool closeApp = (lp & ENDSESSION_CLOSEAPP) != 0;
+            StopShell(!closeApp);
+            if (closeApp) PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0);
+        }
         return true;
     }
     return false;
