@@ -3,6 +3,7 @@
 use crate::fsys;
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -152,7 +153,8 @@ pub fn open_with(paths: &[String], ext: &str, handler: &str) {
 }
 
 pub fn terminal(dir: &str) {
-    let ok = std::process::Command::new("wt.exe").args(["-d", dir]).spawn().is_ok();
+    // Windows Terminal treats ";" as a command separator, even inside a path.
+    let ok = std::process::Command::new("wt.exe").args(["-d", &dir.replace(';', "\\;")]).spawn().is_ok();
     if !ok {
         let _ = std::process::Command::new("powershell.exe").args(["-NoExit", "-Command", &format!("Set-Location -LiteralPath '{}'", dir.replace('\'', "''"))]).spawn();
     }
@@ -176,15 +178,45 @@ pub enum Op {
 
 const FOF_NOCONFIRMATION_: u32 = 0x10;
 
+/// Posted to the window when an operation thread ends.
+pub const WM_OP_DONE: u32 = WM_APP + 50;
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of copy/move/delete operations still running.
+pub fn running() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 pub fn run(hwnd: HWND, op: Op) {
     let h = SendHwnd(hwnd.0 as isize);
+    RUNNING.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Err(e) = perform(h.get(), op) {
             let _ = e;
         }
         CoUninitialize();
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let _ = PostMessageW(h.get(), WM_OP_DONE, WPARAM(0), LPARAM(0));
     });
+}
+
+/// Name for a copy in the same folder: "Name Kopie.txt", "Name Kopie 2.txt" ... (macOS style).
+fn copy_target(p: &str, dir: &str) -> String {
+    let leaf = fsys::leaf(p);
+    let (stem, ext) = if fsys::is_dir(p) {
+        (leaf.clone(), String::new())
+    } else {
+        match leaf.rfind('.') {
+            Some(i) if i > 0 => (leaf[..i].to_string(), leaf[i..].to_string()),
+            _ => (leaf.clone(), String::new()),
+        }
+    };
+    unique_name(dir, &format!("{stem} Kopie"), &ext)
+}
+
+fn same_dir(a: &str, b: &str) -> bool {
+    a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'))
 }
 
 fn item(p: &str) -> Result<IShellItem> {
@@ -219,12 +251,14 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             let d = item(&dest)?;
             for p in &paths {
                 if let Ok(i) = item(p) {
-                    // Copying into the same folder makes a copy with a new name.
-                    let same = fsys::parent(p).map(|x| x.eq_ignore_ascii_case(&dest)).unwrap_or(false);
-                    if same {
-                        fo.SetOperationFlags(FILEOPERATION_FLAGS(base | FOF_RENAMEONCOLLISION.0))?;
+                    // Copying into the same folder makes a copy with its own new name; the other
+                    // items of the batch keep the normal conflict dialog.
+                    if fsys::parent(p).map(|x| same_dir(&x, &dest)).unwrap_or(false) {
+                        let target = copy_target(p, &dest);
+                        fo.CopyItem(&i, &d, &hs(&fsys::leaf(&target)), None::<&IFileOperationProgressSink>)?;
+                    } else {
+                        fo.CopyItem(&i, &d, PCWSTR::null(), None::<&IFileOperationProgressSink>)?;
                     }
-                    fo.CopyItem(&i, &d, PCWSTR::null(), None::<&IFileOperationProgressSink>)?;
                 }
             }
         }
@@ -232,7 +266,7 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             fo.SetOperationFlags(FILEOPERATION_FLAGS(base))?;
             let d = item(&dest)?;
             for p in &paths {
-                if fsys::parent(p).map(|x| x.eq_ignore_ascii_case(&dest)).unwrap_or(false) {
+                if fsys::parent(p).map(|x| same_dir(&x, &dest)).unwrap_or(false) {
                     continue;
                 }
                 if let Ok(i) = item(p) {
@@ -249,16 +283,7 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             fo.SetOperationFlags(FILEOPERATION_FLAGS(base | FOF_RENAMEONCOLLISION.0))?;
             for p in &paths {
                 let Some(dir) = fsys::parent(p) else { continue };
-                let leaf = fsys::leaf(p);
-                let (stem, ext) = if fsys::is_dir(p) {
-                    (leaf.clone(), String::new())
-                } else {
-                    match leaf.rfind('.') {
-                        Some(i) if i > 0 => (leaf[..i].to_string(), leaf[i..].to_string()),
-                        _ => (leaf.clone(), String::new()),
-                    }
-                };
-                let target = unique_name(&dir, &format!("{stem} Kopie"), &ext);
+                let target = copy_target(p, &dir);
                 if let (Ok(i), Ok(d)) = (item(p), item(&dir)) {
                     fo.CopyItem(&i, &d, &hs(&fsys::leaf(&target)), None::<&IFileOperationProgressSink>)?;
                 }

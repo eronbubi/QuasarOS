@@ -224,10 +224,20 @@ pub fn exists(p: &str) -> bool {
     unsafe { GetFileAttributesW(&HSTRING::from(p)) != INVALID_FILE_ATTRIBUTES }
 }
 
+pub fn is_unc(p: &str) -> bool {
+    p.starts_with("\\\\")
+}
+
 pub fn parent(p: &str) -> Option<String> {
     let t = p.trim_end_matches('\\');
     if t.len() <= 2 {
         return None; // "C:" -> This PC
+    }
+    if let Some(rest) = t.strip_prefix("\\\\") {
+        // "\\server\share" is the root of a network path
+        if rest.split('\\').filter(|s| !s.is_empty()).count() <= 2 {
+            return None;
+        }
     }
     let i = t.rfind('\\')?;
     let par = &t[..i];
@@ -239,19 +249,6 @@ pub fn leaf(p: &str) -> String {
     match t.rfind('\\') {
         Some(i) => t[i + 1..].to_string(),
         None => t.to_string(),
-    }
-}
-
-pub fn shell_display_name(p: &str) -> String {
-    let mut info = SHFILEINFOW::default();
-    unsafe {
-        SHGetFileInfoW(&HSTRING::from(p), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME);
-    }
-    let s = from_wide(&info.szDisplayName);
-    if s.is_empty() {
-        leaf(p)
-    } else {
-        s
     }
 }
 

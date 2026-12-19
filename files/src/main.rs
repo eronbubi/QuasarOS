@@ -1,5 +1,5 @@
 // Dateien - the QuasarOS file manager.
-// Usage: QuasarFiles.exe [folder or file]   (no argument: "Dieser PC")
+// Usage: QuasarFiles.exe [folder or file]   (no argument: "This PC")
 #![windows_subsystem = "windows"]
 
 mod app;
@@ -13,7 +13,8 @@ mod ops;
 mod theme;
 
 use app::App;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -28,14 +29,54 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
     static APP: Cell<*mut App> = const { Cell::new(std::ptr::null_mut()) };
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static SKIPPED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: RefCell<VecDeque<Box<dyn FnOnce()>>> = RefCell::new(VecDeque::new());
 }
 
-fn app() -> Option<&'static mut App> {
+/// Runs `f` with the App. While an App method is already running further up the stack (a
+/// message sent synchronously from inside it), there is no second `&mut App`: the call is
+/// skipped and the window is synchronised once the outer call returns.
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     let p = APP.with(|a| a.get());
     if p.is_null() {
-        None
-    } else {
-        Some(unsafe { &mut *p })
+        return None;
+    }
+    if BUSY.with(|b| b.get()) {
+        SKIPPED.with(|s| s.set(true));
+        return None;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BUSY.with(|b| b.set(false));
+        }
+    }
+    BUSY.with(|b| b.set(true));
+    let _r = Reset;
+    Some(f(unsafe { &mut *p }))
+}
+
+/// Queues work that runs a modal loop (drag and drop, shell menus, dialogs, shell execute).
+/// It runs after the current message handler has returned, so no App borrow is alive while
+/// the modal loop dispatches messages back into the window.
+pub fn defer(f: impl FnOnce() + 'static) {
+    DEFERRED.with(|d| d.borrow_mut().push_back(Box::new(f)));
+}
+
+fn run_deferred() {
+    if BUSY.with(|b| b.get()) {
+        return;
+    }
+    if SKIPPED.with(|s| s.replace(false)) {
+        with_app(|a| a.sync_after_reentry());
+    }
+    loop {
+        let f = DEFERRED.with(|d| d.borrow_mut().pop_front());
+        match f {
+            Some(f) => f(),
+            None => break,
+        }
     }
 }
 
@@ -44,7 +85,7 @@ fn xy(lp: LPARAM) -> (f32, f32) {
 }
 
 fn drop_target_at(_hwnd: HWND, x: i32, y: i32) -> Option<String> {
-    app().and_then(|a| a.drop_target_at(x as f32, y as f32))
+    with_app(|a| a.drop_target_at(x as f32, y as f32)).flatten()
 }
 
 fn frame_size(hwnd: HWND) -> i32 {
@@ -55,6 +96,12 @@ fn frame_size(hwnd: HWND) -> i32 {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let r = handle(hwnd, msg, wp, lp);
+    run_deferred();
+    r
+}
+
+fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if let Some(r) = ops::ctx_menu_msg_filter(msg, wp, lp) {
             return r;
@@ -79,7 +126,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 if !IsZoomed(hwnd).as_bool() {
-                    let b = (6.0 * app().map(|a| a.gfx.scale).unwrap_or(1.0)) as i32;
+                    let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+                    let b = (6.0 * scale) as i32;
                     let (l, t, r, bo) = (p.x < b, p.y < b, p.x >= rc.right - b, p.y >= rc.bottom - b);
                     let ht = match (l, t, r, bo) {
                         (true, true, _, _) => HTTOPLEFT,
@@ -96,23 +144,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return LRESULT(ht as isize);
                     }
                 }
-                if let Some(a) = app() {
-                    if a.caption_at(p.x as f32, p.y as f32) {
-                        return LRESULT(HTCAPTION as isize);
-                    }
+                if with_app(|a| a.caption_at(p.x as f32, p.y as f32)).unwrap_or(false) {
+                    return LRESULT(HTCAPTION as isize);
                 }
                 return LRESULT(HTCLIENT as isize);
             }
             WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, wp, LPARAM(-1)),
             WM_ACTIVATE => {
-                if let Some(a) = app() {
-                    a.activate((wp.0 & 0xFFFF) as u32 != WA_INACTIVE);
-                }
+                with_app(|a| a.activate((wp.0 & 0xFFFF) as u32 != WA_INACTIVE));
             }
             WM_SIZE => {
-                if let Some(a) = app() {
-                    a.resize((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32);
-                }
+                with_app(|a| a.resize((lp.0 & 0xFFFF) as u32, ((lp.0 >> 16) & 0xFFFF) as u32));
                 return LRESULT(0);
             }
             WM_GETMINMAXINFO => {
@@ -122,9 +164,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
-                if let Some(a) = app() {
-                    a.set_scale((wp.0 & 0xFFFF) as f32 / 96.0);
-                }
+                with_app(|a| a.set_scale((wp.0 & 0xFFFF) as f32 / 96.0));
                 let r = &*(lp.0 as *const RECT);
                 let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 return LRESULT(0);
@@ -132,11 +172,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 BeginPaint(hwnd, &mut ps);
-                if let Some(a) = app() {
-                    theme::dlog("paint begin");
-                    a.paint();
-                    theme::dlog("paint end");
-                }
+                with_app(|a| a.paint());
                 let _ = EndPaint(hwnd, &ps);
                 return LRESULT(0);
             }
@@ -144,89 +180,59 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_MOUSEMOVE => {
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.mouse_move(x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.mouse_move(x, y));
                 return LRESULT(0);
             }
             WM_MOUSELEAVE => {
-                if let Some(a) = app() {
-                    a.mouse_leave();
-                }
+                with_app(|a| a.mouse_leave());
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN => {
                 let _ = SetFocus(hwnd);
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.mouse_down(x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.mouse_down(x, y));
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.mouse_up(x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.mouse_up(x, y));
                 return LRESULT(0);
             }
             WM_LBUTTONDBLCLK => {
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.double_click(x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.double_click(x, y));
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.right_click(x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.right_click(x, y));
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => {
-                if let Some(a) = app() {
-                    let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as f32 / 120.0;
-                    a.wheel(d);
-                }
+                let d = ((wp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                let mut p = POINT { x: (lp.0 & 0xFFFF) as u16 as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut p);
+                with_app(|a| a.wheel(d, p.x as f32, p.y as f32));
                 return LRESULT(0);
             }
             WM_KEYDOWN => {
-                if let Some(a) = app() {
-                    if a.key(VIRTUAL_KEY(wp.0 as u16), false) {
-                        return LRESULT(0);
-                    }
+                if with_app(|a| a.key(VIRTUAL_KEY(wp.0 as u16), false)).unwrap_or(false) {
+                    return LRESULT(0);
                 }
             }
             WM_SYSKEYDOWN => {
                 let alt = (lp.0 >> 29) & 1 == 1;
-                if alt && wp.0 as u16 != VK_F4.0 {
-                    if let Some(a) = app() {
-                        if a.key(VIRTUAL_KEY(wp.0 as u16), true) {
-                            return LRESULT(0);
-                        }
-                    }
+                if alt && wp.0 as u16 != VK_F4.0 && with_app(|a| a.key(VIRTUAL_KEY(wp.0 as u16), true)).unwrap_or(false) {
+                    return LRESULT(0);
                 }
             }
             WM_CHAR => {
-                if let Some(a) = app() {
-                    a.char(wp.0 as u16);
-                }
+                with_app(|a| a.char(wp.0 as u16));
                 return LRESULT(0);
             }
             WM_TIMER => {
-                if let Some(a) = app() {
-                    match wp.0 {
-                        app::T_ANIM => a.anim_tick(),
-                        app::T_CARET => a.caret_tick(),
-                        app::T_RELOAD => a.reload(),
-                        app::T_SETTINGS => a.settings_tick(),
-                        app::T_TYPE => a.typed_timeout(),
-                        7 => a.slow_click_timer(),
-                        _ => {}
-                    }
-                }
+                with_app(|a| a.timer(wp.0));
                 return LRESULT(0);
             }
             WM_SETCURSOR => {
@@ -234,34 +240,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
                     let _ = ScreenToClient(hwnd, &mut p);
-                    let text = app().map(|a| matches!(a.hit(p.x as f32, p.y as f32), app::Hot::Path | app::Hot::Search)).unwrap_or(false);
+                    let text = with_app(|a| matches!(a.hit(p.x as f32, p.y as f32), app::Hot::Path | app::Hot::Search)).unwrap_or(false);
                     let c = LoadCursorW(None, if text { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default();
                     SetCursor(c);
                     return LRESULT(1);
                 }
             }
             WM_SETTINGCHANGE => {
-                if let Some(a) = app() {
-                    a.reload_theme();
-                }
+                with_app(|a| a.reload_theme());
             }
             WM_DEVICECHANGE => {
                 if wp.0 == 0x8000 || wp.0 == 0x8004 {
-                    if let Some(a) = app() {
-                        a.devices_changed();
-                    }
+                    with_app(|a| a.devices_changed());
                 }
             }
             app::WM_DATA => {
-                if let Some(a) = app() {
-                    a.on_data();
-                }
+                with_app(|a| a.on_data());
                 return LRESULT(0);
             }
             app::WM_DIRCHANGED => {
-                if let Some(a) = app() {
-                    a.dir_changed(wp.0 as u64);
-                }
+                with_app(|a| a.dir_changed(wp.0 as u64));
                 return LRESULT(0);
             }
             icons::WM_ICONS => {
@@ -269,22 +267,34 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 return LRESULT(0);
             }
             menu::WM_MENU_CMD => {
-                if let Some(a) = app() {
-                    a.on_menu(wp.0 as u32);
-                }
+                with_app(|a| a.on_menu(wp.0 as u32));
                 return LRESULT(0);
             }
             droptarget::WM_DROP_HOVER => {
-                if let Some(a) = app() {
-                    let (x, y) = xy(lp);
-                    a.drop_hover(wp.0 != 0, x, y);
-                }
+                let (x, y) = xy(lp);
+                with_app(|a| a.drop_hover(wp.0 != 0, x, y));
                 return LRESULT(0);
             }
             droptarget::WM_DROP_DONE => return LRESULT(0),
+            ops::WM_OP_DONE => {
+                // The window was closed while operations were running: quit once the last one ends.
+                if with_app(|a| a.closing).unwrap_or(false) && ops::running() == 0 {
+                    let _ = RevokeDragDrop(hwnd);
+                    let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
+            }
             WM_CLOSE => {
-                if let Some(a) = app() {
+                with_app(|a| {
                     a.save_prefs();
+                    a.closing = true;
+                });
+                menu::close_all();
+                if ops::running() > 0 {
+                    // Copy, move and delete threads keep running: hide the window and end the
+                    // process when they are done (their progress dialogs stay visible).
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    return LRESULT(0);
                 }
                 let _ = RevokeDragDrop(hwnd);
                 let _ = DestroyWindow(hwnd);
@@ -301,18 +311,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
+/// Checks the start argument without hanging on an offline network path.
 fn start_location() -> (fsys::Loc, Option<String>) {
-    let arg = std::env::args().nth(1).unwrap_or_default();
+    let arg = std::env::args().skip(1).find(|a| !a.starts_with("--")).unwrap_or_default();
     let arg = arg.trim().trim_matches('"').to_string();
     if arg.is_empty() || arg == "::pc" {
         return (fsys::Loc::Pc, None);
     }
     let p = if arg.len() == 2 && arg.ends_with(':') { format!("{arg}\\") } else { arg.trim_end_matches('\\').to_string() };
     let p = if p.len() == 2 { format!("{p}\\") } else { p };
-    if fsys::is_dir(&p) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = p.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send((fsys::is_dir(&probe), fsys::exists(&probe)));
+    });
+    let (dir, exists) = rx.recv_timeout(std::time::Duration::from_millis(1500)).unwrap_or((true, true));
+    if dir {
         return (fsys::Loc::Dir(p), None);
     }
-    if fsys::exists(&p) {
+    if exists {
         if let Some(d) = fsys::parent(&p) {
             return (fsys::Loc::Dir(d), Some(p));
         }
@@ -396,7 +413,7 @@ fn main() {
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
-        (*app).resize((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
+        with_app(|a| a.resize((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32));
         let dt = droptarget::DropTarget::new(hwnd, drop_target_at);
         let _ = RegisterDragDrop(hwnd, &dt);
         theme::dlog("show");

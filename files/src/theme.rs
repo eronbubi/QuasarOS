@@ -84,17 +84,83 @@ pub fn quasar_settings_path() -> Option<PathBuf> {
     Some(PathBuf::from(la).join("QuasarOS").join("settings.ini"))
 }
 
-pub fn quasar_setting(key: &str) -> Option<i32> {
+fn read_settings() -> Option<String> {
     let p = quasar_settings_path()?;
     let text = std::fs::read_to_string(p).ok()?;
+    Some(text.strip_prefix('\u{feff}').map(|s| s.to_string()).unwrap_or(text))
+}
+
+pub fn quasar_setting_str(key: &str) -> Option<String> {
+    let text = read_settings()?;
     for line in text.lines() {
         if let Some((k, v)) = line.split_once('=') {
             if k.trim() == key {
-                return v.trim().parse().ok();
+                return Some(v.trim().to_string());
             }
         }
     }
     None
+}
+
+pub fn quasar_setting(key: &str) -> Option<i32> {
+    quasar_setting_str(key)?.parse().ok()
+}
+
+/// Sets one key in settings.ini. Never writes when the file cannot be read (only a missing
+/// file is created), and replaces the file atomically (temp file + MoveFileEx).
+pub fn write_setting(key: &str, value: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
+    let Some(p) = quasar_settings_path() else { return false };
+    let Some(dir) = p.parent() else { return false };
+    if !dir.exists() {
+        return false;
+    }
+    let text = match std::fs::read(&p) {
+        Ok(b) => match String::from_utf8(b) {
+            Ok(s) => s,
+            Err(_) => return false,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut found = false;
+    let mut lines: Vec<String> = Vec::new();
+    for l in text.lines() {
+        match l.split_once('=') {
+            Some((k, v)) if k.trim() == key => {
+                if v.trim() == value && !found {
+                    found = true;
+                    lines.push(l.to_string());
+                    continue;
+                }
+                if !found {
+                    found = true;
+                    lines.push(format!("{key}={value}"));
+                }
+            }
+            _ => lines.push(l.to_string()),
+        }
+    }
+    if !found {
+        lines.push(format!("{key}={value}"));
+    }
+    let out = lines.join("\n") + "\n";
+    if out == text {
+        return true;
+    }
+    let tmp = dir.join(format!("settings.ini.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, out.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    let ok = unsafe {
+        MoveFileExW(&HSTRING::from(tmp.as_os_str()), &HSTRING::from(p.as_os_str()), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH).is_ok()
+    };
+    if !ok {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    ok
 }
 
 impl Theme {

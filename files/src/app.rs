@@ -27,6 +27,12 @@ pub const T_CARET: usize = 2;
 pub const T_RELOAD: usize = 3;
 pub const T_SETTINGS: usize = 4;
 pub const T_TYPE: usize = 5;
+pub const T_SLOW: usize = 7;
+
+/// A refresh waits this long for more change notifications, but never longer than RELOAD_MAX
+/// after the first one (continuous writes must not starve it).
+const RELOAD_WAIT_MS: u64 = 150;
+const RELOAD_MAX_MS: u64 = 1000;
 
 // Layout in design pixels
 const SIDE_W: f32 = 212.0;
@@ -39,9 +45,11 @@ const TILE_W: f32 = 108.0;
 const TILE_H: f32 = 116.0;
 
 enum Data {
-    Listed { gen: u64, res: std::result::Result<Vec<Item>, String> },
+    Listed { gen: u64, res: std::result::Result<Vec<Item>, String>, free: Option<u64> },
     Found { gen: u64, items: Vec<Item>, done: bool },
     Pc { gen: u64, drives: Vec<Drive> },
+    Drives { drives: Vec<Drive> },
+    PathChecked { token: u64, path: String, dir: bool, exists: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +116,8 @@ enum PcTile {
     Drive(Drive),
 }
 
+/// Stops the folder watcher thread. The thread waits on its own duplicate of the event, so each
+/// side closes only its own handle.
 struct Watcher {
     stop: HANDLE,
 }
@@ -116,6 +126,7 @@ impl Drop for Watcher {
     fn drop(&mut self) {
         unsafe {
             let _ = SetEvent(self.stop);
+            let _ = CloseHandle(self.stop);
         }
     }
 }
@@ -178,7 +189,23 @@ pub struct App {
     free: Option<u64>,
     settings_stamp: Option<std::time::SystemTime>,
     side_menu_target: Option<usize>,
+    /// Window closed while operations run: hidden until they end.
+    pub closing: bool,
+    /// Path of the item under the last mouse press (rows can move while the button is down).
+    press_path: Option<String>,
+    /// Item that the slow second click will rename.
+    slow_click: Option<String>,
+    /// Drives from the last background scan (sidebar, breadcrumb names).
+    drives: Vec<Drive>,
+    /// Sort keys (UTF-16 names) parallel to `items`.
+    keys: Vec<HSTRING>,
+    /// First pending change notification (refresh debounce).
+    reload_first: Option<std::time::Instant>,
+    pending_tries: u8,
+    path_token: u64,
 }
+
+type Marks = (Option<String>, Option<String>);
 
 fn post(hwnd: isize, msg: u32) {
     unsafe {
@@ -268,6 +295,14 @@ impl App {
             free: None,
             settings_stamp: None,
             side_menu_target: None,
+            closing: false,
+            press_path: None,
+            slow_click: None,
+            drives: Vec::new(),
+            keys: Vec::new(),
+            reload_first: None,
+            pending_tries: 0,
+            path_token: 0,
         };
         if let Some(m) = crate::theme::quasar_setting("filesMode") {
             app.mode = if m == 1 { Mode::Icons } else { Mode::List };
@@ -280,6 +315,7 @@ impl App {
         }
         crate::theme::dlog("side");
         app.build_side();
+        app.scan_drives();
         crate::theme::dlog("go");
         app.go(start, true);
         crate::theme::dlog("new done");
@@ -320,11 +356,35 @@ impl App {
         }
         v.push(Side { label: "Orte".into(), kind: SideKind::Header });
         v.push(Side { label: "Dieser PC".into(), kind: SideKind::Pc });
-        for d in fsys::drives() {
+        for d in &self.drives {
             v.push(Side { label: d.name.clone(), kind: SideKind::Drive(d.root.clone(), d.removable) });
         }
         v.push(Side { label: "Papierkorb".into(), kind: SideKind::Trash });
         self.side = v;
+    }
+
+    /// Reads the drive list on a background thread (names and free space of removable, optical
+    /// and network drives can take seconds).
+    fn scan_drives(&self) {
+        let tx = self.tx.clone();
+        let hw = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let drives = fsys::drives();
+            let _ = tx.send(Data::Drives { drives });
+            post(hw, WM_DATA);
+        });
+    }
+
+    /// Display name of a drive root from the cached drive list, without touching the drive.
+    fn root_label(&self, root: &str) -> String {
+        if let Some(d) = self.drives.iter().find(|d| d.root.eq_ignore_ascii_case(root)) {
+            return d.name.clone();
+        }
+        let t = root.trim_end_matches('\\');
+        if t.starts_with("\\\\") {
+            return fsys::leaf(t);
+        }
+        t.to_string()
     }
 
     fn side_rows(&self) -> Vec<(Rect, usize)> {
@@ -362,6 +422,25 @@ impl App {
         self.scroll = 0.0;
         self.scroll_to = 0.0;
         self.pc_sel = None;
+        // Nothing of the old folder stays selectable while the new one loads.
+        self.items.clear();
+        self.keys.clear();
+        self.view.clear();
+        self.sel.clear();
+        self.cursor = None;
+        self.anchor = None;
+        self.press = None;
+        self.press_path = None;
+        self.marquee = None;
+        self.drop_row = None;
+        self.free = None;
+        self.reload_first = None;
+        self.path_token += 1;
+        self.typed.clear();
+        self.kill_slow_click();
+        unsafe {
+            let _ = KillTimer(self.hwnd, T_RELOAD);
+        }
         self.focus = if matches!(self.loc, Loc::Search { .. }) { Focus::Search } else { Focus::Content };
         if !matches!(self.loc, Loc::Search { .. }) {
             self.search.set("");
@@ -384,14 +463,14 @@ impl App {
             Loc::Dir(d) => {
                 std::thread::spawn(move || {
                     let res = fsys::list_dir(&d, hidden);
-                    let _ = tx.send(Data::Listed { gen, res });
+                    let free = fsys::free_space(&d);
+                    let _ = tx.send(Data::Listed { gen, res, free });
                     post(hw, WM_DATA);
                 });
                 if !keep {
                     if let Loc::Dir(d) = &self.loc {
                         self.watch(d.clone());
                     }
-                    self.free = fsys::free_space(self.loc.dir().unwrap_or(""));
                 }
             }
             Loc::Pc => {
@@ -405,6 +484,7 @@ impl App {
                 let stop = Arc::new(AtomicBool::new(false));
                 self.search_stop = stop.clone();
                 self.items.clear();
+                self.keys.clear();
                 self.sel.clear();
                 self.view.clear();
                 std::thread::spawn(move || {
@@ -424,27 +504,32 @@ impl App {
     fn watch(&mut self, dir: String) {
         unsafe {
             let Ok(stop) = CreateEventW(None, true, false, None) else { return };
+            let mut mine = HANDLE::default();
+            let me = GetCurrentProcess();
+            if DuplicateHandle(me, stop, me, &mut mine, 0, false, DUPLICATE_SAME_ACCESS).is_err() {
+                let _ = CloseHandle(stop);
+                return;
+            }
             let hw = self.hwnd.0 as isize;
             let gen = self.gen;
-            let stop_raw = stop.0 as isize;
+            let stop_raw = mine.0 as isize;
             std::thread::spawn(move || {
+                // This thread owns its duplicate of the stop event and closes only that one.
                 let stop = HANDLE(stop_raw as *mut _);
                 let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES;
-                let Ok(ch) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_str()), false, filter) else {
-                    let _ = CloseHandle(stop);
-                    return;
-                };
-                loop {
-                    let r = WaitForMultipleObjects(&[ch, stop], false, INFINITE);
-                    if r.0 != 0 {
-                        break;
+                if let Ok(ch) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_str()), false, filter) {
+                    loop {
+                        let r = WaitForMultipleObjects(&[ch, stop], false, INFINITE);
+                        if r.0 != 0 {
+                            break;
+                        }
+                        let _ = PostMessageW(HWND(hw as *mut _), WM_DIRCHANGED, WPARAM(gen as usize), LPARAM(0));
+                        if FindNextChangeNotification(ch).is_err() {
+                            break;
+                        }
                     }
-                    let _ = PostMessageW(HWND(hw as *mut _), WM_DIRCHANGED, WPARAM(gen as usize), LPARAM(0));
-                    if FindNextChangeNotification(ch).is_err() {
-                        break;
-                    }
+                    let _ = FindCloseChangeNotification(ch);
                 }
-                let _ = FindCloseChangeNotification(ch);
                 let _ = CloseHandle(stop);
             });
             self.watcher = Some(Watcher { stop });
@@ -452,10 +537,19 @@ impl App {
     }
 
     pub fn dir_changed(&mut self, gen: u64) {
-        if gen == self.gen {
-            unsafe {
-                SetTimer(self.hwnd, T_RELOAD, 150, None);
-            }
+        if gen != self.gen {
+            return;
+        }
+        // Debounce, but with a deadline: a folder that changes all the time still refreshes.
+        let now = std::time::Instant::now();
+        let first = *self.reload_first.get_or_insert(now);
+        let left = RELOAD_MAX_MS.saturating_sub(now.duration_since(first).as_millis() as u64);
+        if left == 0 {
+            self.reload();
+            return;
+        }
+        unsafe {
+            SetTimer(self.hwnd, T_RELOAD, RELOAD_WAIT_MS.min(left) as u32, None);
         }
     }
 
@@ -463,10 +557,10 @@ impl App {
         unsafe {
             let _ = KillTimer(self.hwnd, T_RELOAD);
         }
+        self.reload_first = None;
         if matches!(self.loc, Loc::Dir(_)) {
             self.start_load(true);
         }
-        self.free = self.loc.dir().and_then(fsys::free_space);
     }
 
     fn refresh(&mut self) {
@@ -474,8 +568,8 @@ impl App {
         self.reload();
         if matches!(self.loc, Loc::Pc) {
             self.start_load(false);
-            self.build_side();
         }
+        self.scan_drives();
         self.scroll = keep;
         self.scroll_to = keep;
     }
@@ -492,7 +586,7 @@ impl App {
                 }
                 parts.reverse();
                 for (i, p) in parts.iter().enumerate() {
-                    let label = if i == 0 { fsys::shell_display_name(p) } else { fsys::leaf(p) };
+                    let label = if i == 0 { self.root_label(p) } else { fsys::leaf(p) };
                     c.push((label, Loc::Dir(p.clone())));
                 }
             }
@@ -508,8 +602,11 @@ impl App {
         let t = match &self.loc {
             Loc::Pc => "Dieser PC".to_string(),
             Loc::Dir(d) => {
-                let l = fsys::leaf(d);
-                if l.len() <= 3 { fsys::shell_display_name(d) } else { l }
+                if fsys::parent(d).is_none() {
+                    self.root_label(d)
+                } else {
+                    fsys::leaf(d)
+                }
             }
             Loc::Search { query, .. } => format!("Suche: {query}"),
         };
@@ -550,21 +647,18 @@ impl App {
     pub fn on_data(&mut self) {
         while let Ok(d) = self.rx.try_recv() {
             match d {
-                Data::Listed { gen, res } => {
+                Data::Listed { gen, res, free } => {
                     if gen != self.gen {
                         continue;
                     }
                     self.loading = false;
+                    self.free = free;
+                    let marks = self.marks();
                     match res {
                         Ok(items) => {
-                            let keep: Vec<String> = self.selected_paths();
+                            let keep: std::collections::HashSet<String> = self.selected_paths().iter().map(|p| p.to_lowercase()).collect();
                             self.items = items;
-                            self.sel = vec![false; self.items.len()];
-                            for (i, it) in self.items.iter().enumerate() {
-                                if keep.iter().any(|k| k.eq_ignore_ascii_case(&it.path)) {
-                                    self.sel[i] = true;
-                                }
-                            }
+                            self.sel = self.items.iter().map(|it| !keep.is_empty() && keep.contains(&it.path.to_lowercase())).collect();
                             self.error = None;
                         }
                         Err(e) => {
@@ -573,7 +667,9 @@ impl App {
                             self.error = Some(e);
                         }
                     }
-                    self.rebuild_view();
+                    self.keys = self.items.iter().map(|it| HSTRING::from(it.name.as_str())).collect();
+                    self.view.clear();
+                    self.rebuild_view_keep(marks);
                     self.apply_pending();
                 }
                 Data::Found { gen, items, done } => {
@@ -584,11 +680,34 @@ impl App {
                         self.loading = false;
                     }
                     let n = items.len();
+                    self.keys.extend(items.iter().map(|it| HSTRING::from(it.name.as_str())));
                     self.items.extend(items);
                     self.sel.extend(std::iter::repeat(false).take(n));
                     self.rebuild_view();
                 }
+                Data::Drives { drives } => {
+                    self.drives = drives;
+                    self.build_side();
+                    self.build_crumbs();
+                    self.update_title();
+                }
+                Data::PathChecked { token, path, dir, exists } => {
+                    if token != self.path_token {
+                        continue;
+                    }
+                    if dir {
+                        let d = if path.len() == 2 && path.ends_with(':') { format!("{path}\\") } else { path };
+                        self.go(Loc::Dir(d), true);
+                    } else {
+                        // files, shell: paths and URLs
+                        let _ = exists;
+                        let hwnd = self.hwnd;
+                        crate::defer(move || ops::open(hwnd, &path));
+                    }
+                }
                 Data::Pc { gen, drives } => {
+                    self.drives = drives.clone();
+                    self.build_side();
                     if gen != self.gen {
                         continue;
                     }
@@ -611,6 +730,7 @@ impl App {
                     }
                     self.pc = tiles;
                     self.items.clear();
+                    self.keys.clear();
                     self.sel.clear();
                     self.view.clear();
                 }
@@ -624,6 +744,7 @@ impl App {
             let found = self.view.iter().position(|&i| self.items[i].path.eq_ignore_ascii_case(&p));
             match found {
                 Some(v) => {
+                    self.pending_tries = 0;
                     self.select_only(v);
                     self.ensure_visible(v);
                     if self.pending_rename {
@@ -632,11 +753,14 @@ impl App {
                     }
                 }
                 None => {
-                    // The change notification may come before the item exists: try again next time.
-                    if self.pending_rename && fsys::exists(&p) {
+                    // The change notification may come before the item exists: try again on the
+                    // next listings (a few times, without touching the disk here).
+                    if self.pending_rename && self.pending_tries < 4 {
+                        self.pending_tries += 1;
                         self.pending_select = Some(p);
                     } else {
                         self.pending_rename = false;
+                        self.pending_tries = 0;
                     }
                 }
             }
@@ -646,8 +770,14 @@ impl App {
     pub fn display_name(&self, it: &Item) -> String {
         if !it.dir && !it.ext.is_empty() {
             let always = matches!(it.ext.as_str(), "lnk" | "url" | "appref-ms");
-            if (self.hide_ext || always) && it.name.len() > it.ext.len() + 1 {
-                return it.name[..it.name.len() - it.ext.len() - 1].to_string();
+            if self.hide_ext || always {
+                // cut at the real dot of the original name (the lower-case extension can have
+                // another byte length)
+                if let Some(i) = it.name.rfind('.') {
+                    if i > 0 {
+                        return it.name[..i].to_string();
+                    }
+                }
             }
         }
         it.name.clone()
@@ -664,7 +794,28 @@ impl App {
         t
     }
 
+    /// Paths of the cursor and anchor rows, so they can be found again after the view changed.
+    fn marks(&self) -> Marks {
+        let path = |v: Option<usize>| v.and_then(|v| self.view.get(v)).and_then(|&i| self.items.get(i)).map(|it| it.path.clone());
+        (path(self.cursor), path(self.anchor))
+    }
+
+    fn restore_marks(&mut self, m: Marks) {
+        self.cursor = m.0.and_then(|p| self.view_pos(&p));
+        self.anchor = m.1.and_then(|p| self.view_pos(&p));
+    }
+
+    /// Row of an item path in the current view.
+    fn view_pos(&self, path: &str) -> Option<usize> {
+        self.view.iter().position(|&i| self.items[i].path.eq_ignore_ascii_case(path))
+    }
+
     fn rebuild_view(&mut self) {
+        let m = self.marks();
+        self.rebuild_view_keep(m);
+    }
+
+    fn rebuild_view_keep(&mut self, marks: Marks) {
         let q = if matches!(self.loc, Loc::Search { .. }) { String::new() } else { self.search.string().to_lowercase() };
         let mut v: Vec<usize> = (0..self.items.len()).filter(|&i| q.is_empty() || self.items[i].name.to_lowercase().contains(&q)).collect();
         if self.sort == Sort::Type {
@@ -672,28 +823,29 @@ impl App {
                 let _ = self.type_of(i);
             }
         }
+        if self.keys.len() != self.items.len() {
+            self.keys = self.items.iter().map(|it| HSTRING::from(it.name.as_str())).collect();
+        }
         let items = &self.items;
+        let keys = &self.keys;
         let types = &self.types;
         let sort = self.sort;
         let asc = self.asc;
-        let name_cmp = |a: &Item, b: &Item| unsafe {
-            let wa = HSTRING::from(a.name.as_str());
-            let wb = HSTRING::from(b.name.as_str());
-            StrCmpLogicalW(&wa, &wb).cmp(&0)
-        };
+        // Logical (Explorer) name order on precomputed UTF-16 keys: no allocation per comparison.
+        let name_cmp = |a: usize, b: usize| unsafe { StrCmpLogicalW(&keys[a], &keys[b]).cmp(&0) };
         v.sort_by(|&a, &b| {
             let (x, y) = (&items[a], &items[b]);
             if x.dir != y.dir {
                 return y.dir.cmp(&x.dir); // folders first
             }
             let o = match sort {
-                Sort::Name => name_cmp(x, y),
-                Sort::Date => x.mtime.cmp(&y.mtime).then_with(|| name_cmp(x, y)),
-                Sort::Size => x.size.cmp(&y.size).then_with(|| name_cmp(x, y)),
+                Sort::Name => name_cmp(a, b),
+                Sort::Date => x.mtime.cmp(&y.mtime).then_with(|| name_cmp(a, b)),
+                Sort::Size => x.size.cmp(&y.size).then_with(|| name_cmp(a, b)),
                 Sort::Type => {
-                    let tx = types.get(if x.dir { "/" } else { &x.ext }).cloned().unwrap_or_default();
-                    let ty = types.get(if y.dir { "/" } else { &y.ext }).cloned().unwrap_or_default();
-                    tx.cmp(&ty).then_with(|| name_cmp(x, y))
+                    let tx = types.get(if x.dir { "/" } else { &x.ext }).map(|s| s.as_str()).unwrap_or("");
+                    let ty = types.get(if y.dir { "/" } else { &y.ext }).map(|s| s.as_str()).unwrap_or("");
+                    tx.cmp(ty).then_with(|| name_cmp(a, b))
                 }
             };
             if asc {
@@ -703,11 +855,7 @@ impl App {
             }
         });
         self.view = v;
-        if let Some(c) = self.cursor {
-            if c >= self.view.len() {
-                self.cursor = None;
-            }
-        }
+        self.restore_marks(marks);
         self.clamp_scroll();
     }
 
@@ -716,8 +864,13 @@ impl App {
         self.view.iter().filter(|&&i| self.sel.get(i).copied().unwrap_or(false)).map(|&i| self.items[i].path.clone()).collect()
     }
 
+    fn selected_items(&self) -> Vec<Item> {
+        self.view.iter().filter(|&&i| self.sel.get(i).copied().unwrap_or(false)).map(|&i| self.items[i].clone()).collect()
+    }
+
+    /// Selected items that are visible (the search filter can hide selected ones).
     fn selected_count(&self) -> usize {
-        self.sel.iter().filter(|&&s| s).count()
+        self.view.iter().filter(|&&i| self.sel.get(i).copied().unwrap_or(false)).count()
     }
 
     fn select_only(&mut self, v: usize) {
@@ -1571,15 +1724,25 @@ impl App {
                     self.inv();
                     return;
                 }
-                Hot::Row(v) => {
+                Hot::Row(_) => {
                     if (x - px).abs() + (y - py).abs() > self.s(6.0) && self.focus != Focus::Rename {
                         self.press = None;
+                        // The rows can have changed since the press (refresh, search results):
+                        // find the pressed item again by its path.
+                        let Some(v) = self.press_path.take().and_then(|p| self.view_pos(&p)) else { return };
+                        self.kill_slow_click();
                         if !self.sel[self.view[v]] {
                             self.select_only(v);
                         }
                         let paths = self.selected_paths();
                         self.inv();
-                        ops::drag_out(self.hwnd, &paths);
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        let hwnd = self.hwnd;
+                        crate::defer(move || {
+                            ops::drag_out(hwnd, &paths);
+                        });
                         return;
                     }
                 }
@@ -1627,8 +1790,10 @@ impl App {
 
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         menu::close_all();
+        self.kill_slow_click();
         let h = self.hit(x, y);
         self.hot = h;
+        self.press_path = None;
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
         if self.focus == Focus::Rename && !matches!(h, Hot::Row(_)) {
@@ -1676,6 +1841,7 @@ impl App {
                     self.set_focus(Focus::Content);
                 }
                 let i = self.view[v];
+                self.press_path = Some(self.items[i].path.clone());
                 let was = self.sel[i];
                 if ctrl {
                     self.sel[i] = !self.sel[i];
@@ -1723,6 +1889,7 @@ impl App {
             return;
         }
         let h = self.hit(x, y);
+        let press_path = self.press_path.take();
         let Some((_, _, what, was_selected)) = press else { return };
         if what != h {
             return;
@@ -1731,12 +1898,13 @@ impl App {
             Hot::Light(0) => unsafe {
                 let _ = PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             },
-            Hot::Light(1) => unsafe {
-                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
-            },
-            Hot::Light(_) => unsafe {
-                let _ = ShowWindow(self.hwnd, if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
-            },
+            Hot::Light(1) => {
+                let hwnd = self.hwnd;
+                crate::defer(move || unsafe {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                });
+            }
+            Hot::Light(_) => self.toggle_zoom(),
             Hot::Back => self.go_back(),
             Hot::Fwd => self.go_fwd(),
             Hot::Up => self.go_up(),
@@ -1780,13 +1948,15 @@ impl App {
             }
             Hot::Row(v) => {
                 // A plain click on an already selected item selects only it (multi-drag did not happen).
-                if was_selected && !down(VK_CONTROL) && !down(VK_SHIFT) {
+                let same = press_path.as_deref().map(|p| self.view.get(v).map(|&i| self.items[i].path.eq_ignore_ascii_case(p)).unwrap_or(false)).unwrap_or(false);
+                if was_selected && same && !down(VK_CONTROL) && !down(VK_SHIFT) {
                     let only = self.selected_count() == 1;
                     self.select_only(v);
                     // Slow second click on the name starts renaming, like Finder and Explorer.
                     if only && self.focus == Focus::Content {
+                        self.slow_click = press_path;
                         unsafe {
-                            SetTimer(self.hwnd, 7, GetDoubleClickTime() + 50, None);
+                            SetTimer(self.hwnd, T_SLOW, GetDoubleClickTime() + 50, None);
                         }
                     }
                 }
@@ -1796,19 +1966,36 @@ impl App {
         self.inv();
     }
 
+    fn kill_slow_click(&mut self) {
+        if self.slow_click.take().is_some() {
+            unsafe {
+                let _ = KillTimer(self.hwnd, T_SLOW);
+            }
+        }
+    }
+
+    /// The slow second click renames only the item that was clicked, if it is still the one
+    /// selected item.
     pub fn slow_click_timer(&mut self) {
         unsafe {
-            let _ = KillTimer(self.hwnd, 7);
+            let _ = KillTimer(self.hwnd, T_SLOW);
         }
-        if self.selected_count() == 1 && self.focus == Focus::Content {
+        let Some(p) = self.slow_click.take() else { return };
+        let paths = self.selected_paths();
+        if paths.len() == 1 && paths[0].eq_ignore_ascii_case(&p) && self.focus == Focus::Content && self.active && self.press.is_none() {
             self.start_rename();
         }
     }
 
+    fn toggle_zoom(&self) {
+        let hwnd = self.hwnd;
+        crate::defer(move || unsafe {
+            let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+        });
+    }
+
     pub fn double_click(&mut self, x: f32, y: f32) {
-        unsafe {
-            let _ = KillTimer(self.hwnd, 7);
-        }
+        self.kill_slow_click();
         match self.hit(x, y) {
             Hot::Row(v) => {
                 self.select_only(v);
@@ -1816,9 +2003,7 @@ impl App {
             }
             Hot::Pc(i) => self.open_pc(i),
             Hot::Head(_) | Hot::Empty => {}
-            Hot::None if y < self.s(TOP_H) => unsafe {
-                let _ = ShowWindow(self.hwnd, if IsZoomed(self.hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
-            },
+            Hot::None if y < self.s(TOP_H) => self.toggle_zoom(),
             _ => {}
         }
     }
@@ -1833,6 +2018,7 @@ impl App {
 
     pub fn right_click(&mut self, x: f32, y: f32) {
         let h = self.hit(x, y);
+        self.kill_slow_click();
         self.commit_rename();
         let mut sp = POINT { x: x as i32, y: y as i32 };
         unsafe {
@@ -1840,7 +2026,7 @@ impl App {
         }
         let items = match h {
             Hot::Row(v) => {
-                if !self.sel[self.view[v]] {
+                if !self.view.get(v).map(|&i| self.sel[i]).unwrap_or(false) {
                     self.select_only(v);
                 }
                 self.set_focus(Focus::Content);
@@ -2002,18 +2188,20 @@ impl App {
     pub fn on_menu(&mut self, id: u32) {
         let paths = self.selected_paths();
         let dir = self.current_dir();
+        let hwnd = self.hwnd;
         match id {
             1 => self.open_selection(),
             2 => {
-                if let Some(p) = paths.first() {
-                    ops::open_with_dialog(self.hwnd, p);
+                if let Some(p) = paths.first().cloned() {
+                    crate::defer(move || ops::open_with_dialog(hwnd, &p));
                 }
             }
             100..=199 => {
                 let k = (id - 100) as usize;
                 if let (Some((_, name)), Some(p)) = (self.openwith.get(k).cloned(), paths.first()) {
                     let ext = p.rsplit('.').next().unwrap_or("").to_string();
-                    ops::open_with(&paths, &ext, &name);
+                    let paths = paths.clone();
+                    crate::defer(move || ops::open_with(&paths, &ext, &name));
                 }
             }
             3 => {
@@ -2025,7 +2213,10 @@ impl App {
                     }
                 }
             }
-            4 => ops::properties(self.hwnd, &paths),
+            4 => {
+                let paths = paths.clone();
+                crate::defer(move || ops::properties(hwnd, &paths));
+            }
             5 => self.start_rename(),
             6 => ops::run(self.hwnd, ops::Op::Duplicate(paths)),
             7 => ops::make_alias(&paths),
@@ -2047,7 +2238,9 @@ impl App {
                     let _ = GetCursorPos(&mut p);
                 }
                 let folder = dir.clone().unwrap_or_default();
-                ops::native_menu(self.hwnd, &folder, &paths, p.x, p.y, down(VK_SHIFT));
+                let paths = paths.clone();
+                let ext = down(VK_SHIFT);
+                crate::defer(move || ops::native_menu(hwnd, &folder, &paths, p.x, p.y, ext));
             }
             13 => {
                 if let Some(d) = dir {
@@ -2088,14 +2281,14 @@ impl App {
                 self.rebuild_view();
             }
             25 => {
-                for p in paths.iter().filter(|p| fsys::is_dir(p)) {
-                    ops::new_window(p);
+                for it in self.selected_items().iter().filter(|it| it.dir) {
+                    ops::new_window(&it.path);
                 }
             }
             26 => self.refresh(),
             27 => {
                 if let Some(d) = dir {
-                    ops::properties(self.hwnd, &[d]);
+                    crate::defer(move || ops::properties(hwnd, &[d]));
                 }
             }
             30 => {
@@ -2121,7 +2314,7 @@ impl App {
                     if id == 61 {
                         ops::new_window(&p);
                     } else {
-                        ops::properties(self.hwnd, &[p]);
+                        crate::defer(move || ops::properties(hwnd, &[p]));
                     }
                 }
             }
@@ -2130,7 +2323,7 @@ impl App {
                 match (id, target) {
                     (70, Some(l)) => self.go(l, true),
                     (71, Some(Loc::Dir(p))) => ops::new_window(&p),
-                    (72, Some(Loc::Dir(p))) => ops::properties(self.hwnd, &[p]),
+                    (72, Some(Loc::Dir(p))) => crate::defer(move || ops::properties(hwnd, &[p])),
                     _ => {}
                 }
             }
@@ -2139,30 +2332,39 @@ impl App {
         self.inv();
     }
 
+    /// Opens the selection. Uses the listed folder flags (no disk access on the UI thread).
     fn open_selection(&mut self) {
-        let paths = self.selected_paths();
-        if paths.len() == 1 && fsys::is_dir(&paths[0]) {
-            self.go(Loc::Dir(paths[0].clone()), true);
+        self.kill_slow_click();
+        let items = self.selected_items();
+        if items.len() == 1 && items[0].dir {
+            self.go(Loc::Dir(items[0].path.clone()), true);
             return;
         }
-        for p in paths {
-            if fsys::is_dir(&p) {
-                ops::new_window(&p);
-            } else {
-                ops::open(self.hwnd, &p);
-            }
+        let files: Vec<String> = items.iter().filter(|it| !it.dir).map(|it| it.path.clone()).collect();
+        for it in items.iter().filter(|it| it.dir) {
+            ops::new_window(&it.path);
+        }
+        if !files.is_empty() {
+            let hwnd = self.hwnd;
+            crate::defer(move || {
+                for p in files {
+                    ops::open(hwnd, &p);
+                }
+            });
         }
     }
 
     // ---- Rename ----------------------------------------------------------------------------
     fn start_rename(&mut self) {
-        let paths = self.selected_paths();
-        if paths.len() != 1 || !matches!(self.loc, Loc::Dir(_) | Loc::Search { .. }) {
+        self.kill_slow_click();
+        let items = self.selected_items();
+        if items.len() != 1 || !matches!(self.loc, Loc::Dir(_) | Loc::Search { .. }) {
             return;
         }
+        let paths = vec![items[0].path.clone()];
         let name = fsys::leaf(&paths[0]);
         self.rename = TextEdit::new(&name);
-        if fsys::is_dir(&paths[0]) {
+        if items[0].dir {
             self.rename.select_all();
         } else {
             self.rename.select_stem();
@@ -2222,6 +2424,9 @@ impl App {
     pub fn key(&mut self, vk: VIRTUAL_KEY, alt: bool) -> bool {
         if menu::key(vk) {
             return true;
+        }
+        if !matches!(vk, VK_SHIFT | VK_CONTROL | VK_MENU) {
+            self.kill_slow_click();
         }
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
@@ -2296,13 +2501,19 @@ impl App {
                         self.set_focus(Focus::Content);
                         if p.is_empty() || p.eq_ignore_ascii_case("dieser pc") {
                             self.go(Loc::Pc, true);
-                        } else if fsys::is_dir(&p) {
-                            let d = if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p };
-                            self.go(Loc::Dir(d), true);
-                        } else if fsys::exists(&p) {
-                            ops::open(self.hwnd, &p);
                         } else {
-                            ops::open(self.hwnd, &p); // shell: paths, URLs
+                            // The check can hang on network paths: do it on a worker thread.
+                            self.path_token += 1;
+                            let token = self.path_token;
+                            let tx = self.tx.clone();
+                            let hw = self.hwnd.0 as isize;
+                            std::thread::spawn(move || {
+                                let probe = if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p.clone() };
+                                let dir = fsys::is_dir(&probe);
+                                let exists = dir || fsys::exists(&probe);
+                                let _ = tx.send(Data::PathChecked { token, path: p, dir, exists });
+                                post(hw, WM_DATA);
+                            });
                         }
                     }
                     Focus::Search => {
@@ -2454,9 +2665,35 @@ impl App {
         self.typed.clear();
     }
 
+    pub fn timer(&mut self, id: usize) {
+        match id {
+            T_ANIM => self.anim_tick(),
+            T_CARET => self.caret_tick(),
+            T_RELOAD => self.reload(),
+            T_SETTINGS => self.settings_tick(),
+            T_TYPE => self.typed_timeout(),
+            T_SLOW => self.slow_click_timer(),
+            _ => {}
+        }
+    }
+
+    /// A message was skipped because the App was busy further up the stack: catch up.
+    pub fn sync_after_reentry(&mut self) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let (w, h) = ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
+        if w as f32 != self.w || h as f32 != self.h {
+            self.resize(w, h);
+        }
+        self.inv();
+    }
+
     // ---- Scrolling ------------------------------------------------------------------------
-    pub fn wheel(&mut self, delta: f32) {
-        self.scroll_to -= delta * self.s(ROW_H) * 3.0;
+    pub fn wheel(&mut self, delta: i32, _x: f32, _y: f32) {
+        self.kill_slow_click();
+        self.scroll_to -= delta as f32 / 120.0 * self.s(ROW_H) * 3.0;
         self.clamp_scroll();
         unsafe {
             SetTimer(self.hwnd, T_ANIM, 12, None);
@@ -2516,7 +2753,7 @@ impl App {
     }
 
     pub fn devices_changed(&mut self) {
-        self.build_side();
+        self.scan_drives();
         if matches!(self.loc, Loc::Pc) {
             self.start_load(false);
         }
@@ -2537,11 +2774,13 @@ impl App {
             return None;
         }
         if matches!(self.loc, Loc::Pc) {
+            // the tile rects are from the last paint: the tiles can have changed since
             for (i, r) in self.pc_rects.iter().enumerate() {
                 if inside(r, x, y) {
-                    return match &self.pc[i] {
-                        PcTile::Folder(_, p, _) => Some(p.clone()),
-                        PcTile::Drive(d) => Some(d.root.clone()),
+                    return match self.pc.get(i) {
+                        Some(PcTile::Folder(_, p, _)) => Some(p.clone()),
+                        Some(PcTile::Drive(d)) => Some(d.root.clone()),
+                        None => None,
                     };
                 }
             }
@@ -2580,15 +2819,8 @@ impl App {
     }
 
     pub fn save_prefs(&self) {
-        // remember the view mode for the next window
-        if let Some(p) = crate::theme::quasar_settings_path() {
-            let text = std::fs::read_to_string(&p).unwrap_or_default();
-            let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with("filesMode=")).map(|l| l.to_string()).collect();
-            lines.push(format!("filesMode={}", if self.mode == Mode::Icons { 1 } else { 0 }));
-            if p.parent().map(|d| d.exists()).unwrap_or(false) {
-                let _ = std::fs::write(&p, lines.join("\n") + "\n");
-            }
-        }
+        // remember the view mode for the next window (skipped if settings.ini cannot be read)
+        crate::theme::write_setting("filesMode", if self.mode == Mode::Icons { "1" } else { "0" });
     }
 }
 
@@ -2635,7 +2867,7 @@ fn draw_icon(g: &Gfx, icons: &mut IconCache, assoc: &mut HashMap<String, bool>, 
     let cat = icons::category(&it.ext);
     let bucket = if px <= 24 { 32 } else if px <= 48 { 64 } else { 128 };
     if cat.image {
-        let key = format!("t:{}:{bucket}", it.path);
+        let key = format!("t:{}:{}:{bucket}", it.path, it.mtime);
         if let Some(b) = icons.get(&key, &it.path, bucket.max(64), true) {
             icons::thumbnail(g, r, &b);
             return;
@@ -2644,7 +2876,7 @@ fn draw_icon(g: &Gfx, icons: &mut IconCache, assoc: &mut HashMap<String, bool>, 
         return;
     }
     if cat.app {
-        let key = format!("a:{}:{bucket}", it.path);
+        let key = format!("a:{}:{}:{bucket}", it.path, it.mtime);
         let b = icons.get(&key, &it.path, bucket, false);
         icons::app_plate(g, r, b.as_ref(), dark);
         return;
