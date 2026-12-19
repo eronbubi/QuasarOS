@@ -258,7 +258,7 @@ static const wchar_t* kWriterSystem =
 // Removes what small models like to add around the answer.
 static std::wstring CleanResult(std::wstring s, int action) {
     s = AiTrim(s);
-    if (action != WA_TABLE && s.rfind(L"```", 0) == 0) {
+    if (s.rfind(L"```", 0) == 0) {   // code fence around the answer (also around tables)
         size_t nl = s.find(L'\n');
         s = nl == std::wstring::npos ? L"" : s.substr(nl + 1);
         size_t end = s.rfind(L"```");

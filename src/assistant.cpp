@@ -584,7 +584,12 @@ public:
         // Ask the model with the recent conversation.
         std::wstring lang = AiDetectLanguage(text);
         std::vector<AiMessage> m{{L"system", AiAssistantSystemPrompt(lang, true)}};
-        size_t start = msgs.size() > 9 ? msgs.size() - 9 : 0;
+        // Earlier turns only while they are in the same language: a small model keeps answering in
+        // the language of the history otherwise.
+        size_t start = msgs.size() - 1;
+        while (start >= 2 && msgs.size() - start < 9 && msgs[start - 2].user && !msgs[start - 1].user &&
+               AiDetectLanguage(msgs[start - 2].text) == lang)
+            start -= 2;
         for (size_t i = start; i < msgs.size(); ++i)
             if (!msgs[i].error) m.push_back({msgs[i].user ? L"user" : L"assistant", msgs[i].text});
         msgs.push_back({false, L"", true});
@@ -683,7 +688,7 @@ public:
         DrawText(dc, L"esc", Font(S(11), Weight::Medium, true), D2D1::RectF(b.right - S(52), b.top, b.right - S(18), b.bottom), sub, true);
         if (convH.x < 6) return;
         auto c = convRect();
-        dc->PushAxisAlignedClip(D2D1::RectF(c.left, c.top + S(2), c.right, c.bottom - S(2)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        dc->PushAxisAlignedClip(D2D1::RectF(c.left, c.top + S(12), c.right, c.bottom - S(4)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         // newest message at the bottom; older ones scroll out at the top
         float total = contentHeight();
         float yy = c.bottom - total + S(14) + scroll;

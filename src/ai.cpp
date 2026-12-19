@@ -745,7 +745,7 @@ float AiAnswerView::height(float width) const {
     std::wstring body = !error_.empty() ? error_ : text_;
     if (body.empty()) hgt += S(24);
     else hgt += AiTextHeight(body, AiWrapFont(S(14)), width - S(40)) + S(6);
-    return hgt + S(22);   // footer hint
+    return hgt + S(30);   // footer hint
 }
 
 void AiAnswerView::draw(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float a) {

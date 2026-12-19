@@ -238,7 +238,10 @@ bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fa
             if (AiBusyCount() == 0) { if (idleSince < 0) idleSince = now; }
             else idleSince = -1;
             if (idleSince >= 0 && now - idleSince > 0.5) break;   // a few frames for the springs
-            if (now - t0 > maxS) { Log(L"headless: ai-wait timed out after %.0f s", maxS); ++fails; break; }
+            if (now - t0 > maxS) {
+                if (AiBusyCount() > 0) { Log(L"headless: ai-wait timed out after %.0f s", maxS); ++fails; }
+                break;
+            }
             Sleep(16);
         }
         Log(L"headless: ai-wait %.1f s", NowSeconds() - t0);
