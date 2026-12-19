@@ -1,0 +1,52 @@
+// QuasarOS - Dynamic Island / MacBook notch at the top centre of the primary monitor.
+// A black shape that morphs (spring animation) between idle, compact activities, short
+// HUDs (volume, brightness, Caps Lock ...) and a large card with controls on click.
+// Other modules feed it through the functions below; all of them are UI-thread only
+// unless noted otherwise.
+#pragma once
+#include "common.h"
+
+namespace q {
+
+// ---- Life cycle (shell.cpp) ---------------------------------------------------------
+void IslandStart();                 // creates the layers and starts the system monitors
+void IslandStop();                  // stops monitors, hides everything, restores key handling
+void IslandApplySettings();         // re-reads the island* keys from settings.ini
+void IslandSetHidden(bool hidden);  // a full-screen app is in front
+void IslandOnGlobalClick(POINT p);  // mouse down anywhere (low-level hook)
+// Screen x range (physical px) the menu bar keeps free under the island. false: nothing.
+bool IslandMenuGap(float& left, float& right);
+
+// ---- Keyboard hook (called on the hook thread, must be fast) --------------------------
+// Returns true when the key is swallowed (volume keys while the island shows the volume).
+bool IslandKeyHook(DWORD vk, bool down, bool up);
+
+// ---- Main window messages (main.cpp) ----------------------------------------------------
+// WM_COPYDATA from Dateien: dwData 0x51464F50, UTF-16 "op=<id>;state=run|done|fail|cancel;pct=<0-100>;name=<text>".
+bool IslandHandleCopyData(WPARAM wp, LPARAM lp);
+
+// ---- Feeds from other modules --------------------------------------------------------------
+void IslandBrightness(float level01);                 // Control Center brightness slider
+void IslandFocusMode(bool on);                        // Focus toggled (shows a short info)
+void IslandScreenshot(const std::wstring& pngPath);   // a screenshot was saved
+// Shows a notification in the island and as a banner at the top right.
+// icon: exe/lnk path, "shell:AppsFolder\<AUMID>" or a picture file; may be empty.
+void IslandNotify(const std::wstring& app, const std::wstring& title, const std::wstring& text,
+                  const std::wstring& icon = L"", std::function<void()> onClick = nullptr);
+
+// ---- Timer and stopwatch (AI assistant, Spotlight) --------------------------------------
+void IslandStartTimer(int seconds, const std::wstring& label);
+void IslandPauseTimer(bool pause);
+void IslandStopTimer();
+bool IslandTimerActive();
+void IslandStartStopwatch(const std::wstring& label = L"");
+void IslandPauseStopwatch(bool pause);
+void IslandStopStopwatch();
+bool IslandStopwatchActive();
+double IslandStopwatchSeconds();
+
+// ---- Developer -----------------------------------------------------------------------------
+// --island-demo <scenario>: only the island layers, synthetic data, no system changes.
+bool IslandDemo(const std::wstring& scenario);
+
+} // namespace q

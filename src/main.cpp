@@ -4,6 +4,7 @@
 #include "snapshot.h"
 #include "menubar.h"
 #include "system.h"
+#include "island.h"
 #include <shellscalingapi.h>
 #include <thread>
 
@@ -68,6 +69,7 @@ struct Args {
     std::vector<std::pair<std::wstring, float>> sets;
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
+    std::wstring islandDemo;    // --island-demo <scenario>: only the Dynamic Island layers (developer)
 };
 static Args args;
 
@@ -84,6 +86,9 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_Q_OPENSETTINGS: OpenSettings(); return 0;
+    case WM_COPYDATA:   // copy progress from Dateien -> Dynamic Island
+        if (IslandHandleCopyData(wp, lp)) return TRUE;
+        break;
     case WM_TIMER:
         if (wp == kSnapTimer) {
             KillTimer(h, kSnapTimer);
@@ -181,6 +186,7 @@ static void ParseArgs() {
         else if (a == L"--quit-after" && i + 1 < argc) args.quitAfter = _wtof(argv[++i]);
         else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
         else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
+        else if (a == L"--island-demo" && i + 1 < argc) args.islandDemo = argv[++i];
         else if (a == L"--set" && i + 1 < argc) {
             std::wstring kv = argv[++i];
             size_t eq = kv.find(L'=');
@@ -223,7 +229,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             PostMessageW(other, WM_Q_OPENSETTINGS, 0, 0);
             return 0;
         }
-    } else {
+    } else if (args.islandDemo.empty()) {
         mutex = CreateMutexW(nullptr, TRUE, L"Local\\QuasarOS.Shell");
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log(L"already running"); return 0; }
     }
@@ -258,7 +264,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
-    bool ok = args.lab ? RunLab() : StartShell();
+    bool ok = !args.islandDemo.empty() ? IslandDemo(args.islandDemo) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
         HelloFinish(false);
