@@ -29,6 +29,11 @@ bool IslandHandleCopyData(WPARAM wp, LPARAM lp);
 void IslandBrightness(float level01);                 // Control Center brightness slider
 void IslandFocusMode(bool on);                        // Focus toggled (shows a short info)
 void IslandScreenshot(const std::wstring& pngPath);   // a screenshot was saved
+// Leaves the island, banners and the floating thumbnail out of a screenshot (like the notch on a
+// MacBook). Only the "visible" flag changes for the moment of the picture; the windows stay.
+void IslandShotBegin();
+void IslandShotEnd();
+struct IslandShotScope { IslandShotScope() { IslandShotBegin(); } ~IslandShotScope() { IslandShotEnd(); } };
 // Shows a notification in the island and as a banner at the top right.
 // icon: exe/lnk path, "shell:AppsFolder\<AUMID>" or a picture file; may be empty.
 void IslandNotify(const std::wstring& app, const std::wstring& title, const std::wstring& text,

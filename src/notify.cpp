@@ -359,6 +359,8 @@ public:
     };
     std::vector<B> items;   // newest first
     int hot = -1;
+    bool shotWas = false;
+    void shotHide(bool hide) { if (hide) { shotWas = visible_; visible_ = false; } else visible_ = shotWas; }
     bool hidden = false;
     int press = -1;
 
@@ -548,6 +550,8 @@ public:
     std::wstring path;
     ComPtr<ID2D1Bitmap> bmp;
     Spring slide;
+    bool shotWas = false;
+    void shotHide(bool hide) { if (hide) { shotWas = visible_; visible_ = false; } else visible_ = shotWas; }
     double until = 0;
     bool hovered = false, hidden = false;
     float iw = 0, ih = 0;
@@ -659,6 +663,11 @@ void FloatersHide(bool hidden) {
 void FloatersClear() {
     if (g_banners) { g_banners->items.clear(); g_banners->show(false); }
     if (g_thumb) { g_thumb->slide.snap(0); g_thumb->show(false); }
+}
+
+void FloatersShotHide(bool hide) {
+    if (g_banners) g_banners->shotHide(hide);
+    if (g_thumb) g_thumb->shotHide(hide);
 }
 
 void FloatersSettle() {

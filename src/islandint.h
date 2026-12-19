@@ -52,7 +52,8 @@ void BannerShow(const NotifyItem& n);
 void ThumbShow(const std::wstring& pngPath);
 void FloatersHide(bool hidden);
 void FloatersClear();
-void FloatersSettle();          // demo: jump to the end of the slide animations
+void FloatersSettle();
+void FloatersShotHide(bool hide);   // screenshots: leave banners and thumbnail out          // demo: jump to the end of the slide animations
 extern std::wstring notifySource;
 extern bool notifyForceDb;   // "listener", "database" or "" (for the log/report)
 

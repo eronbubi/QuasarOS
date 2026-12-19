@@ -184,6 +184,8 @@ public:
     std::wstring shotKey;
     ComPtr<ID2D1Bitmap> shot;
     int styleNow = -1;
+    bool shotWas = false;
+    void shotHide(bool hide) { if (hide) { shotWas = visible_; visible_ = false; } else visible_ = shotWas; }
 
     enum { B_PREV = 1, B_PLAY, B_NEXT, B_TPAUSE, B_TSTOP, B_SPAUSE, B_SSTOP, B_NOTIF, B_SHOT };
 
@@ -1230,6 +1232,15 @@ void IslandScreenshot(const std::wstring& path) {
     }
     ShowHud(H_SHOT, 3.0);
     ThumbShow(path);
+}
+
+void IslandShotBegin() {
+    if (g_island) g_island->shotHide(true);
+    FloatersShotHide(true);
+}
+void IslandShotEnd() {
+    if (g_island) g_island->shotHide(false);
+    FloatersShotHide(false);
 }
 
 void IslandNotify(const std::wstring& app, const std::wstring& title, const std::wstring& text, const std::wstring& icon,

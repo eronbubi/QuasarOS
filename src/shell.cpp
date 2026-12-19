@@ -389,7 +389,9 @@ static bool CheckDisplayScale() {
 void TakeScreenshot(bool area) {
     if (area) { AreaShotStart(); return; }
     std::wstring p = DefaultScreenshotPath();
-    if (TakeSnapshot(p)) {
+    bool ok;
+    { IslandShotScope noIsland; ok = TakeSnapshot(p); }   // the island is not part of the picture
+    if (ok) {
         PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
         Log(L"screenshot %s", p.c_str());
         IslandScreenshot(p);

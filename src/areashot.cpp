@@ -73,7 +73,9 @@ public:
         cancel();
         if (r.right - r.left < 4 || r.bottom - r.top < 4) return;
         std::wstring p = DefaultScreenshotPath();
-        if (TakeSnapshot(p, &r)) {
+        bool ok;
+        { IslandShotScope noIsland; ok = TakeSnapshot(p, &r); }   // the island is not part of the picture
+        if (ok) {
             PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
             IslandScreenshot(p);   // QuasarOS 2.0: preview in the Dynamic Island + floating thumbnail
         }
