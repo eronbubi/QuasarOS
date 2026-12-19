@@ -85,7 +85,7 @@ extern std::function<void(int seconds, const std::wstring& label)> AiTimerHook;
 
 // Developer mode: no actions are executed, they are only written to the log.
 extern bool g_aiDryRun;
-// Number of chat requests that are still running.
+// Number of chat requests and status checks that are still running.
 int AiBusyCount();
 
 // ---- Spotlight answer view ------------------------------------------------------------

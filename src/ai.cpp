@@ -200,7 +200,13 @@ static int OllamaRequest(const wchar_t* method, const wchar_t* path, const std::
                          const std::function<bool(const std::string&)>& onLine, AiRequest* req, std::string* errOut) {
     HINTERNET ses = Session();
     if (!ses) { if (errOut) *errOut = "no session"; return 0; }
-    HINTERNET con = WinHttpConnect(ses, L"127.0.0.1", 11434, 0);
+    // Developer tests can point the client at another port (QUASAROS_OLLAMA_PORT), e.g. a closed one.
+    static INTERNET_PORT port = [] {
+        wchar_t v[16] = {};
+        int p = GetEnvironmentVariableW(L"QUASAROS_OLLAMA_PORT", v, 16) ? _wtoi(v) : 0;
+        return (INTERNET_PORT)(p > 0 && p < 65536 ? p : 11434);
+    }();
+    HINTERNET con = WinHttpConnect(ses, L"127.0.0.1", port, 0);
     if (!con) { if (errOut) *errOut = "connect"; return 0; }
     HINTERNET r = WinHttpOpenRequest(con, method, path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
     if (!r) { WinHttpCloseHandle(con); if (errOut) *errOut = "request"; return 0; }
@@ -500,6 +506,7 @@ static std::wstring NormModel(std::wstring m) {
 
 void AiRefreshStatus(std::function<void()> done) {
     std::wstring model = AiModel();
+    ++g_busy;
     std::thread([done, model] {
         AiStatus s;
         s.checked = true;
@@ -522,6 +529,7 @@ void AiRefreshStatus(std::function<void()> done) {
             }
         }
         PostToMain([s, done] {
+            --g_busy;
             g_status = s;
             if (done) done();
         });
