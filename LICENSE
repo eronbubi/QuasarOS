@@ -1,0 +1,71 @@
+QuasarOS License
+Version 1.0
+
+Copyright (c) 2026 eronbubi. All rights reserved.
+
+QuasarOS (the "Software") is NOT open source. The source code is published so that
+people can see it, build it and use it. The Software is licensed, not sold.
+
+1. Permitted
+
+   You may, free of charge:
+
+   a) download, install and use the Software on any number of your own devices;
+   b) build the Software from the unmodified source code in this repository for
+      your own use;
+   c) share unmodified copies of the Software (source code or built programs) with
+      others, provided that
+      - the copies are complete and unchanged,
+      - this license file and all copyright notices are included, and
+      - you do not charge any money for the Software itself.
+
+2. Not permitted
+
+   Without prior written permission from the copyright holder you may NOT:
+
+   a) modify, translate, adapt or otherwise change the Software, its source code,
+      graphics or documentation;
+   b) create derivative works based on the Software or on parts of it, including
+      using its source code in other projects;
+   c) publish, release or distribute modified versions of the Software, or parts
+      of it, in any form;
+   d) publish or distribute the Software, or parts of it, under another name, or
+      present it as your own work;
+   e) sell, rent or license the Software, or offer it as part of a paid product
+      or service;
+   f) remove or change any copyright notices or this license.
+
+3. GitHub
+
+   Forking this repository on GitHub is allowed only to the extent required by the
+   GitHub Terms of Service (viewing and forking on GitHub). A fork does not grant any
+   right to modify the Software or to publish changed versions of it.
+
+4. Trademarks and third parties
+
+   QuasarOS is an independent project and is not affiliated with, endorsed by or
+   sponsored by Apple Inc. or Microsoft Corporation. macOS is a trademark of Apple
+   Inc.; Windows is a trademark of Microsoft Corporation. This license grants no
+   rights to any trademarks.
+
+5. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+   FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. THE SOFTWARE CHANGES THE APPEARANCE
+   AND BEHAVIOUR OF WINDOWS; YOU USE IT AT YOUR OWN RISK.
+
+6. Limitation of liability
+
+   IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+   OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE, TO THE EXTENT PERMITTED BY APPLICABLE LAW.
+
+7. Termination
+
+   Any use of the Software that breaks this license ends all rights granted by it
+   automatically. Copies that were made in breach of this license must be deleted.
+
+For permissions beyond this license, contact the copyright holder through
+https://github.com/eronbubi.

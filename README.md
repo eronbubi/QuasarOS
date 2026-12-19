@@ -14,6 +14,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
   <img alt="Version" src="https://img.shields.io/badge/Version-0.2.0-34C759?style=for-the-badge">
+  <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
 <a href="#highlights">Highlights</a> ·
@@ -21,7 +22,8 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <a href="#bauen-und-starten">Bauen</a> ·
 <a href="#tastenkürzel">Tastenkürzel</a> ·
 <a href="#sicherheit-und-beenden">Sicherheit</a> ·
-<a href="#grenzen">Grenzen</a>
+<a href="#grenzen">Grenzen</a> ·
+<a href="#lizenz">Lizenz</a>
 
 </div>
 
@@ -247,6 +249,21 @@ Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten 
 öffnet „Dateien“ kurz und speichert ein Bildschirmfoto davon.
 
 </details>
+
+## Lizenz
+
+QuasarOS ist **nicht Open Source**. Der Quellcode ist öffentlich, damit man ihn ansehen, bauen und nutzen
+kann. Es gilt die [QuasarOS License](LICENSE):
+
+| Erlaubt | Nicht erlaubt |
+|---|---|
+| QuasarOS kostenlos nutzen, auf beliebig vielen eigenen Geräten | Code, Grafiken oder Doku verändern |
+| Aus dem unveränderten Quellcode selbst bauen | Abgeleitete Werke erstellen oder Code in andere Projekte übernehmen |
+| Unveränderte Kopien kostenlos weitergeben, mit Lizenzdatei | Veränderte Versionen veröffentlichen |
+| | Unter anderem Namen veröffentlichen oder als eigenes Werk ausgeben |
+| | Verkaufen, vermieten oder in bezahlten Produkten anbieten |
+
+Für alles darüber hinaus braucht es eine schriftliche Erlaubnis des Rechteinhabers.
 
 ## Hinweise
 
