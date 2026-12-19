@@ -3,6 +3,7 @@
 #include <thread>
 #include <atomic>
 #include "capture.h"
+#include "island.h"
 #include <wlanapi.h>
 #include <powrprof.h>
 #define SECURITY_WIN32
@@ -276,7 +277,12 @@ void MenuBar::layout() {
     items_.clear();
     float hgt = (float)barHeight();
     float xx = S(10);
+    // QuasarOS 2.0: nothing under the Dynamic Island / notch (items jump past it, like macOS).
+    float gapL = 0, gapR = 0;
+    bool gap = IslandMenuGap(gapL, gapR);
+    if (gap) { gapL -= (float)x; gapR -= (float)x; }
     auto add = [&](Kind k, int id, const std::wstring& text, float wdt) {
+        if (gap && xx + wdt > gapL && xx < gapR) xx = gapR;
         Item it{k, id, text, D2D1::RectF(xx, 0, xx + wdt, hgt)};
         items_.push_back(it);
         xx += wdt;
@@ -290,6 +296,7 @@ void MenuBar::layout() {
     float rx = (float)w - S(10);
     std::vector<Item> right;
     auto addR = [&](int id, const std::wstring& text, float wdt) {
+        if (gap && rx - wdt < gapR && rx > gapL) rx = gapL;
         right.push_back({kStatus, id, text, D2D1::RectF(rx - wdt, 0, rx, hgt)});
         rx -= wdt;
     };

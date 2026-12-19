@@ -1298,6 +1298,17 @@ static void DemoPlay() {
     if (Has(L"timerdone")) { IslandStartTimer(1, L"Tea"); st.timerEnd = now - 1; g_island->tick(); }
     if (Has(L"hover")) { g_island->hovered = true; g_island->refresh(); }
     if (Has(L"expanded")) g_island->expand();
+    if (Has(L"settings")) {
+        OpenSettings(L"island");
+        // Picture of the settings window alone (other windows may cover it on screen).
+        SetTimer(g.mainWnd, 0x15E, 1200, [](HWND h, UINT, UINT_PTR id, DWORD) {
+            KillTimer(h, id);
+            HWND sw = SettingsWindow();
+            auto* l = sw ? (Layer*)GetWindowLongPtrW(sw, GWLP_USERDATA) : nullptr;
+            std::vector<uint8_t> px;
+            if (l && RenderLayerPixels(l, px)) SavePng(g.exeDir + L"\\snaps\\island-settings.png", px.data(), l->w, l->h, l->w * 4);
+        });
+    }
     if (g_island) {
         // Jump straight to the final look for snapshots unless "anim" asks for the motion.
         if (!Has(L"anim")) {

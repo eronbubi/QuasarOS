@@ -5,6 +5,7 @@
 #include "system.h"
 #include "snapshot.h"
 #include "capture.h"
+#include "island.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -55,6 +56,7 @@ static void SetBarsHidden(bool hidden) {
     g_barsHidden = hidden;
     if (menubar) menubar->show(!hidden);
     if (dock) dock->show(!hidden);
+    IslandSetHidden(hidden);   // QuasarOS 2.0: Dynamic Island
 }
 
 static void UpdateFocus(HWND fg) {
@@ -208,6 +210,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"dock", 0) == 0) { if (dock) dock->applySettings(); }
     else if (key == L"filemanager") { if (dock) dock->refresh(); }
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
+    else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (!g_systemApplied) return;
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
@@ -277,6 +280,7 @@ bool StartShell() {
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
     PumpPending();
     TitlebarsStart();
+    IslandStart();   // QuasarOS 2.0: Dynamic Island (after the menu bar, so it stays above it)
     g_started = true;
     g.shellRunning = true;
     g.autostart = AutostartEnabled();   // cached: Task Scheduler is not asked while Windows shuts down
@@ -292,6 +296,7 @@ void StopShell(bool endingSession) {
     CloseSettings();
     TitlebarsStop();
     keys::Stop();
+    IslandStop();
     for (HWINEVENTHOOK* h : {&g_hookFg, &g_hookObj, &g_hookMin, &g_hookCloak, &g_hookLoc})
         if (*h) { UnhookWinEvent(*h); *h = nullptr; }
     KillTimer(g.mainWnd, kClockTimer);
@@ -323,6 +328,7 @@ void TakeScreenshot(bool area) {
     if (TakeSnapshot(p)) {
         PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
         Log(L"screenshot %s", p.c_str());
+        IslandScreenshot(p);
     }
 }
 
@@ -400,6 +406,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         PopupsOnGlobalClick(p);
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
+        IslandOnGlobalClick(p);
         return true;
     }
     case WM_Q_DESKMENU: {
