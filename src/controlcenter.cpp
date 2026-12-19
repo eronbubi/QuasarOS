@@ -216,7 +216,7 @@ public:
             case mNet: {
                 struct Row { const wchar_t* t; std::wstring s; bool on; int g; };
                 Row rows[3] = {{T(L"WLAN", L"Wi-Fi"), wifi.empty() ? std::wstring(T(L"Ethernet", L"Ethernet")) : wifi, true, 0},
-                               {L"Bluetooth", T(L"Einstellungen", L"Settings"), true, 1},
+                               {T(L"Bluetooth", L"Bluetooth"), T(L"Einstellungen", L"Settings"), true, 1},   // Chinese: 蓝牙
                                {T(L"Nahfreigabe", L"Nearby Sharing"), T(L"Einstellungen", L"Settings"), false, 2}};
                 for (int i = 0; i < 3; ++i) {
                     float cy = r.top + S(28) + i * S(47);

@@ -79,11 +79,8 @@ std::wstring DefaultScreenshotPath() {
     std::wstring dir;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk))) { dir = desk; CoTaskMemFree(desk); }
     SYSTEMTIME st; GetLocalTime(&st);
-    wchar_t name[160];
-    // macOS naming: "Bildschirmfoto 2026-12-19 um 14.32.05.png"
-    swprintf_s(name, L"\\%s %04d-%02d-%02d %s %02d.%02d.%02d.png", T(L"Bildschirmfoto", L"Screenshot"), st.wYear, st.wMonth,
-               st.wDay, T(L"um", L"at"), st.wHour, st.wMinute, st.wSecond);
-    return dir + name;
+    // macOS naming in the UI language: "Screenshot 2026-12-19 at 14.32.05.png" (i18n.cpp)
+    return dir + L"\\" + ScreenshotFileName(st);
 }
 
 } // namespace q
