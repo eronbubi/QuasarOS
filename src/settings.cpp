@@ -14,20 +14,26 @@ static const wchar_t* kVersion = L"0.2.0";
 // ---- Small drawing helpers ---------------------------------------------------------
 static IDWriteTextFormat* WrapFont(float size) {
     static std::map<int, ComPtr<IDWriteTextFormat>> cache;
-    int k = (int)std::lround(size * 4);
+    int k = (int)std::lround(size * 4) * 16 + (int)g.lang;   // one format per UI language
     auto it = cache.find(k);
     if (it != cache.end()) return it->second.Get();
     wchar_t fam[64] = L"Segoe UI";
     Font(size)->GetFontFamilyName(fam, 64);
     ComPtr<IDWriteTextFormat> f;
     gfx.dw->CreateTextFormat(fam, nullptr, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                             size, L"de-de", &f);
+                             size, LocaleName(), &f);
     if (f) {
         f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
         f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
     cache[k] = f;
     return f.Get();
+}
+
+// Wrapped paragraph (row explanations, footers); mirrored and right-to-left for Arabic.
+static void DrawWrapped(ID2D1DeviceContext* dc, const std::wstring& s, float size, const D2D1_RECT_F& r, const D2D1_COLOR_F& c) {
+    if (TextMirrored() || StartsRtl(s)) { DrawText(dc, s, WrapFont(size), r, c); return; }
+    dc->DrawText(s.c_str(), (UINT32)s.size(), WrapFont(size), r, Brush(dc, c));
 }
 
 static float WrapHeight(const std::wstring& s, float size, float maxW) {
@@ -372,6 +378,9 @@ public:
             about.rows.push_back(info(L"Windows", [] { return winText; }));
             about.rows.push_back(info(T(L"Gerätename", L"Computer name"), [] { return pcName; }));
             p.sections.push_back(about);
+            SSection lang;   // UI language (i18n.cpp), applied at once
+            lang.rows.push_back(button(T(L"Sprache", L"Language"), std::wstring(LangNativeName(g.lang)) + L"  \u2304", [this] { openLanguageMenu(); }));
+            p.sections.push_back(lang);
             SSection start{T(L"Start", L"Startup")};
             SRow as;
             as.kind = SRow::Toggle;
@@ -497,7 +506,7 @@ public:
             redirect.enabled = [this] { return !apps::FilesExe().empty() && geti(L"filemanager", 1) != 0; };
             fm.rows.push_back(redirect);
             p.sections.push_back(fm);
-            SSection k{L"Dock"};
+            SSection k{T(L"Dock", L"Dock")};   // Chinese: 程序坞
             k.rows.push_back(toggle(T(L"Öffnen von Apps animieren", L"Animate opening applications"), L"dockBounce", 1));
             k.rows.push_back(toggle(T(L"Anzeige für geöffnete Apps einblenden", L"Show indicators for open applications"), L"dockDots", 1));
             p.sections.push_back(k);
@@ -569,6 +578,37 @@ public:
         page = std::clamp(page, 0, (int)pages.size() - 1);
     }
 
+    // ---- Language pop-up (General page) ----
+    bool rebuildPending = false;
+
+    void openLanguageMenu() {
+        D2D1_RECT_F a{};
+        std::wstring label = T(L"Sprache", L"Language");
+        for (auto& s : pages[page].sections)
+            for (auto& r : s.rows)
+                if (r.kind == SRow::Button && r.label == label) a = r.ctl;
+        std::vector<MenuItem> items;
+        for (int i = 0; i < kLangCount; ++i) {
+            MenuItem mi;
+            mi.text = LangNativeName((Lang)i);
+            mi.checked = (int)g.lang == i;
+            mi.action = [this, i] { setLanguage((Lang)i); };
+            items.push_back(mi);
+        }
+        if (IsRtl()) menu.open(std::move(items), x + (int)(w - a.left), y + (int)a.bottom + Si(4), nullptr, true);   // mirrored
+        else menu.open(std::move(items), x + (int)a.left, y + (int)a.bottom + Si(4));
+    }
+
+    void setLanguage(Lang l) {
+        if (l == g.lang) return;
+        SetLanguage(l);
+        SetSettingS(L"language", LangCode(l));
+        ApplySettingChange(L"language");
+        SetWindowTextW(hwnd, T(L"QuasarOS-Einstellungen", L"QuasarOS Settings"));
+        rebuildPending = true;   // the pages are rebuilt in update(), not inside a row's callback
+        invalidate();
+    }
+
     // Pages matching the search text.
     std::vector<int> visiblePages() const {
         std::vector<int> out;
@@ -595,6 +635,7 @@ public:
     }
 
     void update(float dt) override {
+        if (rebuildPending) { rebuildPending = false; build(); invalidate(); }
         if (page < 0 || page >= (int)pages.size()) return;
         for (auto& s : pages[page].sections)
             for (auto& r : s.rows)
@@ -636,6 +677,9 @@ public:
 
     void draw(ID2D1DeviceContext* dc) override {
         dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+        // Arabic: the whole window is mirrored like macOS does it (sidebar and lights on the right).
+        bool mirror = IsRtl();
+        if (mirror) { dc->SetTransform(MirrorTransform((float)this->w)); SetTextMirror(true, (float)this->w); }
         Pal P = pal();
         auto w = win();
         drawShadow(dc);
@@ -643,6 +687,7 @@ public:
         dc->DrawRoundedRectangle(RR(Inflate(w, -0.5f), winRadius()), Brush(dc, P.border), 1.0f);
         drawSidebar(dc, P);
         drawContent(dc, P);
+        if (mirror) { SetTextMirror(false, 0); dc->SetTransform(D2D1::Matrix3x2F::Identity()); }
     }
 
     void drawSidebar(ID2D1DeviceContext* dc, const Pal& P) {
@@ -768,8 +813,7 @@ public:
             if (!s.footer.empty()) {
                 yy += S(8);
                 float fh = WrapHeight(s.footer, S(11), width - S(8));
-                dc->DrawText(s.footer.c_str(), (UINT32)s.footer.size(), WrapFont(S(11)), D2D1::RectF(b.left + S(4), yy, b.right - S(4), yy + fh + S(4)),
-                             Brush(dc, P.sub));
+                DrawWrapped(dc, s.footer, S(11), D2D1::RectF(b.left + S(4), yy, b.right - S(4), yy + fh + S(4)), P.sub);
                 yy += fh;
             }
             yy += S(20);
@@ -789,7 +833,7 @@ public:
         float cy = (r.r.top + r.r.bottom) / 2;
         r.parts.clear();
         if (r.kind == SRow::Note) {
-            dc->DrawText(r.label.c_str(), (UINT32)r.label.size(), WrapFont(S(12)), D2D1::RectF(L, r.r.top + S(10), R, r.r.bottom), Brush(dc, sub));
+            DrawWrapped(dc, r.label, S(12), D2D1::RectF(L, r.r.top + S(10), R, r.r.bottom), sub);
             return;
         }
         if (r.kind == SRow::Tiles) {
@@ -818,7 +862,7 @@ public:
         } else {
             DrawText(dc, r.label, Font(S(13)), D2D1::RectF(L, r.r.top + S(8), R - S(60), r.r.top + S(28)), text, true);
             float subW = std::max(S(120), (r.r.right - r.r.left) - S(28) - S(200));
-            dc->DrawText(r.sub.c_str(), (UINT32)r.sub.size(), WrapFont(S(11)), D2D1::RectF(L, r.r.top + S(27), L + subW, r.r.bottom), Brush(dc, sub));
+            DrawWrapped(dc, r.sub, S(11), D2D1::RectF(L, r.r.top + S(27), L + subW, r.r.bottom), sub);
         }
         switch (r.kind) {
         case SRow::Toggle: {
@@ -935,7 +979,7 @@ public:
         ID2D1Bitmap* bm = Thumb(dc, path, (int)(t.right - t.left), (int)(t.bottom - t.top));
         if (bm) {
             dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.Get()), nullptr);
-            dc->DrawBitmap(bm, t);
+            DrawBitmapUnmirrored(dc, bm, t);
             dc->PopLayer();
         } else {
             dc->FillRoundedRectangle(RR(t, rad), Brush(dc, g.dark ? Hex(0x3A3A3C) : Hex(0xE4E4E8)));
@@ -978,6 +1022,7 @@ public:
     }
 
     void onMouseMove(float mx, float my) override {
+        if (IsRtl()) mx = (float)w - mx;   // mirrored layout (Arabic)
         if (dragRow) { setSlider(*dragRow, mx); return; }
         bool hl = mx >= lightCenter(0).x - S(10) && mx <= lightCenter(2).x + S(10) && std::fabs(my - lightCenter(0).y) <= S(10);
         int hs = -1;
@@ -991,6 +1036,7 @@ public:
 
     void onMouseDown(float mx, float my, int button) override {
         if (button != 0) return;
+        if (IsRtl()) mx = (float)w - mx;   // mirrored layout (Arabic)
         menu.close();
         int l = lightAt(mx, my);
         if (l >= 0) { pressLight = l; invalidate(); return; }
@@ -1023,6 +1069,7 @@ public:
 
     void onMouseUp(float mx, float my, int button) override {
         if (button != 0) return;
+        if (IsRtl()) mx = (float)w - mx;   // mirrored layout (Arabic)
         if (pressLight >= 0) {
             int l = lightAt(mx, my), was = pressLight;
             pressLight = -1;
@@ -1118,6 +1165,7 @@ public:
         if (msg == WM_NCHITTEST) {
             POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             float mx = (float)(p.x - x), my = (float)(p.y - y);
+            if (IsRtl()) mx = (float)this->w - mx;   // mirrored layout (Arabic)
             auto w = win();
             auto sb = side();
             handled = true;
@@ -1150,6 +1198,13 @@ void CloseSettings() {
 
 bool SettingsOpen() { return g_settings && g_settings->visible(); }
 HWND SettingsWindow() { return SettingsOpen() ? g_settings->hwnd : nullptr; }
+
+// Language demo (langdemo.cpp): "langmenu" opens the language pop-up, "lang:<code>" picks a language.
+void SettingsDemoAction(const std::wstring& action) {
+    if (!g_settings || !g_settings->hwnd) return;
+    if (action == L"langmenu") g_settings->openLanguageMenu();
+    else if (action.rfind(L"lang:", 0) == 0) g_settings->setLanguage(LangFromCode(action.substr(5)));
+}
 
 // Settings without a running shell (QuasarOS.exe --settings): only files and Windows options change.
 bool RunLab() {

@@ -193,7 +193,22 @@ void SetSystemDarkMode(bool dark) {
     SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet", SMTO_ABORTIFHUNG, 200, &r);
 }
 
+// New UI language (already set with SetLanguage): every text, menu and clock is built again.
+static void ApplyLanguage() {
+    CloseAllPopups();
+    if (focus.key == L"quasaros.settings") focus.name = T(L"QuasarOS-Einstellungen", L"QuasarOS Settings");
+    else if (focus.key == L"microsoft.windows.explorer") focus.name = T(L"Explorer", L"Explorer");
+    if (menubar) { menubar->tick(); menubar->focusChanged(); }
+    if (dock) dock->refresh();
+    for (Layer* l : shell.layers) l->invalidate();
+}
+
 void ApplySettingChange(const std::wstring& key) {
+    if (key == L"language") {
+        Log(L"setting language = %s", LangCode(g.lang));
+        ApplyLanguage();
+        return;
+    }
     int v = SettingI(key.c_str(), 0);
     Log(L"setting %s = %d", key.c_str(), v);
     if (key == L"accent") {
