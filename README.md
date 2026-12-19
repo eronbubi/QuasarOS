@@ -43,7 +43,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 
 1. **[QuasarOS-Windows-x64.zip](https://github.com/eronbubi/QuasarOS/releases/latest/download/QuasarOS-Windows-x64.zip)**
    aus dem [neuesten Release](https://github.com/eronbubi/QuasarOS/releases/latest) herunterladen.
-2. Entpacken, am besten nach `%LOCALAPPDATA%\Programs\QuasarOS`.
+2. Entpacken, am besten nach `%LOCALAPPDATA%\Programs`. Dort entsteht der Ordner `QuasarOS`.
 3. `QuasarOS.exe` doppelklicken. Fertig.
 
 > [!NOTE]
