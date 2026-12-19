@@ -2,8 +2,9 @@
 // conflict dialogs exactly like Explorer) on their own STA threads.
 use crate::fsys;
 use crate::i18n::{tr, T};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
+use std::time::Instant;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -193,13 +194,144 @@ pub fn run(hwnd: HWND, op: Op) {
     RUNNING.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Err(e) = perform(h.get(), op) {
-            let _ = e;
-        }
+        let _ = execute(h, op, false);
         CoUninitialize();
         RUNNING.fetch_sub(1, Ordering::SeqCst);
         let _ = PostMessageW(h.get(), WM_OP_DONE, WPARAM(0), LPARAM(0));
     });
+}
+
+/// Runs an operation on the calling (COM) thread and reports its progress to the Dynamic
+/// Island. Returns the final state ("done", "cancel", "fail"). `silent` = no Windows dialogs
+/// (tests).
+unsafe fn execute(h: SendHwnd, op: Op, silent: bool) -> &'static str {
+    // copy, move and delete report their progress to the QuasarOS Dynamic Island
+    let label = match &op {
+        Op::Recycle(p) | Op::Delete(p) | Op::Copy(p, _) | Op::Move(p, _) | Op::Duplicate(p) => Some(if p.len() == 1 { fsys::leaf(&p[0]) } else { crate::i18n::items(p.len() as u64) }),
+        Op::Rename(..) => None,
+    };
+    let sink: Option<IFileOperationProgressSink> = label.map(|l| Progress::new(h, l));
+    let res = perform(h.get(), op, sink.as_ref(), silent);
+    let state = match &res {
+        Ok(false) => "done",
+        Ok(true) => "cancel",
+        Err(e) if e.code().0 as u32 == 0x800704C7 || e.code().0 as u32 == 0x80270000 => "cancel",
+        Err(_) => "fail",
+    };
+    if let Some(s) = &sink {
+        progress_finish(s, state);
+    }
+    state
+}
+
+// ---- Progress for the Dynamic Island ---------------------------------------------------
+/// WM_COPYDATA id of progress messages ("QFOP").
+pub const COPYDATA_PROGRESS: usize = 0x51464F50;
+static OP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// Sends `op=<id>;state=<s>;pct=<n>;name=<text>` (UTF-16, no terminating zero) to the window of
+/// class QuasarOSMain, if QuasarOS runs. Never waits long for a hung shell.
+fn send_progress(from: SendHwnd, text: &str) {
+    unsafe {
+        let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };
+        if target.is_invalid() {
+            return;
+        }
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let cds = COPYDATASTRUCT { dwData: COPYDATA_PROGRESS, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
+        let _ = SendMessageTimeoutW(target, WM_COPYDATA, WPARAM(from.0 as usize), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, None);
+    }
+}
+
+#[implement(IFileOperationProgressSink)]
+struct Progress {
+    from: SendHwnd,
+    id: String,
+    name: String,
+    pct: Cell<u32>,
+    last: Cell<Option<Instant>>,
+}
+
+impl Progress {
+    fn new(from: SendHwnd, name: String) -> IFileOperationProgressSink {
+        let id = format!("{}-{}", std::process::id(), OP_SEQ.fetch_add(1, Ordering::SeqCst) + 1);
+        Progress { from, id, name, pct: Cell::new(0), last: Cell::new(None) }.into()
+    }
+}
+
+impl Progress {
+    fn report(&self, state: &str) {
+        let text = format!("op={};state={state};pct={};name={}", self.id, self.pct.get(), self.name);
+        send_progress(self.from, &text);
+        self.last.set(Some(Instant::now()));
+    }
+}
+
+/// Sends the final state of an operation once.
+fn progress_finish(sink: &IFileOperationProgressSink, state: &str) {
+    let p: &Progress = unsafe { windows_core::AsImpl::<Progress>::as_impl(sink) };
+    if state == "done" {
+        p.pct.set(100);
+    }
+    p.report(state);
+}
+
+impl IFileOperationProgressSink_Impl for Progress_Impl {
+    fn StartOperations(&self) -> Result<()> {
+        self.report("run");
+        Ok(())
+    }
+    fn FinishOperations(&self, _hr: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _f: u32, _i: Option<&IShellItem>, _n: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(&self, _f: u32, _i: Option<&IShellItem>, _n: &PCWSTR, _hr: HRESULT, _c: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(&self, _f: u32, _i: Option<&IShellItem>, _d: Option<&IShellItem>, _n: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(&self, _f: u32, _i: Option<&IShellItem>, _d: Option<&IShellItem>, _n: &PCWSTR, _hr: HRESULT, _c: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(&self, _f: u32, _i: Option<&IShellItem>, _d: Option<&IShellItem>, _n: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(&self, _f: u32, _i: Option<&IShellItem>, _d: Option<&IShellItem>, _n: &PCWSTR, _hr: HRESULT, _c: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreDeleteItem(&self, _f: u32, _i: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(&self, _f: u32, _i: Option<&IShellItem>, _hr: HRESULT, _c: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _f: u32, _d: Option<&IShellItem>, _n: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(&self, _f: u32, _d: Option<&IShellItem>, _n: &PCWSTR, _t: &PCWSTR, _a: u32, _hr: HRESULT, _i: Option<&IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, total: u32, sofar: u32) -> Result<()> {
+        let pct = if total == 0 { 0 } else { ((sofar as u64 * 100) / total as u64).min(100) as u32 };
+        self.pct.set(pct);
+        // about every 250 ms while running
+        if self.last.get().map(|t| t.elapsed().as_millis() >= 250).unwrap_or(true) {
+            self.report("run");
+        }
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Name for a copy in the same folder: "Name copy.txt", "Name copy 2.txt" ... (macOS style).
@@ -224,14 +356,21 @@ fn item(p: &str) -> Result<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&hs(p), None) }
 }
 
-unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
+/// Runs one IFileOperation. Ok(true) = finished, but the user cancelled or skipped something.
+unsafe fn perform(hwnd: HWND, op: Op, sink: Option<&IFileOperationProgressSink>, silent: bool) -> Result<bool> {
     let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
     let _ = fo.SetOwnerWindow(hwnd);
+    let cookie = match sink {
+        Some(s) => fo.Advise(s).ok(),
+        None => None,
+    };
     let base = FOF_ALLOWUNDO.0 | FOFX_ADDUNDORECORD.0;
+    // silent (tests): no progress dialog, no questions, no error dialogs
+    let quiet = if silent { 0x4 | FOF_NOCONFIRMATION_ | 0x400 } else { 0 };
     match op {
         Op::Recycle(paths) => {
             // Like the macOS trash: no question, but a warning if something cannot be recycled.
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(base | FOF_NOCONFIRMATION_ | FOF_WANTNUKEWARNING.0 | FOFX_RECYCLEONDELETE.0))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | base | FOF_NOCONFIRMATION_ | FOF_WANTNUKEWARNING.0 | FOFX_RECYCLEONDELETE.0))?;
             for p in &paths {
                 if let Ok(i) = item(p) {
                     fo.DeleteItem(&i, None::<&IFileOperationProgressSink>)?;
@@ -240,7 +379,7 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
         }
         Op::Delete(paths) => {
             // Permanent: Windows asks for confirmation.
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(0))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | 0))?;
             for p in &paths {
                 if let Ok(i) = item(p) {
                     fo.DeleteItem(&i, None::<&IFileOperationProgressSink>)?;
@@ -248,7 +387,7 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             }
         }
         Op::Copy(paths, dest) => {
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(base))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | base))?;
             let d = item(&dest)?;
             for p in &paths {
                 if let Ok(i) = item(p) {
@@ -264,7 +403,7 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             }
         }
         Op::Move(paths, dest) => {
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(base))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | base))?;
             let d = item(&dest)?;
             for p in &paths {
                 if fsys::parent(p).map(|x| same_dir(&x, &dest)).unwrap_or(false) {
@@ -276,12 +415,12 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             }
         }
         Op::Rename(path, name) => {
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(base))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | base))?;
             let i = item(&path)?;
             fo.RenameItem(&i, &hs(&name), None::<&IFileOperationProgressSink>)?;
         }
         Op::Duplicate(paths) => {
-            fo.SetOperationFlags(FILEOPERATION_FLAGS(base | FOF_RENAMEONCOLLISION.0))?;
+            fo.SetOperationFlags(FILEOPERATION_FLAGS(quiet | base | FOF_RENAMEONCOLLISION.0))?;
             for p in &paths {
                 let Some(dir) = fsys::parent(p) else { continue };
                 let target = copy_target(p, &dir);
@@ -291,7 +430,12 @@ unsafe fn perform(hwnd: HWND, op: Op) -> Result<()> {
             }
         }
     }
-    fo.PerformOperations()
+    let r = fo.PerformOperations();
+    let aborted = fo.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false);
+    if let Some(c) = cookie {
+        let _ = fo.Unadvise(c);
+    }
+    r.map(|_| aborted)
 }
 
 /// "Name", "Name 2", "Name 3" ... (macOS numbering). Returns the full path.
@@ -499,5 +643,96 @@ pub fn ctx_menu_msg_filter(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> 
     match msg {
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => ctx_menu_msg(msg, wp, lp),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    static GOT: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
+    extern "system" fn island(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            if m == WM_COPYDATA {
+                let cd = &*(l.0 as *const COPYDATASTRUCT);
+                let s = std::slice::from_raw_parts(cd.lpData as *const u16, cd.cbData as usize / 2);
+                GOT.lock().unwrap().push((cd.dwData, String::from_utf16_lossy(s)));
+                return LRESULT(1);
+            }
+            DefWindowProcW(h, m, w, l)
+        }
+    }
+
+    /// A hidden stand-in for the QuasarOS shell window receives the progress messages.
+    #[test]
+    fn copy_and_delete_report_progress_to_the_island() {
+        unsafe {
+            if FindWindowW(w!("QuasarOSMain"), None).map(|h| !h.is_invalid()).unwrap_or(false) {
+                eprintln!("QuasarOS is running: skipped (messages would reach the real shell)");
+                return;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let ready = Arc::new(AtomicBool::new(false));
+            let (s2, r2) = (stop.clone(), ready.clone());
+            let th = std::thread::spawn(move || {
+                let inst = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap();
+                let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(island), hInstance: inst.into(), lpszClassName: w!("QuasarOSMain"), ..Default::default() };
+                RegisterClassExW(&wc);
+                // never shown
+                let hw = CreateWindowExW(WS_EX_TOOLWINDOW, w!("QuasarOSMain"), w!("island-test"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None).unwrap();
+                r2.store(true, Ordering::SeqCst);
+                let mut msg = MSG::default();
+                while !s2.load(Ordering::SeqCst) {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let _ = DestroyWindow(hw);
+            });
+            while !ready.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let dir = std::env::temp_dir().join(format!("dateien-test-ops-{}", std::process::id()));
+            let dest = dir.join("dest");
+            std::fs::create_dir_all(&dest).unwrap();
+            let big = dir.join("big.bin");
+            std::fs::write(&big, vec![7u8; 96 * 1024 * 1024]).unwrap();
+            std::fs::write(dir.join("small.txt"), b"hi").unwrap();
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let st = execute(SendHwnd(0), Op::Copy(vec![big.to_string_lossy().into(), dir.join("small.txt").to_string_lossy().into()], dest.to_string_lossy().into()), true);
+            assert_eq!(st, "done");
+            assert!(dest.join("big.bin").exists() && dest.join("small.txt").exists());
+            // same-folder copy gets its own name instead of a batch-wide rename flag
+            let st = execute(SendHwnd(0), Op::Copy(vec![dir.join("small.txt").to_string_lossy().into()], dir.to_string_lossy().into()), true);
+            assert_eq!(st, "done");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().map(|e| e.file_name().to_string_lossy().starts_with("small ")).unwrap_or(false)).count(), 1);
+            let st = execute(SendHwnd(0), Op::Delete(vec![dest.to_string_lossy().into()]), true);
+            assert_eq!(st, "done");
+            assert!(!dest.exists());
+            CoUninitialize();
+            stop.store(true, Ordering::SeqCst);
+            th.join().unwrap();
+            let got = GOT.lock().unwrap().clone();
+            let _ = std::fs::remove_dir_all(&dir);
+            for (d, s) in &got {
+                eprintln!("{d:X} {s}");
+                assert_eq!(*d, COPYDATA_PROGRESS);
+                assert!(s.starts_with("op=") && s.contains(";state=") && s.contains(";pct=") && s.contains(";name="));
+            }
+            let ids: std::collections::BTreeSet<String> = got.iter().map(|(_, s)| s.split(';').next().unwrap().to_string()).collect();
+            assert_eq!(ids.len(), 3, "three operations");
+            for id in ids {
+                let mine: Vec<&String> = got.iter().map(|(_, s)| s).filter(|s| s.starts_with(&format!("{id};"))).collect();
+                assert!(mine.first().unwrap().contains("state=run"));
+                assert!(mine.last().unwrap().contains("state=done;pct=100"));
+                assert_eq!(mine.iter().filter(|s| s.contains("state=done")).count(), 1);
+            }
+        }
     }
 }
