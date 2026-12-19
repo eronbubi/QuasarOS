@@ -220,7 +220,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!gfx.init() || !glass.init()) return 4;
         glassParams.load();
         WNDCLASSEXW hc{sizeof(hc)};
-        hc.lpfnWndProc = DefWindowProcW; hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
+        hc.lpfnWndProc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            if (msg == WM_Q_CALL) {   // results of background work (icons, app list)
+                auto* f = (std::function<void()>*)lp;
+                if (f) { (*f)(); delete f; }
+                return 0;
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        };
+        hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
         RegisterClassExW(&hc);
         g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, hc.lpszClassName, L"QuasarOS headless", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
         std::wstring bg = args.headlessBackground.empty() ? sys::QuasarWallpaperFile() : args.headlessBackground;

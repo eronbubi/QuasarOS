@@ -271,8 +271,19 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
     // Keep the cache bounded (Spotlight shows icons of many files over days).
     if (g_icons.size() > 800) ClearIconCache();
     auto& e = g_icons[key];
+    // While this size is still loading, show the same icon in another size (the Dock's
+    // magnification changes sizes all the time; icons must not blink).
+    auto other = [&]() -> ID2D1Bitmap* {
+        for (int b : {256, 128, 64, 32}) {
+            if (b == bucket) continue;
+            auto it = g_icons.find(path + L"|" + std::to_wstring(b));
+            if (it != g_icons.end() && it->second.bmp) return it->second.bmp.Get();
+        }
+        return nullptr;
+    };
     if (e.tried) {
-        if (e.bmp || e.failedAt == 0 || NowSeconds() - e.failedAt < 30) return e.bmp.Get();
+        if (e.bmp) return e.bmp.Get();
+        if (e.failedAt == 0 || NowSeconds() - e.failedAt < 30) return other();
         e.failedAt = 0;   // failed half a minute ago: try once more
     }
     e.tried = true;   // stays "tried" while loading; the result fills in e.bmp
@@ -285,7 +296,7 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
         g_iconQ.push_back({key, path, bucket, g_iconGen});
     }
     g_iconCv.notify_one();
-    return nullptr;
+    return other();
 }
 
 void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity) {

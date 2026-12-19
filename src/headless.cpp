@@ -6,6 +6,7 @@
 //
 // Script commands (separated by ';'):
 //   frames <n>                 advance animations by n frames of 1/60 s
+//   wait <ms>                  keep running for a while (icons and the app list load meanwhile)
 //   shot <name.png>            save the current picture
 //   dock-move <x> <y> | dock-down <x> <y> | dock-up <x> <y> | dock-leave   (screen pixels)
 //   menu <index>               open a menu bar menu
@@ -95,6 +96,12 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         auto rest = [&] { std::wstring r; std::getline(ws, r); if (!r.empty() && r[0] == L' ') r.erase(0, 1); return r; };
         auto local = [&](float sx, float sy, float& lx, float& ly) { lx = sx - dock->x; ly = sy - dock->y; };
         if (op == L"frames") { int n = 1; ws >> n; Frames(n); }
+        else if (op == L"wait") {   // lets background work finish (icons, app list)
+            int ms = 0;
+            ws >> ms;
+            double end = NowSeconds() + ms / 1000.0;
+            while (NowSeconds() < end) Frames(1);
+        }
         else if (op == L"shot") {
             std::wstring name = rest();
             bool ok = Shot(outDir + L"\\" + name);
