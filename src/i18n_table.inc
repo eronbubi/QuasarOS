@@ -7,6 +7,7 @@
 // Check with: python tools/i18n-check.py
 
 // ---- Menu bar: Apple menu --------------------------------------------------------------------
+{L"Summary", L"Сводка", L"摘要", L"सारांश", L"ملخص"},
 {L"About This PC", L"Об этом компьютере", L"关于本机", L"इस PC के बारे में", L"حول هذا الكمبيوتر"},
 {L"System Settings…", L"Системные настройки…", L"系统设置…", L"सिस्टम सेटिंग्ज़…", L"إعدادات النظام…"},
 {L"QuasarOS Settings…", L"Настройки QuasarOS…", L"QuasarOS 设置…", L"QuasarOS सेटिंग्ज़…", L"إعدادات QuasarOS…"},

@@ -3,6 +3,7 @@
 // (width, height, corner radius) between idle, compact activities (content left and right of
 // the centre), short HUDs and a large card with controls; content cross-fades on every change.
 #include "islandint.h"
+#include "ai.h"
 #include "shell.h"
 #include "menubar.h"
 #include "snapshot.h"
@@ -1099,6 +1100,30 @@ void OnNotification(const NotifyItem& n, bool popup) {
         st.notifAt = NowSeconds();
         st.notifUntil = st.notifAt + (demo ? 600 : 4.5);
         if (opt.banners) BannerShow(n);
+    }
+    // Several messages from one app within a few minutes: Quasar Intelligence sums them up in one
+    // notification (nothing happens when it is off or Ollama is not there).
+    const wchar_t* summaryTitle = T(L"Zusammenfassung", L"Summary");
+    if (popup && !demo && n.title != summaryTitle) {
+        static std::map<std::wstring, double> lastSummary;
+        int same = 0;
+        std::wstring all;
+        for (auto& r : st.recent)
+            if (r.app == n.app && r.title != summaryTitle && now - r.at < 180) { ++same; all += r.title + L": " + r.text + L"\n"; }
+        if (same >= 3 && now - lastSummary[n.app] > 120) {
+            lastSummary[n.app] = now;
+            std::wstring app = n.app, icon = n.icon;
+            q::AiSummarize(all, [app, icon](std::wstring sum) {
+                if (sum.empty()) return;
+                NotifyItem s;
+                s.app = app;
+                s.title = T(L"Zusammenfassung", L"Summary");
+                s.text = sum;
+                s.icon = icon;
+                s.at = NowSeconds();
+                OnNotification(s, true);
+            });
+        }
     }
     if (g_island) g_island->refresh();
 }
