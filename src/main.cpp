@@ -46,6 +46,10 @@ void SetHelloFont(const std::wstring& f);
 void SetHelloLook(float tube, float lift, float y);
 void SetHelloSkew(float deg);
 bool HelloPng(const std::wstring& file);
+// Quasar Intelligence developer scenarios (ai.h)
+bool AiDemoStart(const std::wstring& scenario, const std::wstring& text, const std::wstring& option);
+bool AiHeadlessSnapshot(const std::wstring& pngPath);
+int AiTestpadMain(const std::wstring& text);
 }
 
 using namespace q;
@@ -68,6 +72,9 @@ struct Args {
     std::vector<std::pair<std::wstring, float>> sets;
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
+    // Quasar Intelligence developer flags: --ai-demo <scenario> ["text"] [--ai-option x], --ai-testpad "text"
+    std::wstring aiDemo, aiText, aiOption;
+    bool aiTestpad = false;
 };
 static Args args;
 
@@ -88,7 +95,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kSnapTimer) {
             KillTimer(h, kSnapTimer);
             shell.frame();
-            bool ok = TakeSnapshot(args.snapshot);
+            bool ok = args.aiDemo.empty() ? TakeSnapshot(args.snapshot) : AiHeadlessSnapshot(args.snapshot);
             Log(L"snapshot %s -> %s", ok ? L"ok" : L"FAILED", args.snapshot.c_str());
             if (args.exitAfterSnapshot) PostMessageW(h, WM_Q_QUIT, 0, 0);
             return 0;
@@ -181,6 +188,12 @@ static void ParseArgs() {
         else if (a == L"--quit-after" && i + 1 < argc) args.quitAfter = _wtof(argv[++i]);
         else if (a == L"--open" && i + 1 < argc) args.openFeature = argv[++i];
         else if (a == L"--type" && i + 1 < argc) args.typeText = argv[++i];
+        else if (a == L"--ai-demo" && i + 1 < argc) {
+            args.aiDemo = argv[++i];
+            if (i + 1 < argc && wcsncmp(argv[i + 1], L"--", 2) != 0) args.aiText = argv[++i];
+        }
+        else if (a == L"--ai-option" && i + 1 < argc) args.aiOption = argv[++i];
+        else if (a == L"--ai-testpad") { args.aiTestpad = true; if (i + 1 < argc) args.aiText = argv[++i]; }
         else if (a == L"--set" && i + 1 < argc) {
             std::wstring kv = argv[++i];
             size_t eq = kv.find(L'=');
@@ -200,6 +213,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!args.systemLock.empty()) return sys::RunSystemLockScreen(args.systemLock);
     if (!args.iconMode.empty()) return desk::IconTool(args.iconMode, args.iconFile);
     if (!args.helloPng.empty()) return HelloPng(args.helloPng) ? 0 : 1;
+    if (args.aiTestpad) return AiTestpadMain(args.aiText);
     if (args.helloTest > 0) {
         HelloStart();
         Sleep((DWORD)(args.helloTest * 1000));
@@ -223,7 +237,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             PostMessageW(other, WM_Q_OPENSETTINGS, 0, 0);
             return 0;
         }
-    } else {
+    } else if (args.aiDemo.empty()) {   // AI demos run next to a normal QuasarOS
         mutex = CreateMutexW(nullptr, TRUE, L"Local\\QuasarOS.Shell");
         if (GetLastError() == ERROR_ALREADY_EXISTS) { Log(L"already running"); return 0; }
     }
@@ -258,7 +272,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
-    bool ok = args.lab ? RunLab() : StartShell();
+    bool ok = !args.aiDemo.empty() ? AiDemoStart(args.aiDemo, args.aiText, args.aiOption) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
         HelloFinish(false);
@@ -288,6 +302,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     capture.stop();
     Log(L"QuasarOS exit");
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    gfx.wic.Reset();   // COM object: release before CoUninitialize (crashed in ~Gfx at exit)
     CoUninitialize();
     return 0;
 }
