@@ -5,7 +5,10 @@
 //   Win+Shift+3 / 4    -> screenshot of the screen / an area
 //   Ctrl+Alt+Shift+Q   -> quit QuasarOS (emergency exit, always works)
 //   Right click on the desktop -> macOS desktop menu (Alt + right click keeps the Windows menu)
+//   Ctrl+Alt+W         -> Quasar Intelligence Writing Tools
+//   Ctrl, Ctrl         -> Quasar assistant (two quick Ctrl presses without other keys)
 #include "common.h"
+#include "ai.h"
 #include <thread>
 #include <atomic>
 
@@ -23,6 +26,10 @@ static bool g_winDown = false, g_winUsed = false, g_winSwallowed = false;
 static bool g_altSpace = false;      // Alt+Space handled; mask the Alt release
 static bool g_spaceSwallowed = false;
 static const WORD kMaskKey = 0xE8;   // unassigned virtual key used to mask lone Win/Alt releases
+// Quasar Intelligence
+static std::atomic<bool> g_aiKeys{true};
+static bool g_altW = false, g_wSwallowed = false;
+static CtrlTapDetector g_ctrlTap;
 
 static void SendMaskThen(WORD vk) {
     INPUT in[3]{};
@@ -65,6 +72,31 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         return CallNextHookEx(g_kb, code, wp, lp);
     }
     if (down && g_winDown) g_winUsed = true;
+
+    // Quasar Intelligence: Ctrl, Ctrl -> assistant; Ctrl+Alt+W -> Writing Tools
+    if (g_aiKeys) {
+        bool isCtrl = vk == VK_LCONTROL || vk == VK_RCONTROL;
+        bool altGrCtrl = isCtrl && (k->scanCode & 0x200);   // the Ctrl that AltGr sends along
+        if (isCtrl && !altGrCtrl) {
+            if ((down || up) && g_ctrlTap.onCtrl(down, k->time)) PostMessageW(g_notify, WM_Q_KEY, KA_AI_ASSIST, 0);
+        } else if (down && !altGrCtrl) {
+            g_ctrlTap.onOther();
+        }
+        if (vk == 'W') {
+            if (down && Down(VK_CONTROL) && Down(VK_MENU) && !Down(VK_SHIFT) && !g_winDown) {
+                if (!g_wSwallowed) PostMessageW(g_notify, WM_Q_KEY, KA_AI_WRITE, 0);
+                g_wSwallowed = true;
+                g_altW = true;
+                return 1;
+            }
+            if (up && g_wSwallowed) { g_wSwallowed = false; return 1; }
+        }
+        if (isAlt && up && g_altW) {
+            g_altW = false;
+            SendMaskThen((WORD)vk);   // keeps the app's menu from activating on Alt release
+            return 1;
+        }
+    }
 
     // Emergency exit
     if (down && vk == 'Q' && Down(VK_CONTROL) && Down(VK_MENU) && Down(VK_SHIFT)) {
@@ -128,6 +160,8 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
         }
         if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)
             PostMessageW(g_notify, WM_APP + 12, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
+        if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN || wp == WM_MOUSEWHEEL)
+            g_ctrlTap.onOther();   // Ctrl+click / Ctrl+wheel are not a double tap
     }
     return CallNextHookEx(g_mouse, code, wp, lp);
 }
@@ -161,5 +195,6 @@ void Stop() {
 
 void SetWinKeyOpensApps(bool on) { g_winKeyApps = on; }
 void SetDesktopMenu(bool on) { g_deskMenu = on; }
+void SetAiKeys(bool on) { g_aiKeys = on; }
 
 } // namespace q::keys

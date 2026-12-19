@@ -10,7 +10,12 @@
 #pragma comment(lib, "winmm.lib")
 
 namespace q {
-namespace keys { void Start(HWND); void Stop(); }
+namespace keys { void Start(HWND); void Stop(); void SetAiKeys(bool on); }
+// Quasar Intelligence (ai.h)
+void AiWritingTools();
+void AiToggleAssistant();
+void AiCloseAll();
+void AiOnGlobalClick(POINT p);
 void TitlebarsStart();
 void TitlebarsStop();
 void TitlebarsOnEvent(DWORD ev, HWND h);
@@ -208,6 +213,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"dock", 0) == 0) { if (dock) dock->applySettings(); }
     else if (key == L"filemanager") { if (dock) dock->refresh(); }
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
+    else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); }
     else if (!g_systemApplied) return;
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
@@ -270,6 +276,7 @@ bool StartShell() {
         st.load(g.dataDir + L"\\settings.ini");
         keys::SetWinKeyOpensApps(st.geti(L"winkey", 1) != 0);
         keys::SetDesktopMenu(st.geti(L"deskmenu", 1) != 0);
+        keys::SetAiKeys(st.geti(L"aiEnabled", 1) != 0);
     }
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
@@ -393,6 +400,8 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_QUIT: QuitQuasar(); break;
         case KA_SCREENSHOT_FULL: TakeScreenshot(false); break;
         case KA_SCREENSHOT_AREA: TakeScreenshot(true); break;
+        case KA_AI_WRITE: AiWritingTools(); break;
+        case KA_AI_ASSIST: AiToggleAssistant(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {
@@ -400,6 +409,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         PopupsOnGlobalClick(p);
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
+        AiOnGlobalClick(p);
         return true;
     }
     case WM_Q_DESKMENU: {

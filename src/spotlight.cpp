@@ -1,6 +1,7 @@
 // QuasarOS - Spotlight: search apps, files, settings, calculate, search the web.
 #include "shell.h"
 #include "textfield.h"
+#include "ai.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -107,8 +108,9 @@ static void StartIndex() {
 // ---- Results --------------------------------------------------------------
 struct Result {
     std::wstring section, title, subtitle, icon;
-    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings
+    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings, 4 Quasar
     std::function<void()> open;
+    bool keepOpen = false;            // the action keeps Spotlight open (Ask Quasar)
 };
 
 static int Score(const std::wstring& name, const std::wstring& q) {
@@ -142,6 +144,7 @@ public:
     Spring appear, panelH;
     bool open = false;
     double openedAt = 0;
+    AiAnswerView ai;                  // "Ask Quasar" answer shown in the panel
 
     float fieldW() const { return S(680); }
     float fieldH() const { return S(56); }
@@ -151,6 +154,7 @@ public:
     float panelTop() const { return margin() + fieldH() + S(10); }
 
     float contentHeight() const {
+        if (ai.active()) return ai.height(fieldW());
         if (results.empty()) return 0;
         float hgt = S(8);
         std::wstring last;
@@ -176,6 +180,7 @@ public:
         if (open) { close(); return; }
         open = true;
         openedAt = NowSeconds();
+        ai.cancel();
         field.text.clear();
         results.clear();
         sel = 0;
@@ -183,15 +188,19 @@ public:
         panelH.snap(0);
         StartIndex();
         updateRegion();
-        show(true, true);
-        apps::ForceForeground(hwnd);
-        SetFocus(hwnd);
+        if (g_aiHeadless) { visible_ = true; invalidate(); }   // AI developer demos: in memory only (ai.h)
+        else show(true, !g_aiDryRun);
+        if (!g_aiDryRun) {
+            apps::ForceForeground(hwnd);
+            SetFocus(hwnd);
+        }
         SetTimer(hwnd, 1, 530, nullptr);
     }
 
     void close() {
         if (!open) return;
         open = false;
+        ai.cancel();
         KillTimer(hwnd, 1);
         show(false);
     }
@@ -204,7 +213,23 @@ public:
         setHitRegion(rr);
     }
 
+    // ---- Quasar Intelligence: the answer streams into the panel ----
+    void askQuasar() {
+        if (!AiEnabled() || AiTrim(field.text).empty()) return;
+        results.clear();
+        sel = 0;
+        ai.start(field.text, [this] {
+            panelH.target = std::min(contentHeight(), S(560));
+            updateRegion();
+            invalidate();
+        });
+        panelH.target = std::min(contentHeight(), S(560));
+        updateRegion();
+        invalidate();
+    }
+
     void search() {
+        if (ai.active()) ai.cancel();
         results.clear();
         sel = 0;
         std::wstring q = ToLower(field.text);
@@ -296,13 +321,24 @@ public:
             };
             results.push_back(w);
             // Keep sections together in a fixed order after the top hit.
+            // Questions: "Ask Quasar" first (Tab asks Quasar for any text).
+            if (AiEnabled() && AiLooksLikeQuestion(field.text)) {
+                Result ask;
+                ask.section = L"Quasar Intelligence";
+                ask.title = std::wstring(T(L"Quasar fragen: „", L"Ask Quasar: “")) + field.text + T(L"“", L"”");
+                ask.subtitle = T(L"Tab", L"Tab");
+                ask.glyph = 4;
+                ask.keepOpen = true;
+                ask.open = [this] { askQuasar(); };
+                results.insert(results.begin(), ask);
+            }
         }
         panelH.target = std::min(contentHeight(), S(560));
         updateRegion();
         invalidate();
     }
 
-    bool animating() const override { return !appear.settled() || !panelH.settled(); }
+    bool animating() const override { return !appear.settled() || !panelH.settled() || ai.busy(); }
     void update(float dt) override {
         appear.step(dt);
         bool was = panelH.settled();
@@ -353,6 +389,11 @@ public:
         }
         if (panelH.x < 4) return;
         dc->PushAxisAlignedClip(RectF(m, panelTop(), fieldW(), panelH.x), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        if (ai.active()) {
+            ai.draw(dc, RectF(m, panelTop(), fieldW(), std::max(panelH.x, ai.height(fieldW()))), a);
+            dc->PopAxisAlignedClip();
+            return;
+        }
         float yy = panelTop() + S(8);
         std::wstring last;
         for (int i = 0; i < (int)results.size(); ++i) {
@@ -372,8 +413,9 @@ public:
             D2D1_RECT_F ir = RectF(m + S(16), yy + S(5), S(32), S(32));
             if (r.glyph == 0 && !r.icon.empty()) DrawAppIcon(dc, r.icon, ir, a);
             else {
-                FillSquircle(dc, ir, S(8), r.glyph == 1 ? Hex(0xFF9F0A, a) : r.glyph == 2 ? Hex(0x0A84FF, a) : Hex(0x8E8E93, a));
+                FillSquircle(dc, ir, S(8), r.glyph == 1 ? Hex(0xFF9F0A, a) : r.glyph == 2 ? Hex(0x0A84FF, a) : r.glyph == 4 ? Hex(0x5E5CE6, a) : Hex(0x8E8E93, a));
                 float cx = ir.left + S(16), cy = ir.top + S(16);
+                if (r.glyph == 4) AiDrawSparkle(dc, cx, cy, S(20), Rgba(1, 1, 1, a));
                 if (r.glyph == 1) DrawText(dc, L"=", Font(S(18), Weight::Bold, true), ir, Rgba(1, 1, 1, a));
                 if (r.glyph == 2) glyph::Search(dc, cx, cy, S(18), Rgba(1, 1, 1, a));
                 if (r.glyph == 3) glyph::ControlCenter(dc, cx, cy, S(18), Rgba(1, 1, 1, a));
@@ -390,12 +432,22 @@ public:
     void activateSelected() {
         if (sel < 0 || sel >= (int)results.size()) return;
         auto fn = results[sel].open;
+        if (results[sel].keepOpen) { if (fn) fn(); return; }
         close();
         if (fn) fn();
     }
 
     bool onKey(UINT vk, bool down) override {
         if (!down) return true;
+        if (vk == VK_TAB) { askQuasar(); return true; }
+        if (ai.active()) {
+            if (vk == VK_ESCAPE) { search(); return true; }   // back to the results
+            if (vk == VK_RETURN) {
+                if (!ai.busy() && !ai.text().empty()) { CopyToClipboard(ai.text()); close(); }
+                return true;
+            }
+            if (vk == VK_UP || vk == VK_DOWN) return true;
+        }
         if (vk == VK_ESCAPE) { close(); return true; }
         if (vk == VK_RETURN) { activateSelected(); return true; }
         if (vk == VK_DOWN) { if (sel + 1 < (int)results.size()) ++sel; invalidate(); return true; }
@@ -407,7 +459,7 @@ public:
         if (field.onChar(c)) search();
     }
     void onActivate(bool active) override {
-        if (!active && open && NowSeconds() - openedAt > 0.3) close();
+        if (!active && open && NowSeconds() - openedAt > 0.3 && !g_aiDryRun) close();   // AI demos keep it open
     }
     void onMouseUp(float mx, float my, int button) override {
         if (button != 0 || !open) return;

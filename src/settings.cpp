@@ -6,6 +6,7 @@
 #include "popup.h"
 #include "textfield.h"
 #include "system.h"
+#include "ai.h"
 
 namespace q {
 
@@ -75,7 +76,7 @@ static D2D1_RECT_F Inflate(const D2D1_RECT_F& r, float d) { return D2D1::RectF(r
 static D2D1_ROUNDED_RECT RR(const D2D1_RECT_F& r, float rad) { return D2D1::RoundedRect(r, rad, rad); }
 
 // Sidebar icons: white symbol on a coloured rounded square.
-enum Icon { icGeneral, icAppearance, icGlass, icDock, icMenuBar, icWallpaper, icLock, icKeyboard };
+enum Icon { icGeneral, icAppearance, icGlass, icDock, icMenuBar, icWallpaper, icLock, icKeyboard, icAI };
 
 static void DrawPageIcon(ID2D1DeviceContext* dc, int icon, const D2D1_RECT_F& r, uint32_t color) {
     if (g.dark && color == 0x1D1D1F) color = 0x48484A;
@@ -156,6 +157,7 @@ static void DrawPageIcon(ID2D1DeviceContext* dc, int icon, const D2D1_RECT_F& r,
         dc->DrawGeometry(p.Get(), wb, sw * 1.1f);
         break;
     }
+    case icAI: AiDrawSparkle(dc, cx, cy, W * 0.66f, Rgba(1, 1, 1, 1)); break;
     case icKeyboard: {
         dc->DrawRoundedRectangle(RR(D2D1::RectF(cx - W * 0.32f, cy - W * 0.20f, cx + W * 0.32f, cy + W * 0.20f), W * 0.06f), wb, sw);
         for (int row = 0; row < 2; ++row)
@@ -283,6 +285,7 @@ public:
         if (!pageId.empty())
             for (int i = 0; i < (int)pages.size(); ++i)
                 if (pages[i].id == pageId) { page = i; scroll = 0; }
+        if (page >= 0 && page < (int)pages.size() && pages[page].id == L"ai") AiRefreshStatus([this] { invalidate(); });
         if (std::find(shell.layers.begin(), shell.layers.end(), (Layer*)this) == shell.layers.end()) shell.add(this);
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         show(true, true);
@@ -560,13 +563,92 @@ public:
             sc(L"Bildschirmfoto von einem Bereich", L"Screenshot of an area", L"Win + Shift + 4");
             sc(L"Windows-Menü auf dem Schreibtisch", L"Windows menu on the desktop", T(L"Alt + Rechtsklick", L"Alt + right click"));
             sc(L"QuasarOS sofort beenden", L"Quit QuasarOS at once", T(L"Strg + Alt + Shift + Q", L"Ctrl + Alt + Shift + Q"));
+            sc(L"Schreibwerkzeuge", L"Writing Tools", T(L"Strg + Alt + W", L"Ctrl + Alt + W"));
+            sc(L"Quasar-Assistent", L"Quasar assistant", T(L"Strg zweimal drücken", L"Press Ctrl twice"));
             p.sections.push_back(s);
             SSection t;
             t.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1));
             p.sections.push_back(t);
             pages.push_back(p);
         }
+        // Quasar Intelligence (ai.h): local AI through Ollama
+        {
+            SPage p{L"ai", L"Quasar Intelligence", icAI, 0x5E5CE6};
+            SSection s{L"", T(L"Läuft komplett auf diesem PC mit Ollama. Nichts wird ins Internet gesendet.",
+                              L"Runs entirely on this PC with Ollama. Nothing is sent to the internet.")};
+            s.rows.push_back(toggle(L"Quasar Intelligence", L"aiEnabled", 1,
+                                    T(L"Schreibwerkzeuge, Assistent und „Quasar fragen“ in Spotlight.",
+                                      L"Writing Tools, the assistant and Ask Quasar in Spotlight.")));
+            p.sections.push_back(s);
+            SSection mo{T(L"Modell", L"Model")};
+            mo.rows.push_back(info(T(L"Modell", L"Model"), [] { return AiModel(); }));
+            SRow pick = button(T(L"Anderes Modell", L"Other model"), T(L"Wählen …", L"Choose…"), [this] { aiModelMenu(); });
+            pick.enabled = [] { return AiGetStatus().running; };
+            mo.rows.push_back(pick);
+            mo.rows.push_back(info(L"Ollama", [] {
+                AiStatus st = AiGetStatus();
+                if (!st.checked) return std::wstring(T(L"Wird geprüft …", L"Checking…"));
+                if (!st.running) return std::wstring(T(L"Läuft nicht", L"Not running"));
+                return std::wstring(T(L"Läuft", L"Running")) + (st.version.empty() ? L"" : L" (" + st.version + L")");
+            }));
+            mo.rows.push_back(info(T(L"Modellstatus", L"Model status"), [] {
+                if (AiPulling()) {
+                    float pr = AiPullProgress();
+                    wchar_t b[32] = L"";
+                    if (pr >= 0) swprintf_s(b, L" (%.0f %%)", pr * 100);
+                    return AiPullText() + b;
+                }
+                AiStatus st = AiGetStatus();
+                if (!st.checked || !st.running) return std::wstring(L"–");
+                return std::wstring(st.hasModel ? T(L"Geladen", L"Installed") : T(L"Nicht geladen", L"Not downloaded"));
+            }));
+            SRow dl = button(T(L"Modell laden", L"Download model"), T(L"Laden", L"Download"), [this] {
+                AiPullModel([this] { invalidate(); });
+                invalidate();
+            }, T(L"Einmalig, etwa 800 MB.", L"Once, about 800 MB."));
+            dl.enabled = [] { AiStatus st = AiGetStatus(); return st.running && !st.hasModel && !AiPulling(); };
+            mo.rows.push_back(dl);
+            SRow get = button(T(L"Ollama fehlt?", L"No Ollama?"), T(L"ollama.com …", L"ollama.com…"), [] { apps::Open(L"https://ollama.com/download"); });
+            get.enabled = [] { AiStatus st = AiGetStatus(); return st.checked && !st.running; };
+            mo.rows.push_back(get);
+            p.sections.push_back(mo);
+            SSection k{T(L"Kurzbefehle", L"Shortcuts")};
+            k.rows.push_back(info(T(L"Schreibwerkzeuge", L"Writing Tools"), [] { return std::wstring(T(L"Strg + Alt + W", L"Ctrl + Alt + W")); }));
+            k.rows.push_back(info(T(L"Assistent", L"Assistant"), [] { return std::wstring(T(L"Strg zweimal drücken", L"Press Ctrl twice")); }));
+            k.rows.push_back(info(T(L"Quasar fragen in Spotlight", L"Ask Quasar in Spotlight"), [] { return std::wstring(T(L"Tab", L"Tab")); }));
+            p.sections.push_back(k);
+            pages.push_back(p);
+        }
         page = std::clamp(page, 0, (int)pages.size() - 1);
+    }
+
+    // Model picker of the Quasar Intelligence page: installed Ollama models.
+    void aiModelMenu() {
+        AiStatus st = AiGetStatus();
+        std::wstring cur = ToLower(AiModel());
+        auto norm = [](std::wstring m) {
+            m = ToLower(m);
+            if (m.size() > 7 && m.compare(m.size() - 7, 7, L":latest") == 0) m.resize(m.size() - 7);
+            return m;
+        };
+        std::vector<MenuItem> items;
+        MenuItem def;
+        def.text = std::wstring(kAiDefaultModel) + T(L" (Standard)", L" (default)");
+        def.checked = norm(cur) == norm(kAiDefaultModel);
+        def.action = [this] { AiSetModel(kAiDefaultModel); AiRefreshStatus([this] { invalidate(); }); invalidate(); };
+        items.push_back(def);
+        if (!st.models.empty()) items.push_back(MenuItem::Sep());
+        for (auto& m : st.models) {
+            if (norm(m) == norm(kAiDefaultModel)) continue;
+            MenuItem it;
+            it.text = m;
+            it.checked = norm(m) == norm(cur);
+            it.action = [this, m] { AiSetModel(m); AiRefreshStatus([this] { invalidate(); }); invalidate(); };
+            items.push_back(it);
+        }
+        POINT pt;
+        GetCursorPos(&pt);
+        menu.open(items, pt.x, pt.y);
     }
 
     // Pages matching the search text.
@@ -1061,6 +1143,7 @@ public:
         page = i;
         scroll = 0;
         if (pages[i].id == L"desktop") refreshDesk();
+        if (pages[i].id == L"ai") AiRefreshStatus([this] { invalidate(); });
         invalidate();
     }
 
