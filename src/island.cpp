@@ -170,6 +170,8 @@ static std::wstring PercentText(int p) { return std::to_wstring(p) + L" %"; }
 class Island : public Layer {
 public:
     Sp sw, shh, sr, hov;
+    Spring bub;                 // second activity: small circle right of the pill (island style)
+    int bubKind = K_IDLE;
     float fade = 1;
     View cur, prev;
     bool expanded = false, hovered = false, hidden = false;
@@ -201,6 +203,7 @@ public:
         if (!create(L"QuasarOS Island", true)) return false;
         for (Sp* s : {&sw, &shh, &sr}) { s->k = 250; s->d = 23; }
         hov.k = 400; hov.d = 34;
+        bub.stiffness = 320; bub.damping = 24;
         layoutWindow();
         g_hwnd = hwnd;
         SetTimer(hwnd, kTickTimer, 250, nullptr);
@@ -312,6 +315,26 @@ public:
         return v;
     }
 
+    // The next running activity after the one in the pill (iOS shows it as a separate circle).
+    int secondKind() const {
+        if (notch() || expanded || cur.kind == K_HUD || cur.kind == K_NOTIFY || cur.kind == K_IDLE || cur.kind == K_PRIVACY) return K_IDLE;
+        const int order[] = {K_TIMER, K_STOPWATCH, K_COPY, K_MUSIC};
+        const bool act[] = {opt.timer && st.timerOn, opt.timer && st.swOn, opt.copy && !st.copies.empty(), opt.music && MusicPlaying()};
+        for (int i = 0; i < 4; ++i)
+            if (act[i] && order[i] != cur.kind) return order[i];
+        return K_IDLE;
+    }
+
+    D2D1_RECT_F bubbleRect() const {
+        D2D1_RECT_F b = body();
+        float a = std::clamp(bub.x, 0.0f, 1.2f);
+        float D = S(kCompactH) * (0.55f + 0.45f * std::min(a, 1.0f));
+        float left0 = b.right - D, left1 = b.right + S(7);
+        float left = left0 + (left1 - left0) * a;
+        float cy = b.top + S(kCompactH / 2) + S(1) * hov.x;
+        return D2D1::RectF(left, cy - D / 2, left + D, cy + D / 2);
+    }
+
     void refresh() {
         if (!hwnd) return;
         bool show_ = opt.on && !hidden;
@@ -330,8 +353,11 @@ public:
         shh.t = t.h + (hv ? 2.0f : 0.0f);
         sr.t = t.r + (hv && !notch() ? 1.0f : 0.0f);
         hov.t = hv ? 1.0f : 0.0f;
+        int sk = secondKind();
+        if (sk != K_IDLE) bubKind = sk;
+        bub.target = sk != K_IDLE ? 1.0f : 0.0f;
         // Level bars animate while music shows.
-        setBars(opt.music && MusicPlaying() && (cur.kind == K_MUSIC || cur.kind == K_EXPANDED));
+        setBars(opt.music && MusicPlaying() && (cur.kind == K_MUSIC || cur.kind == K_EXPANDED || (sk == K_MUSIC)));
         if (!visible()) {
             show(true);
             raise();
@@ -369,12 +395,12 @@ public:
     // ---- Layer ----
     bool usesGlass() const override { return false; }
     bool animating() const override {
-        return visible() && (!sw.settled() || !shh.settled() || !sr.settled() || !hov.settled() || fade < 1.0f);
+        return visible() && (!sw.settled() || !shh.settled() || !sr.settled() || !hov.settled() || !bub.settled() || fade < 1.0f);
     }
 
     void update(float dt) override {
         if (!visible()) return;
-        sw.step(dt); shh.step(dt); sr.step(dt); hov.step(dt);
+        sw.step(dt); shh.step(dt); sr.step(dt); hov.step(dt); bub.step(dt);
         if (fade < 1.0f) fade = std::min(1.0f, fade + dt / 0.34f);
         // Hit region: the shape now and where it is going (no clipping while it grows).
         float W = std::max(sw.x, sw.t), H = std::max(shh.x, shh.t);
@@ -385,6 +411,11 @@ public:
         if (r.top < 0) r.top = 0;
         std::vector<RegionRect> rr{{r, S(std::min(sr.x, sr.t)) + pad}};
         if (notch()) rr.push_back({D2D1::RectF(r.left, 0, r.right, (r.top + r.bottom) / 2), 0});
+        if (bub.x > 0.01f || bub.target > 0) {
+            D2D1_RECT_F br = bubbleRect();
+            float farR = (float)w / 2 + S(W / 2) + S(7) + S(kCompactH);
+            rr.push_back({D2D1::RectF(br.left - pad, br.top - pad, std::max(br.right, farR) + pad, br.bottom + pad), S(kCompactH / 2) + pad});
+        }
         setHitRegion(rr);
     }
 
@@ -446,6 +477,27 @@ public:
         if (aPrev > 0.01f && !(prev == cur)) drawView(dc, prev, b, aPrev, false);
         if (aCur > 0.01f) drawView(dc, cur, b, aCur, true);
         dc->PopLayer();
+        if (bub.x > 0.02f) drawBubble(dc);
+    }
+
+    void drawBubble(ID2D1DeviceContext* dc) {
+        D2D1_RECT_F r = bubbleRect();
+        float D = r.right - r.left, cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        float a = std::clamp(bub.x * 1.6f, 0.0f, 1.0f);
+        for (int i = 4; i >= 1; --i) {
+            float t = i / 4.0f, gr = S(5) * t;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + S(1.5f) * t), D / 2 + gr, D / 2 + gr), Brush(dc, Rgba(0, 0, 0, 0.05f * a * (1 - t * 0.8f))));
+        }
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), D / 2, D / 2), Brush(dc, Rgba(0, 0, 0, std::min(1.0f, bub.x * 2.0f))));
+        float ca = std::clamp((bub.x - 0.5f) * 2.0f, 0.0f, 1.0f);
+        if (ca <= 0.01f) return;
+        float k = D / S(kCompactH);
+        switch (bubKind) {
+        case K_MUSIC: drawArt(dc, D2D1::RectF(cx - S(10) * k, cy - S(10) * k, cx + S(10) * k, cy + S(10) * k), S(10) * k, ca); break;
+        case K_TIMER: GlyphTimer(dc, cx, cy, S(17) * k, Hex(kOrange, ca), st.timerTotal > 0 ? (float)(TimerLeft() / st.timerTotal) : 1.0f); break;
+        case K_STOPWATCH: GlyphTimer(dc, cx, cy, S(17) * k, Hex(kOrange, ca), (float)std::fmod(StopwatchNow(), 60.0) / 60.0f); break;
+        case K_COPY: Ring(dc, cx, cy, S(8) * k, S(2.6f) * k, copyFrac(), Rgba(1, 1, 1, 0.18f * ca), Accent(ca)); break;
+        }
     }
 
     float compactCy(const D2D1_RECT_F& b) const { return b.top + S(kCompactH / 2) + S(1) * hov.x; }
@@ -838,6 +890,10 @@ public:
 
     // ---- input ----
     bool inShape(float mx, float my) const {
+        if (bub.x > 0.5f) {
+            D2D1_RECT_F br = bubbleRect();
+            if (PtIn(br, mx, my)) return true;
+        }
         D2D1_RECT_F b = body();
         float e = notch() ? S(ear()) : 0;
         return mx >= b.left - e && mx < b.right + e && my >= b.top - S(1) && my < b.bottom + S(1);
@@ -1139,7 +1195,7 @@ void IslandOnGlobalClick(POINT p) {
 bool IslandMenuGap(float& left, float& right) {
     if (!g_started || !opt.on) return false;
     // The widest compact form (music, timer, volume ...) plus a little air.
-    float half = (opt.style == 1 ? 185.0f : 83.0f) / 2 + 80 + 12;
+    float half = (opt.style == 1 ? 185.0f : 83.0f) / 2 + 80 + 12 + (opt.style == 1 ? 0 : 40);   // island: room for the second circle
     float cx = (g.monitor.left + g.monitor.right) / 2.0f;
     left = cx - S(half);
     right = cx + S(half);
@@ -1360,6 +1416,7 @@ static void DemoPlay() {
             Island::Tgt t = g_island->targetFor(g_island->cur);
             g_island->sw.snap(g_island->sw.t); g_island->shh.snap(g_island->shh.t); g_island->sr.snap(g_island->sr.t);
             g_island->hov.snap(g_island->hov.t);
+            g_island->bub.snap(g_island->bub.target);
             g_island->fade = 1;
             (void)t;
             FloatersSettle();
