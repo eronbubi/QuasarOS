@@ -859,7 +859,8 @@ public:
         wchar_t tm[16];
         swprintf_s(tm, L"%02d:%02d", t.wHour, t.wMinute);
         wchar_t date[80] = {};
-        GetDateFormatEx(g.german ? L"de-DE" : L"en-US", 0, &t, g.german ? L"dddd, d. MMMM" : L"dddd, MMMM d", date, 80, nullptr);
+        // Long date in the UI language (weekday and day, the way that language writes it).
+        GetDateFormatEx(LocaleName(), DATE_LONGDATE, &t, nullptr, date, 80, nullptr);
         float cy = (r.top + r.bottom) / 2;
         TextL(dc, tm, Font(S(34), Weight::Semibold), r.left, cy - S(10), S(200), Al(kWhite, a));
         TextL(dc, date, Font(S(13)), r.left + S(1), cy + S(20), r.right - r.left - S(110), Gray(a));

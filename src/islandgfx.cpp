@@ -258,9 +258,9 @@ std::wstring Ago(double at) {
     double d = NowSeconds() - at;
     if (d < 60) return T(L"jetzt", L"now");
     wchar_t b[48];
-    if (d < 3600) swprintf_s(b, g.german ? L"vor %d Min." : L"%dm ago", (int)(d / 60));
-    else if (d < 86400) swprintf_s(b, g.german ? L"vor %d Std." : L"%dh ago", (int)(d / 3600));
-    else swprintf_s(b, g.german ? L"vor %d T." : L"%dd ago", (int)(d / 86400));
+    if (d < 3600) swprintf_s(b, T(L"vor %d Min.", L"%dm ago"), (int)(d / 60));
+    else if (d < 86400) swprintf_s(b, T(L"vor %d Std.", L"%dh ago"), (int)(d / 3600));
+    else swprintf_s(b, T(L"vor %d T.", L"%dd ago"), (int)(d / 86400));
     return b;
 }
 
