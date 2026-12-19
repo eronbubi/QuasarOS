@@ -75,6 +75,7 @@ static LONG WINAPI CrashLog(EXCEPTION_POINTERS* ep) {
 
 bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::wstring& opt) {
     g_aiDryRun = true;
+    g.headless = true;   // no layer ever appears on screen, nothing takes the focus
     SetUnhandledExceptionFilter(CrashLog);
     Log(L"ai demo: %s \"%s\" option=%s model=%s", sc.c_str(), text.c_str(), opt.c_str(), AiModel().c_str());
     if (sc == L"summarize") {
