@@ -302,6 +302,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.lpfnWndProc = MainProc; wc.hInstance = inst; wc.lpszClassName = L"QuasarOSMain";
     RegisterClassExW(&wc);
     g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"QuasarOS", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    // Dateien reports copy progress with WM_COPYDATA; allow it even if the integrity levels differ.
+    ChangeWindowMessageFilterEx(g.mainWnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
 
     if (!capture.start(g.mainWnd)) Log(L"capture start failed");
     // Wait briefly for the first frame so the glass has something to show.
