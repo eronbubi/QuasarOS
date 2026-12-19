@@ -11,6 +11,7 @@
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <tlhelp32.h>
+#include <appmodel.h>
 #include <thread>
 #include <atomic>
 #include <set>
@@ -204,6 +205,24 @@ static bool ExeRunning(const std::wstring& exePath) {
     return found;
 }
 
+// A packaged app (by family name) has a running process; entries of crashed apps stay "in use".
+static bool PackageRunning(const std::wstring& family) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!h) continue;
+        wchar_t fam[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+        UINT32 n = PACKAGE_FAMILY_NAME_MAX_LENGTH + 1;
+        if (GetPackageFamilyName(h, &n, fam) == ERROR_SUCCESS && _wcsicmp(fam, family.c_str()) == 0) found = true;
+        CloseHandle(h);
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 static std::wstring PackageDisplay(const std::wstring& pfn) {
     // "Microsoft.WindowsCamera_8wekyb3d8bbwe" -> "WindowsCamera"
     std::wstring s = pfn.substr(0, pfn.find(L'_'));
@@ -235,6 +254,7 @@ static void ScanStore(const wchar_t* cap, std::vector<std::wstring>& out) {
                 if (!ExeRunning(exe)) continue;   // left over from a crashed app
                 disp = FileDisplayName(exe);
             } else {
+                if (!PackageRunning(name)) continue;
                 disp = PackageDisplay(name);
             }
             if (!disp.empty() && std::find(out.begin(), out.end(), disp) == out.end()) out.push_back(disp);
@@ -269,12 +289,18 @@ void SysPoll() {
         g_charging = chg;
         g_powerKnown = true;
     }
-    // Microphone / camera
+    // Microphone / camera: registry and process checks on a worker thread (keeps animations smooth)
+    static std::atomic<bool> busy{false};
     if (opt.privacy) {
-        std::vector<std::wstring> mic, cam;
-        ScanStore(L"microphone", mic);
-        ScanStore(L"webcam", cam);
-        OnPrivacy(mic, cam);
+        if (!busy.exchange(true)) {
+            std::thread([] {
+                std::vector<std::wstring> mic, cam;
+                ScanStore(L"microphone", mic);
+                ScanStore(L"webcam", cam);
+                PostToMain([mic, cam] { if (g_running && opt.privacy) OnPrivacy(mic, cam); });
+                busy = false;
+            }).detach();
+        }
     } else {
         OnPrivacy({}, {});
     }
@@ -284,6 +310,46 @@ void SysPoll() {
     if (f >= 0 && g_focus >= 0 && (f != 0) != (g_focus != 0)) IslandFocusMode(f != 0);
     else if (g_focus == -2 && f >= 0) SetFocusQuiet(f != 0);
     g_focus = f;
+}
+
+// Read-only check of every source (headless "island-probe"): nothing is changed or shown.
+std::wstring SysProbe() {
+    std::wstring r;
+    wchar_t b[256];
+    ComPtr<IMMDeviceEnumerator> en;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) {
+        ComPtr<IMMDevice> dev;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev))) {
+            ComPtr<IAudioEndpointVolume> v;
+            dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)v.GetAddressOf());
+            float l = -1;
+            BOOL m = FALSE;
+            if (v) { v->GetMasterVolumeLevelScalar(&l); v->GetMute(&m); }
+            ComPtr<IPropertyStore> ps;
+            std::wstring name;
+            int ff = -1;
+            if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &ps))) {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) name = pv.pwszVal;
+                PropVariantClear(&pv);
+                if (SUCCEEDED(ps->GetValue(kFormFactor, &pv)) && pv.vt == VT_UI4) ff = (int)pv.ulVal;
+                PropVariantClear(&pv);
+            }
+            swprintf_s(b, L"volume %.2f mute %d, output \"%s\" (form factor %d); ", l, m, ShortDeviceName(name).c_str(), ff);
+            r += b;
+        }
+    }
+    SYSTEM_POWER_STATUS ps{};
+    GetSystemPowerStatus(&ps);
+    swprintf_s(b, L"battery %s %d %%, AC %d; ", (ps.BatteryFlag != 128 && ps.BatteryFlag != 255) ? L"yes" : L"no", ps.BatteryLifePercent, ps.ACLineStatus);
+    r += b;
+    std::vector<std::wstring> mic, cam;
+    ScanStore(L"microphone", mic);
+    ScanStore(L"webcam", cam);
+    swprintf_s(b, L"mic in use %d, camera in use %d; focus %d; ", (int)mic.size(), (int)cam.size(), QueryFocus());
+    r += b;
+    return r;
 }
 
 // Caps Lock: a new thread gets an input queue initialised from the current key toggles.

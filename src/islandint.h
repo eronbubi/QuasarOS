@@ -44,6 +44,7 @@ float SysPeak();                // current output peak 0..1 (level bars)
 bool SysHasBattery();
 int SysBatteryPercent();
 void SysCapsResync();
+std::wstring SysProbe();        // read-only check of all sources (headless "island-probe")
 
 // ---- Notifications source + floating layers (notify.cpp, UI thread) ----
 void NotifyStart();

@@ -1435,6 +1435,7 @@ bool IslandDemo(const std::wstring& scenario) {
 //   island-hidden <0|1>        a full-screen app is in front
 //   island-copy <text>         WM_COPYDATA text as Dateien sends it, with '|' instead of ';'
 //   island-tick                one timer tick (expiry, polls)
+//   island-probe               reads volume, output device, battery, mic/camera, Focus (read only) into the log
 bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
     if (op == L"island") {
         g_demoTokens.clear();
@@ -1481,6 +1482,7 @@ bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
     if (op == L"island-outside") { IslandOnGlobalClick(POINT{g.monitor.left + 5, g.monitor.bottom - 5}); return true; }
     if (op == L"island-hidden") { IslandSetHidden(rest == L"1"); return true; }
     if (op == L"island-tick") { g_island->tick(); return true; }
+    if (op == L"island-probe") { Log(L"island probe: %s", SysProbe().c_str()); return true; }
     if (op == L"island-copy") {   // '|' stands for ';' (the script itself is split at ';')
         std::wstring text = rest;
         std::replace(text.begin(), text.end(), L'|', L';');
