@@ -9,6 +9,7 @@ static float ItemH() { return S(24); }
 static float SepH() { return S(11); }
 static float HeaderH() { return S(22); }
 static float Margin() { return S(glassParams.shadowRadius) + S(8); }
+float PopupMargin() { return Margin(); }
 
 std::wstring ShortcutLabel(bool ctrl, bool shift, bool alt, const std::wstring& key) {
     std::wstring s;
@@ -62,10 +63,19 @@ void PopupMenu::layoutRows() {
 
 void PopupMenu::open(std::vector<MenuItem> items, int sx, int sy, std::function<void()> onClose, bool alignRight) {
     if (!hwnd) create(L"QuasarOS Menu", false);
+    // A submenu of the previous contents must not survive (it would act on the old items).
+    if (child_) child_->close();
+    childIndex_ = -1;
     items_ = std::move(items);
     onClose_ = std::move(onClose);
     hover_ = -1;
     layoutRows();
+    // No scrolling: a menu taller than the screen loses its last rows.
+    {
+        RECT mon0 = g.monitor;
+        float maxH = (float)(mon0.bottom - mon0.top) - S(16);
+        while (menuH_ > maxH && items_.size() > 1) { items_.pop_back(); layoutRows(); }
+    }
     float m = Margin();
     int lx = sx - (int)m - (alignRight ? (int)menuW_ : 0);
     int ly = sy - (int)m;
@@ -74,10 +84,11 @@ void PopupMenu::open(std::vector<MenuItem> items, int sx, int sy, std::function<
     if (lx + m + menuW_ > mon.right - S(4)) lx = (int)(mon.right - S(4) - menuW_ - m);
     if (lx + m < mon.left + S(4)) lx = (int)(mon.left + S(4) - m);
     if (ly + m + menuH_ > mon.bottom - S(4)) ly = (int)(mon.bottom - S(4) - menuH_ - m);
+    if (ly + m < mon.top + S(4)) ly = (int)(mon.top + S(4) - m);
     setBounds(lx, ly, (int)(menuW_ + 2 * m), (int)(menuH_ + 2 * m));
     std::vector<RegionRect> rr{{RectF(m, m, menuW_, menuH_), S(12)}};
     setHitRegion(rr);
-    appear_.stiffness = 900; appear_.damping = 60;
+    appear_.stiffness = 620; appear_.damping = 34;   // a little overshoot, like macOS menus
     appear_.snap(0.0f);
     appear_.target = 1.0f;
     if (std::find(g_open.begin(), g_open.end(), this) == g_open.end()) g_open.push_back(this);

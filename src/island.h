@@ -48,5 +48,7 @@ double IslandStopwatchSeconds();
 // ---- Developer -----------------------------------------------------------------------------
 // --island-demo <scenario>: only the island layers, synthetic data, no system changes.
 bool IslandDemo(const std::wstring& scenario);
+// --headless script commands starting with "island" (see island.cpp). false: unknown command.
+bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest);
 
 } // namespace q

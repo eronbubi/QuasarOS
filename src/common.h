@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 
 using Microsoft::WRL::ComPtr;
 
@@ -50,6 +51,8 @@ enum KeyAction : int {
     KA_QUIT = 4,
     KA_SCREENSHOT_FULL = 5,
     KA_SCREENSHOT_AREA = 6,
+    KA_SHOWDESKTOP = 7,
+    KA_SHAKECURSOR = 8,
 };
 
 namespace q {
@@ -69,6 +72,8 @@ struct Globals {
     int accent = 0;                // macOS accent colour index (see Accent())
     bool shellRunning = false;     // the shell (menu bar, Dock, system changes) is active
     bool autostart = false;        // QuasarOS starts at sign-in (cached for shutdown)
+    bool restartRequested = false; // start a fresh QuasarOS after this one quit (GPU reset, new resolution)
+    bool headless = false;         // --headless: layers render offscreen only, nothing is shown or focused
 };
 extern Globals g;
 
@@ -79,6 +84,10 @@ inline int Si(float v) { return (int)std::lround(v * g.scale); }
 inline const wchar_t* T(const wchar_t* de, const wchar_t* en) { return g.german ? de : en; }
 
 void Log(const wchar_t* fmt, ...);
+// Guards every load-change-save of backup.ini (UI thread, apply thread, settings).
+std::recursive_mutex& BackupMutex();
+// Quit cleanly and start a fresh QuasarOS (lost graphics device, new resolution or scaling).
+void RequestRestart(const wchar_t* why);
 std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring ToLower(std::wstring s);

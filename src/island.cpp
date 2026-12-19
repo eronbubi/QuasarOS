@@ -10,6 +10,7 @@
 #include <mmsystem.h>
 #include <deque>
 #include <atomic>
+#include <sstream>
 
 namespace q {
 namespace media {
@@ -337,6 +338,7 @@ public:
     }
 
     void raise() {
+        if (g.headless) return;
         if (hwnd) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
@@ -939,7 +941,7 @@ void Island::tick() {
         st.hud = H_TIMERDONE;
         st.hudAt = now;
         st.hudUntil = now + (demo ? 60 : 6);
-        if (!demo) PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        if (!demo && !g.headless) PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
     }
     // Copy operations that stopped reporting
     st.copies.erase(std::remove_if(st.copies.begin(), st.copies.end(), [&](const CopyOp& c) { return now - c.last > 90; }), st.copies.end());
@@ -1392,6 +1394,69 @@ bool IslandDemo(const std::wstring& scenario) {
     });
     Log(L"island demo: %s", scenario.c_str());
     return true;
+}
+
+// ---- --headless script commands (src/headless.cpp) ------------------------------------------
+//   island <tokens>            start the island (synthetic data) and play the demo tokens above,
+//                              plus: on, off, reset, collapse, de, en; "anim" keeps the motion
+//   island-move|island-down|island-up <x> <y>   pointer on the island (screen pixels)
+//   island-leave               pointer leaves the island
+//   island-outside             click somewhere else (collapses the card)
+//   island-hidden <0|1>        a full-screen app is in front
+//   island-copy <text>         WM_COPYDATA text as Dateien sends it
+//   island-tick                one timer tick (expiry, polls)
+bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
+    if (op == L"island") {
+        g_demoTokens.clear();
+        std::wstring t;
+        for (wchar_t c : rest + L",") {
+            if (c == L',' || c == L' ') { if (!t.empty()) g_demoTokens.push_back(ToLower(t)); t.clear(); }
+            else t += c;
+        }
+        if (!g_started) {
+            demo = true;
+            IslandStart();
+            opt = Options();
+        }
+        if (Has(L"reset")) {
+            st = State();
+            st.recent.clear();
+            g_island->expanded = false;
+            g_island->hovered = false;
+            FloatersClear();
+        }
+        if (Has(L"notch")) opt.style = 1;
+        if (Has(L"island")) opt.style = 0;
+        if (Has(L"off")) opt.on = false;
+        if (Has(L"on")) opt.on = true;
+        if (Has(L"dark")) g.dark = true;
+        if (Has(L"light")) g.dark = false;
+        if (Has(L"en")) g.german = false;
+        if (Has(L"de")) g.german = true;
+        if (Has(L"collapse")) g_island->collapse();
+        DemoPlay();
+        g_island->refresh();
+        if (menubar) menubar->applySettings();
+        return true;
+    }
+    if (!g_island) return false;
+    std::wstringstream ws(rest);
+    float sx = 0, sy = 0;
+    ws >> sx >> sy;
+    float lx = sx - g_island->x, ly = sy - g_island->y;
+    if (op == L"island-move") { g_island->onMouseMove(lx, ly); return true; }
+    if (op == L"island-down") { g_island->onMouseDown(lx, ly, 0); return true; }
+    if (op == L"island-up") { g_island->onMouseUp(lx, ly, 0); return true; }
+    if (op == L"island-leave") { g_island->onMouseLeave(); return true; }
+    if (op == L"island-outside") { IslandOnGlobalClick(POINT{g.monitor.left + 5, g.monitor.bottom - 5}); return true; }
+    if (op == L"island-hidden") { IslandSetHidden(rest == L"1"); return true; }
+    if (op == L"island-tick") { g_island->tick(); return true; }
+    if (op == L"island-copy") {
+        COPYDATASTRUCT cds{0x51464F50, (DWORD)(rest.size() * sizeof(wchar_t)), (PVOID)rest.data()};
+        IslandHandleCopyData(0, (LPARAM)&cds);
+        return true;
+    }
+    return false;
 }
 
 } // namespace q

@@ -53,7 +53,13 @@ static Found Inspect(HWND h) {
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (FAILED(pf->GetCurFolder(&pidl)) || !pidl) return f;
         wchar_t path[MAX_PATH * 2] = {};
-        if (SHGetPathFromIDListEx(pidl, path, MAX_PATH * 2, GPFIDL_DEFAULT) && path[0]) {
+        DWORD attr = INVALID_FILE_ATTRIBUTES;
+        bool gotPath = SHGetPathFromIDListEx(pidl, path, MAX_PATH * 2, GPFIDL_DEFAULT) && path[0];
+        if (gotPath) attr = GetFileAttributesW(path);
+        if (gotPath && attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            // A .zip or .cab opened as a folder: only Explorer can show its contents.
+            f.kind = Target::Keep;
+        } else if (gotPath) {
             f.kind = Target::Folder;
             f.path = path;
             // Keep a selection (e.g. "Show in Explorer" / explorer /select,...).
@@ -81,10 +87,11 @@ static Found Inspect(HWND h) {
 }
 
 void ExplorerRedirectOnShow(HWND h) {
-    if (!g.shellRunning || !apps::FilesEnabled() || !SettingI(L"filesRedirect", 1)) return;
+    // The class check comes first: this runs for every window shown anywhere (tooltips, menus).
     wchar_t cls[32] = {};
     GetClassNameW(h, cls, 32);
     if (wcscmp(cls, L"CabinetWClass") != 0) return;
+    if (!g.shellRunning || !apps::FilesEnabled() || !SettingI(L"filesRedirect", 1)) return;
     if (!g_seen.insert(h).second) return;
     // Hide right away so the Explorer window does not flash; shown again if it stays.
     ShowWindow(h, SW_HIDE);
