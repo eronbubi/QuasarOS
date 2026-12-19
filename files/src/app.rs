@@ -2787,6 +2787,22 @@ impl App {
     pub fn wheel(&mut self, delta: i32, x: f32, y: f32) {
         self.kill_slow_click();
         self.hide_tip();
+        // "scroll inactive windows" off: the wheel comes here although the pointer is over the
+        // Quick Look panel
+        if let Some(q) = self.ql.as_mut() {
+            if q.is_window() {
+                let mut p = POINT { x: x as i32, y: y as i32 };
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut p);
+                    let _ = GetWindowRect(q.frame, &mut r);
+                }
+                if p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom {
+                    q.wheel(delta);
+                    return;
+                }
+            }
+        }
         let step = self.s(ROW_H) * 3.0;
         if x < self.s(SIDE_W) && y >= self.s(TOP_H) {
             let (m, v) = (self.side_max(), self.side_view());
