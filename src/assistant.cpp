@@ -7,6 +7,7 @@
 #include "ai.h"
 #include "shell.h"
 #include "dock.h"
+#include "system.h"
 #include "textfield.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -764,6 +765,12 @@ static void AssistantNotify(const std::wstring& text) { Asst()->notify(text); }
 
 void AiToggleAssistant() {
     if (!AiEnabled()) return;
+    if (!g_asst || !g_asst->open) {
+        if (SettingI(L"aiCtrlTwice", 1) == 0) return;
+        // Games and fullscreen videos: Ctrl is often crouch, two quick presses must not open a panel.
+        HWND fg = GetForegroundWindow();
+        if (fg && !IsOwnWindow(fg) && sys::IsFullscreenWindow(GetAncestor(fg, GA_ROOTOWNER) ? GetAncestor(fg, GA_ROOTOWNER) : fg)) return;
+    }
     Asst()->toggle();
 }
 

@@ -637,7 +637,8 @@ public:
             p.sections.push_back(mo);
             SSection k{T(L"Kurzbefehle", L"Shortcuts")};
             k.rows.push_back(info(T(L"Schreibwerkzeuge", L"Writing Tools"), [] { return std::wstring(T(L"Strg + Alt + W", L"Ctrl + Alt + W")); }));
-            k.rows.push_back(info(T(L"Assistent", L"Assistant"), [] { return std::wstring(T(L"Strg zweimal drücken", L"Press Ctrl twice")); }));
+            k.rows.push_back(toggle(T(L"Assistent: Strg zweimal drücken", L"Assistant: press Ctrl twice"), L"aiCtrlTwice", 1,
+                                    T(L"Nicht in Vollbild-Apps und Spielen.", L"Not in fullscreen apps and games.")));
             k.rows.push_back(info(T(L"Quasar fragen in Spotlight", L"Ask Quasar in Spotlight"), [] { return std::wstring(T(L"Tab", L"Tab")); }));
             p.sections.push_back(k);
             pages.push_back(p);
