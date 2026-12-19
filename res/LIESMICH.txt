@@ -1,0 +1,25 @@
+QuasarOS - Schnellstart
+=======================
+
+1. Diesen Ordner an einen festen Ort legen, zum Beispiel
+      %LOCALAPPDATA%\Programs\QuasarOS
+   Nicht im Download-Ordner lassen, wenn QuasarOS mit Windows starten soll.
+
+2. QuasarOS.exe doppelklicken.
+   Die Datei ist nicht signiert. Windows SmartScreen kann deshalb warnen:
+   "Weitere Informationen" und dann "Trotzdem ausfuehren".
+
+3. Beenden: Strg+Alt+Shift+Q (funktioniert immer) oder Logo-Menue > "QuasarOS beenden".
+   Windows sieht danach wieder genau so aus wie vorher.
+
+Einstellungen:       Logo-Menue > QuasarOS-Einstellungen
+Mit Windows starten: Einstellungen > Allgemein > "Bei der Anmeldung starten"
+Dateimanager:        QuasarFiles.exe muss neben QuasarOS.exe liegen.
+
+Entfernen: Autostart in den Einstellungen ausschalten, QuasarOS beenden, diesen Ordner
+und den Ordner %LOCALAPPDATA%\QuasarOS loeschen.
+
+Lizenz: siehe LICENSE.txt. Nutzen und unveraendert weitergeben ist erlaubt,
+bearbeiten und neu veroeffentlichen nicht.
+
+https://github.com/eronbubi/QuasarOS

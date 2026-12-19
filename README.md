@@ -17,9 +17,15 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
+<p>
+  <a href="https://github.com/eronbubi/QuasarOS/releases/latest/download/QuasarOS-Windows-x64.zip"><img alt="Download für Windows" src="https://img.shields.io/badge/Download-QuasarOS_für_Windows-0A84FF?style=for-the-badge&logo=windows11&logoColor=white" height="40"></a>
+  <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
+</p>
+
+<a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
-<a href="#bauen-und-starten">Bauen</a> ·
+<a href="#aus-dem-quellcode-bauen">Bauen</a> ·
 <a href="#tastenkürzel">Tastenkürzel</a> ·
 <a href="#sicherheit-und-beenden">Sicherheit</a> ·
 <a href="#grenzen">Grenzen</a> ·
@@ -32,6 +38,68 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Installieren
+
+1. **[QuasarOS-Windows-x64.zip](https://github.com/eronbubi/QuasarOS/releases/latest/download/QuasarOS-Windows-x64.zip)**
+   aus dem [neuesten Release](https://github.com/eronbubi/QuasarOS/releases/latest) herunterladen.
+2. Entpacken, am besten nach `%LOCALAPPDATA%\Programs\QuasarOS`.
+3. `QuasarOS.exe` doppelklicken. Fertig.
+
+> [!NOTE]
+> Die exe ist nicht signiert. Windows SmartScreen kann deshalb warnen: „Weitere Informationen“ und dann
+> „Trotzdem ausführen“. Die SHA-256-Prüfsumme steht im Release in `SHA256SUMS.txt`.
+
+> [!TIP]
+> **Beenden geht immer mit Strg+Alt+Shift+Q.** Windows sieht danach wieder genau so aus wie vorher.
+> Mit Windows starten: QuasarOS-Einstellungen > Allgemein > „Bei der Anmeldung starten“.
+
+### Mit Claude einrichten
+
+Du nutzt [Claude Code](https://claude.com/claude-code)? Dann kopiere diesen Prompt hinein, und Claude
+richtet QuasarOS für dich ein:
+
+```text
+Richte QuasarOS auf diesem Windows-11-PC ein. Nutze nur das offizielle Repository
+https://github.com/eronbubi/QuasarOS als Quelle.
+
+1. Lade aus dem neuesten Release (https://github.com/eronbubi/QuasarOS/releases/latest)
+   die Dateien QuasarOS-Windows-x64.zip und SHA256SUMS.txt herunter.
+2. Prüfe die SHA-256-Prüfsumme des Zips gegen SHA256SUMS.txt. Stimmt sie nicht,
+   brich ab und sag mir Bescheid.
+3. Läuft QuasarOS schon, frag mich, ob du es beenden darfst (Strg+Alt+Shift+Q).
+4. Entpacke das Zip nach %LOCALAPPDATA%\Programs\QuasarOS, sodass QuasarOS.exe und
+   QuasarFiles.exe direkt in diesem Ordner liegen. Ersetze dabei nur diese Dateien.
+5. Lege im Startmenü eine Verknüpfung "QuasarOS" auf QuasarOS.exe an.
+6. Starte QuasarOS.exe. Fragt Windows SmartScreen nach, erkläre mir, dass die exe nicht
+   signiert ist, und lass mich selbst entscheiden.
+7. Erkläre mir zum Schluss in drei Sätzen: Beenden mit Strg+Alt+Shift+Q, Einstellungen
+   über das Logo-Menü oben links, Autostart unter Einstellungen > Allgemein.
+
+Ändere ohne meine Zustimmung keine weiteren Windows-Einstellungen (Autostart,
+Sperrbildschirm) und schalte keine Sicherheitsfunktionen aus.
+```
+
+<details>
+<summary><b>Prompt: aus dem Quellcode bauen</b></summary>
+
+<br>
+
+```text
+Baue QuasarOS aus dem Quellcode von https://github.com/eronbubi/QuasarOS.
+
+1. Prüfe, ob git, die Visual Studio 2022 Build Tools (C++ mit Windows SDK) und Rust
+   (stable, MSVC) installiert sind. Fehlt etwas, sag mir was und frag, bevor du
+   etwas installierst.
+2. Klone das Repository in einen Ordner meiner Wahl (frag mich) und führe dort
+   build.cmd aus.
+3. Starte danach build\QuasarOS.exe und erkläre mir kurz, wie ich es mit
+   Strg+Alt+Shift+Q wieder beende.
+
+Halte dich an die Lizenz in LICENSE: nichts am Code ändern und nichts neu veröffentlichen.
+```
+
+</details>
 
 ## Highlights
 
@@ -127,7 +195,7 @@ hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
 
 </details>
 
-## Bauen und starten
+## Aus dem Quellcode bauen
 
 Voraussetzung: Visual Studio 2022 Build Tools mit C++ und Windows 10/11 SDK, für „Dateien“ zusätzlich
 Rust (stable, MSVC). `build.cmd` baut beides; ohne `cargo` entsteht nur `QuasarOS.exe`.
@@ -140,6 +208,7 @@ build\QuasarOS.exe
 ```
 
 Ergebnis: `build\QuasarOS.exe` und `build\QuasarFiles.exe`, je eine Datei ohne Laufzeit-Abhängigkeiten.
+`release.cmd` baut das Release-Paket (`build\release\QuasarOS-Windows-x64.zip` mit Prüfsumme).
 `QuasarFiles.exe [Ordner oder Datei]` startet den Dateimanager auch allein (ohne Argument: „Dieser PC“).
 
 Daten liegen in `%LOCALAPPDATA%\QuasarOS`. Liegt eine Datei `portable.flag` neben der exe, nutzt QuasarOS
