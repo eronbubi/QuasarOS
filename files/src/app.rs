@@ -7,6 +7,7 @@ use crate::gfx::*;
 use crate::icons::{self, Glyph, IconCache};
 use crate::menu::{self, MItem};
 use crate::ops;
+use crate::scroll::Scroller;
 use crate::theme::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -152,7 +153,10 @@ pub struct App {
     asc: bool,
     mode: Mode,
     scroll: f32,
-    scroll_to: f32,
+    /// content scrolling (smooth, inertia, rubber band); `scroll` is the shown offset
+    sc: Scroller,
+    side_sc: Scroller,
+    side_scroll: f32,
     gen: u64,
     loading: bool,
     error: Option<String>,
@@ -262,7 +266,9 @@ impl App {
             asc: true,
             mode: Mode::List,
             scroll: 0.0,
-            scroll_to: 0.0,
+            sc: Scroller::default(),
+            side_sc: Scroller::default(),
+            side_scroll: 0.0,
             gen: 0,
             loading: false,
             error: None,
@@ -399,7 +405,7 @@ impl App {
 
     fn side_rows(&self) -> Vec<(Rect, usize)> {
         let mut out = Vec::new();
-        let mut y = self.s(TOP_H + 4.0);
+        let mut y = self.s(TOP_H + 4.0) - self.side_scroll;
         for (i, sd) in self.side.iter().enumerate() {
             let h = if matches!(sd.kind, SideKind::Header) { self.s(if i == 0 { 22.0 } else { 34.0 }) } else { self.s(28.0) };
             out.push((ltrb(self.s(10.0), y, self.s(SIDE_W - 10.0), y + h), i));
@@ -429,8 +435,7 @@ impl App {
         self.gen += 1;
         self.loading = true;
         self.error = None;
-        self.scroll = 0.0;
-        self.scroll_to = 0.0;
+        self.set_scroll(0.0);
         self.pc_sel = None;
         // Nothing of the old folder stays selectable while the new one loads.
         self.items.clear();
@@ -580,8 +585,7 @@ impl App {
             self.start_load(false);
         }
         self.scan_drives();
-        self.scroll = keep;
-        self.scroll_to = keep;
+        self.set_scroll(keep);
     }
 
     fn build_crumbs(&mut self) {
@@ -963,8 +967,11 @@ impl App {
 
     fn clamp_scroll(&mut self) {
         let m = self.max_scroll();
-        self.scroll_to = self.scroll_to.clamp(0.0, m);
-        self.scroll = self.scroll.clamp(0.0, m);
+        self.sc.limit(m);
+        self.scroll = self.sc.pos;
+        if self.sc.animating() {
+            self.start_anim();
+        }
     }
 
     fn item_rect(&self, v: usize) -> Rect {
@@ -1018,13 +1025,16 @@ impl App {
         let c = self.content();
         let r = self.item_rect(v);
         let top = self.rows_top();
+        let mut to = self.scroll;
         if r.top < top {
-            self.scroll_to = self.scroll - (top - r.top);
+            to = self.scroll - (top - r.top);
         } else if r.bottom > c.bottom {
-            self.scroll_to = self.scroll + (r.bottom - c.bottom);
+            to = self.scroll + (r.bottom - c.bottom);
         }
-        self.clamp_scroll();
-        self.scroll = self.scroll_to;
+        let to = to.clamp(0.0, self.max_scroll());
+        if to != self.scroll {
+            self.set_scroll(to);
+        }
         self.inv();
     }
 
@@ -1264,8 +1274,12 @@ impl App {
             }
         }
 
-        // sidebar items
+        // sidebar items (scrollable below the title area)
+        g.clip(ltrb(0.0, s(TOP_H), s(SIDE_W) - 1.0, h));
         for (r, i) in self.side_rows() {
+            if r.bottom < s(TOP_H) || r.top > h {
+                continue;
+            }
             let sd = &self.side[i];
             if let SideKind::Header = sd.kind {
                 g.text(&sd.label, ltrb(r.left + s(8.0), r.bottom - s(22.0), r.right, r.bottom), s(11.0), Weight::Semibold, t.text2, Align::Left);
@@ -1307,6 +1321,17 @@ impl App {
             }
             g.text(&sd.label, ltrb(r.left + s(34.0), r.top, r.right - s(4.0), r.bottom), s(13.0), Weight::Regular, t.text, Align::Left);
         }
+        // overlay scroll bar while the sidebar scrolls
+        let sm = self.side_max();
+        if sm > 0.0 && self.side_sc.last_move.elapsed().as_millis() < 900 {
+            let top = s(TOP_H + 4.0);
+            let vis = self.side_view();
+            let over = if self.side_scroll < 0.0 { -self.side_scroll } else { (self.side_scroll - sm).max(0.0) };
+            let th = ((vis / (vis + sm) * vis).max(s(30.0)) - over).max(s(10.0));
+            let ty = top + (self.side_scroll / sm).clamp(0.0, 1.0) * (vis - th);
+            g.fill_rr(rect(s(SIDE_W) - s(9.0), ty + s(2.0), s(5.0), th - s(4.0)), s(2.5), if t.dark { rgba(1.0, 1.0, 1.0, 0.35) } else { rgba(0.0, 0.0, 0.0, 0.32) });
+        }
+        g.unclip();
 
         // nav buttons
         let can = [!self.back.is_empty(), !self.fwd.is_empty(), !matches!(self.loc, Loc::Pc)];
@@ -1524,8 +1549,10 @@ impl App {
         if ms > 0.0 {
             let vis = c.bottom - c.top;
             let total = vis + ms;
-            let th = (vis / total * vis).max(s(30.0));
-            let ty = c.top + (self.scroll / ms) * (vis - th);
+            // the thumb gets shorter while the content is pulled past an end (rubber band)
+            let over = if self.scroll < 0.0 { -self.scroll } else { (self.scroll - ms).max(0.0) };
+            let th = ((vis / total * vis).max(s(30.0)) - over).max(s(10.0));
+            let ty = c.top + (self.scroll / ms).clamp(0.0, 1.0) * (vis - th);
             let wide_ = self.hot == Hot::Scroll || matches!(self.press, Some((_, _, Hot::Scroll, _)));
             let bw = if wide_ { s(8.0) } else { s(5.0) };
             g.fill_rr(rect(c.right - bw - s(3.0), ty + s(2.0), bw, th - s(4.0)), bw / 2.0, if t.dark { rgba(1.0, 1.0, 1.0, 0.35) } else { rgba(0.0, 0.0, 0.0, 0.32) });
@@ -1730,8 +1757,8 @@ impl App {
                     let vis = c.bottom - c.top;
                     let th = (vis / (vis + ms) * vis).max(self.s(30.0));
                     let k = ms / (vis - th).max(1.0);
-                    self.scroll = (self.scroll + (y - py) * k).clamp(0.0, ms);
-                    self.scroll_to = self.scroll;
+                    let v = (self.scroll + (y - py) * k).clamp(0.0, ms);
+                    self.set_scroll(v);
                     self.press = Some((x, y, what, false));
                     self.inv();
                     return;
@@ -2188,8 +2215,7 @@ impl App {
 
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
-        self.scroll = 0.0;
-        self.scroll_to = 0.0;
+        self.set_scroll(0.0);
         if let Some(c) = self.cursor {
             self.ensure_visible(c);
         }
@@ -2707,26 +2733,66 @@ impl App {
     }
 
     // ---- Scrolling ------------------------------------------------------------------------
-    pub fn wheel(&mut self, delta: i32, _x: f32, _y: f32) {
+    /// Wheel over the sidebar scrolls the sidebar, anywhere else the content. Notched wheels
+    /// glide, touchpads track with inertia, both rubber-band at the ends.
+    pub fn wheel(&mut self, delta: i32, x: f32, y: f32) {
         self.kill_slow_click();
-        self.scroll_to -= delta as f32 / 120.0 * self.s(ROW_H) * 3.0;
-        self.clamp_scroll();
+        self.hide_tip();
+        let step = self.s(ROW_H) * 3.0;
+        if x < self.s(SIDE_W) && y >= self.s(TOP_H) {
+            let (m, v) = (self.side_max(), self.side_view());
+            self.side_sc.wheel(delta, step, m, v);
+            self.side_scroll = self.side_sc.pos;
+        } else {
+            let c = self.content();
+            let (m, v) = (self.max_scroll(), c.bottom - c.top);
+            self.sc.wheel(delta, step, m, v);
+            self.scroll = self.sc.pos;
+            if self.marquee.is_some() {
+                self.update_marquee();
+            }
+        }
+        self.start_anim();
+        self.inv();
+    }
+
+    fn start_anim(&self) {
         unsafe {
-            SetTimer(self.hwnd, T_ANIM, 12, None);
+            SetTimer(self.hwnd, T_ANIM, 8, None);
         }
     }
 
+    fn set_scroll(&mut self, v: f32) {
+        self.sc.set(v);
+        self.scroll = v;
+    }
+
     pub fn anim_tick(&mut self) {
-        let d = self.scroll_to - self.scroll;
-        if d.abs() < 0.5 {
-            self.scroll = self.scroll_to;
+        let c = self.content();
+        let a = self.sc.tick(self.max_scroll(), c.bottom - c.top);
+        self.scroll = self.sc.pos;
+        let b = self.side_sc.tick(self.side_max(), self.side_view());
+        self.side_scroll = self.side_sc.pos;
+        // the sidebar scroll bar shows for a moment after scrolling
+        let linger = self.side_sc.last_move.elapsed().as_millis() < 900 || self.sc.last_move.elapsed().as_millis() < 900;
+        if !a && !b && !linger {
             unsafe {
                 let _ = KillTimer(self.hwnd, T_ANIM);
             }
-        } else {
-            self.scroll += d * 0.35;
         }
         self.inv();
+    }
+
+    fn side_view(&self) -> f32 {
+        self.h - self.s(TOP_H + 4.0)
+    }
+
+    fn side_max(&self) -> f32 {
+        let mut total = 0.0;
+        for (i, sd) in self.side.iter().enumerate() {
+            total += if matches!(sd.kind, SideKind::Header) { self.s(if i == 0 { 22.0 } else { 34.0 }) } else { self.s(28.0) };
+        }
+        (total + self.s(12.0) - self.side_view()).max(0.0)
     }
 
     // ---- Window events --------------------------------------------------------------------
@@ -2735,6 +2801,8 @@ impl App {
         self.h = h as f32;
         self.gfx.resize(w, h);
         self.clamp_scroll();
+        self.side_sc.limit(self.side_max());
+        self.side_scroll = self.side_sc.pos;
         self.inv();
     }
 
@@ -2905,6 +2973,9 @@ impl App {
     /// Drop target support: folder under a client point.
     pub fn drop_target_at(&mut self, x: f32, y: f32) -> Option<String> {
         if x < self.s(SIDE_W) {
+            if y < self.s(TOP_H) {
+                return None;
+            }
             for (r, i) in self.side_rows() {
                 if inside(&r, x, y) {
                     return match self.side_target(i) {

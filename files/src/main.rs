@@ -11,6 +11,7 @@ mod i18n;
 mod icons;
 mod menu;
 mod ops;
+mod scroll;
 mod theme;
 
 use app::App;
