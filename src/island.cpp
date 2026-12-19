@@ -438,8 +438,8 @@ public:
         auto geom = shapeGeom(b, rad);
         dc->FillGeometry(geom.Get(), Brush(dc, Rgba(0, 0, 0, 1)));
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geom.Get()), nullptr);
-        float aPrev = std::clamp(1.0f - fade / 0.4f, 0.0f, 1.0f);
-        float k = std::clamp((fade - 0.3f) / 0.7f, 0.0f, 1.0f);
+        float aPrev = std::clamp(1.0f - fade / 0.35f, 0.0f, 1.0f);
+        float k = std::clamp((fade - 0.18f) / 0.62f, 0.0f, 1.0f);
         float aCur = k * k * (3 - 2 * k);
         if (aPrev > 0.01f && !(prev == cur)) drawView(dc, prev, b, aPrev, false);
         if (aCur > 0.01f) drawView(dc, cur, b, aCur, true);
@@ -805,7 +805,7 @@ public:
         wchar_t tm[16];
         swprintf_s(tm, L"%02d:%02d", t.wHour, t.wMinute);
         wchar_t date[80] = {};
-        GetDateFormatEx(g.german ? L"de-DE" : LOCALE_NAME_USER_DEFAULT, 0, &t, g.german ? L"dddd, d. MMMM" : L"dddd, MMMM d", date, 80, nullptr);
+        GetDateFormatEx(g.german ? L"de-DE" : L"en-US", 0, &t, g.german ? L"dddd, d. MMMM" : L"dddd, MMMM d", date, 80, nullptr);
         float cy = (r.top + r.bottom) / 2;
         TextL(dc, tm, Font(S(34), Weight::Semibold), r.left, cy - S(10), S(200), Al(kWhite, a));
         TextL(dc, date, Font(S(13)), r.left + S(1), cy + S(20), r.right - r.left - S(110), Gray(a));
@@ -1267,7 +1267,8 @@ static bool Has(const wchar_t* t) { return std::find(g_demoTokens.begin(), g_dem
 static void DemoCopy(const wchar_t* text) {
     std::wstring s = text;
     COPYDATASTRUCT cds{0x51464F50, (DWORD)(s.size() * sizeof(wchar_t)), (PVOID)s.data()};
-    SendMessageW(g.mainWnd, WM_COPYDATA, 0, (LPARAM)&cds);
+    if (g.headless) IslandHandleCopyData(0, (LPARAM)&cds);   // the headless main window has no handler
+    else SendMessageW(g.mainWnd, WM_COPYDATA, 0, (LPARAM)&cds);
 }
 
 static void DemoPlay() {
@@ -1403,7 +1404,7 @@ bool IslandDemo(const std::wstring& scenario) {
 //   island-leave               pointer leaves the island
 //   island-outside             click somewhere else (collapses the card)
 //   island-hidden <0|1>        a full-screen app is in front
-//   island-copy <text>         WM_COPYDATA text as Dateien sends it
+//   island-copy <text>         WM_COPYDATA text as Dateien sends it, with '|' instead of ';'
 //   island-tick                one timer tick (expiry, polls)
 bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
     if (op == L"island") {
@@ -1451,8 +1452,10 @@ bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
     if (op == L"island-outside") { IslandOnGlobalClick(POINT{g.monitor.left + 5, g.monitor.bottom - 5}); return true; }
     if (op == L"island-hidden") { IslandSetHidden(rest == L"1"); return true; }
     if (op == L"island-tick") { g_island->tick(); return true; }
-    if (op == L"island-copy") {
-        COPYDATASTRUCT cds{0x51464F50, (DWORD)(rest.size() * sizeof(wchar_t)), (PVOID)rest.data()};
+    if (op == L"island-copy") {   // '|' stands for ';' (the script itself is split at ';')
+        std::wstring text = rest;
+        std::replace(text.begin(), text.end(), L'|', L';');
+        COPYDATASTRUCT cds{0x51464F50, (DWORD)(text.size() * sizeof(wchar_t)), (PVOID)text.data()};
         IslandHandleCopyData(0, (LPARAM)&cds);
         return true;
     }
