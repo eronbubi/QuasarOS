@@ -1,5 +1,6 @@
 // QuasarOS - entry point.
 #include "layer.h"
+#include "update.h"
 #include "capture.h"
 #include "snapshot.h"
 #include "menubar.h"
@@ -44,12 +45,11 @@ void HelloStart();
 void HelloFinish(bool wait);
 void SetHelloFont(const std::wstring& f);
 void SetHelloLook(float tube, float lift, float y);
+int RunHeadless(const std::wstring& script, const std::wstring& outDir, const std::wstring& background);
 void SetHelloSkew(float deg);
 bool HelloPng(const std::wstring& file);
 // Quasar Intelligence developer scenarios (ai.h)
 bool AiDemoStart(const std::wstring& scenario, const std::wstring& text, const std::wstring& option);
-bool AiHeadlessSnapshot(const std::wstring& pngPath);
-int AiTestpadMain(const std::wstring& text);
 }
 
 using namespace q;
@@ -60,6 +60,9 @@ struct Args {
     double bootPictureTest = 0; // --boot-picture-test <s>: show only the boot picture (developer)
     double helloTest = 0;       // --hello-test <s>: show only the boot screen (developer)
     std::wstring helloPng;      // --hello-png <file>: save the finished boot screen (developer)
+    std::wstring updateSrc, updateDst;   // --apply-update <src> <dst> <pid> (started by the updater)
+    DWORD updatePid = 0;
+    std::wstring headlessScript, headlessOut, headlessBackground;   // --headless "<script>" <outdir> [background.png]
     std::wstring iconMode, iconFile;   // --desktop-icons dump|arrange <file> (developer)
     bool lab = false;           // --settings (or the old --lab): settings window without the shell
     std::wstring settingsPage;
@@ -72,9 +75,8 @@ struct Args {
     std::vector<std::pair<std::wstring, float>> sets;
     std::wstring openFeature;   // spotlight | apps | mission | control (self-test)
     std::wstring typeText;
-    // Quasar Intelligence developer flags: --ai-demo <scenario> ["text"] [--ai-option x], --ai-testpad "text"
+    // Quasar Intelligence developer flag (no window): --ai-demo <scenario> ["text"] [--ai-option x]
     std::wstring aiDemo, aiText, aiOption;
-    bool aiTestpad = false;
 };
 static Args args;
 
@@ -95,7 +97,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kSnapTimer) {
             KillTimer(h, kSnapTimer);
             shell.frame();
-            bool ok = args.aiDemo.empty() ? TakeSnapshot(args.snapshot) : AiHeadlessSnapshot(args.snapshot);
+            bool ok = TakeSnapshot(args.snapshot);
             Log(L"snapshot %s -> %s", ok ? L"ok" : L"FAILED", args.snapshot.c_str());
             if (args.exitAfterSnapshot) PostMessageW(h, WM_Q_QUIT, 0, 0);
             return 0;
@@ -172,6 +174,15 @@ static void ParseArgs() {
         else if (a == L"--hello-test" && i + 1 < argc) args.helloTest = _wtof(argv[++i]);
         else if (a == L"--hello-font" && i + 1 < argc) SetHelloFont(argv[++i]);
         else if (a == L"--hello-png" && i + 1 < argc) args.helloPng = argv[++i];
+        else if (a == L"--headless" && i + 2 < argc) {
+            args.headlessScript = argv[i + 1]; args.headlessOut = argv[i + 2];
+            i += 2;
+            if (i + 1 < argc && argv[i + 1][0] != L'-') args.headlessBackground = argv[++i];
+        }
+        else if (a == L"--apply-update" && i + 3 < argc) {
+            args.updateSrc = argv[i + 1]; args.updateDst = argv[i + 2]; args.updatePid = (DWORD)_wtoi(argv[i + 3]);
+            i += 3;
+        }
         else if (a == L"--hello-skew" && i + 1 < argc) SetHelloSkew((float)_wtof(argv[++i]));
         else if (a == L"--hello-look" && i + 3 < argc) {
             float t = (float)_wtof(argv[i + 1]), l = (float)_wtof(argv[i + 2]), y = (float)_wtof(argv[i + 3]);
@@ -193,7 +204,6 @@ static void ParseArgs() {
             if (i + 1 < argc && wcsncmp(argv[i + 1], L"--", 2) != 0) args.aiText = argv[++i];
         }
         else if (a == L"--ai-option" && i + 1 < argc) args.aiOption = argv[++i];
-        else if (a == L"--ai-testpad") { args.aiTestpad = true; if (i + 1 < argc) args.aiText = argv[++i]; }
         else if (a == L"--set" && i + 1 < argc) {
             std::wstring kv = argv[++i];
             size_t eq = kv.find(L'=');
@@ -213,7 +223,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!args.systemLock.empty()) return sys::RunSystemLockScreen(args.systemLock);
     if (!args.iconMode.empty()) return desk::IconTool(args.iconMode, args.iconFile);
     if (!args.helloPng.empty()) return HelloPng(args.helloPng) ? 0 : 1;
-    if (args.aiTestpad) return AiTestpadMain(args.aiText);
+    if (!args.updateSrc.empty()) return ApplyUpdate(args.updateSrc, args.updateDst, args.updatePid);
+    if (!args.headlessScript.empty()) {
+        // Offscreen tests: no window appears, nothing takes the focus, Windows is not changed.
+        if (!gfx.init() || !glass.init()) return 4;
+        glassParams.load();
+        WNDCLASSEXW hc{sizeof(hc)};
+        hc.lpfnWndProc = DefWindowProcW; hc.hInstance = inst; hc.lpszClassName = L"QuasarOSHeadless";
+        RegisterClassExW(&hc);
+        g.mainWnd = CreateWindowExW(WS_EX_TOOLWINDOW, hc.lpszClassName, L"QuasarOS headless", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+        std::wstring bg = args.headlessBackground.empty() ? sys::QuasarWallpaperFile() : args.headlessBackground;
+        int rc = RunHeadless(args.headlessScript, args.headlessOut, bg);
+        gfx.wic.Reset();   // COM object: release before CoUninitialize
+        CoUninitialize();
+        return rc;
+    }
     if (args.helloTest > 0) {
         HelloStart();
         Sleep((DWORD)(args.helloTest * 1000));
@@ -245,8 +269,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     // At sign-in: the "Booting QuasarOS" screen covers Windows starting up (no graphics driver needed).
     if (args.autostart && !args.lab) HelloStart();
-    if (!gfx.init()) { MessageBoxW(nullptr, L"Direct3D 11 konnte nicht gestartet werden.", L"QuasarOS", MB_ICONERROR); return 1; }
-    if (!glass.init()) { MessageBoxW(nullptr, L"Glass-Shader konnte nicht kompiliert werden.", L"QuasarOS", MB_ICONERROR); return 1; }
+    auto fail = [&](const wchar_t* de, const wchar_t* en) {
+        if (args.autostart && !args.lab) HelloFinish(true);   // the boot screen must not cover the message
+        MessageBoxW(nullptr, T(de, en), L"QuasarOS", MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        return 1;
+    };
+    if (!gfx.init()) return fail(L"Direct3D 11 konnte nicht gestartet werden.", L"Direct3D 11 could not be started.");
+    if (!glass.init()) return fail(L"Der Glas-Shader konnte nicht kompiliert werden.", L"The glass shader could not be compiled.");
     glassParams.load();
     for (auto& [k, v] : args.sets)
         if (!glassParams.set(k, v)) Log(L"unknown --set %s", k.c_str());
@@ -272,6 +302,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);
 
+    if (args.lab) g.autostart = AutostartEnabled();   // the settings page shows the cached value
     bool ok = !args.aiDemo.empty() ? AiDemoStart(args.aiDemo, args.aiText, args.aiOption) : args.lab ? RunLab() : StartShell();
     if (args.autostart && !args.lab) {
         shell.frame();   // real menu bar and Dock are drawn before the boot screen fades out
@@ -279,7 +310,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     HangWatchStart();   // only after startup: driver start-up at sign-in is slow, not a hang
     if (args.lab && !args.settingsPage.empty()) OpenSettings(args.settingsPage);
-    if (!ok) { Log(L"startup failed"); }
+    if (!ok) {
+        // Nothing was changed in Windows yet; end instead of staying as an invisible process.
+        Log(L"startup failed");
+        if (!args.lab) StopShell();
+        capture.stop();
+        if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+        CoUninitialize();
+        return 1;
+    }
     if (!args.snapshot.empty()) SetTimer(g.mainWnd, kSnapTimer, (UINT)(args.snapshotDelay * 1000), nullptr);
     if (args.quitAfter > 0) SetTimer(g.mainWnd, kQuitTimer, (UINT)(args.quitAfter * 1000), nullptr);
     if (!args.openFeature.empty()) SetTimer(g.mainWnd, kOpenTimer, 800, nullptr);
@@ -302,6 +341,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     capture.stop();
     Log(L"QuasarOS exit");
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    if (g.restartRequested && !args.lab) {
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
     gfx.wic.Reset();   // COM object: release before CoUninitialize (crashed in ~Gfx at exit)
     CoUninitialize();
     return 0;

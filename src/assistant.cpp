@@ -443,7 +443,7 @@ static std::wstring Execute(const AiAction& a) {
 }
 
 // ---- The panel ----------------------------------------------------------------------------
-class Assistant : public AiLayer {
+class Assistant : public Layer {
 public:
     struct Msg { bool user; std::wstring text; bool pending = false; bool error = false; };
     std::vector<Msg> msgs;
@@ -527,10 +527,10 @@ public:
         convH.target = convH.x;
         scroll = 0;
         updateRegion();
-        aiShow(true, activate);
+        show(true, activate);
         if (activate) {
             apps::ForceForeground(hwnd);
-            SetFocus(hwnd);
+            if (!g.headless) SetFocus(hwnd);
         }
         SetTimer(hwnd, 1, 530, nullptr);
         AiWarmUp();
@@ -542,7 +542,7 @@ public:
         open = false;
         lastUse = NowSeconds();
         KillTimer(hwnd, 1);
-        aiShow(false, false);
+        show(false);
     }
 
     void cancelRequest() {
@@ -736,7 +736,7 @@ public:
         if (!PtIn(b, mx, my) && !PtIn(c, mx, my)) close();
     }
     void onActivate(bool active) override {
-        if (!active && open && NowSeconds() - openedAt > 0.4 && !g_aiDryRun) close();   // demos stay open
+        if (!active && open && NowSeconds() - openedAt > 0.4) close();
         invalidate();
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
@@ -765,7 +765,7 @@ void AiToggleAssistant() {
 // Developer demo: opens the panel and asks a question.
 void AiAssistantAsk(const std::wstring& text) {
     auto* a = Asst();
-    if (!a->open) a->show_(!g_aiDryRun);
+    if (!a->open) a->show_(true);
     a->submit(text);
 }
 

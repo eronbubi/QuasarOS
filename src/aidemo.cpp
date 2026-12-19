@@ -1,35 +1,36 @@
-// QuasarOS - developer scenarios for Quasar Intelligence (--ai-demo <scenario> "<text>").
-// They start graphics, capture and only the AI layers: no shell, no system changes, no
-// single-instance mutex, so they run next to a normal QuasarOS. Combine with
-// --snapshot <png> --snapshot-delay <s> --exit-after-snapshot to look at the result.
-//   glow [fade]                 edge glow (+ click-through check, fade = switch off after 3 s)
-//   writing "<text>"            Writing Tools panel with this text as the selection
-//                               --ai-option proofread|rewrite|...|custom:<instruction> runs an action
-//   assistant "<question>"      assistant panel, asks the question (actions are only logged)
-//   spotlight "<query>"         Spotlight with the query typed; --ai-option tab|enter asks Quasar
-//   replace "<text>"            headless end-to-end: hidden text field, real clipboard save/restore,
-//                               WM_COPY, action, Replace with WM_PASTE, read back
-//   replace-live "<text>"       the same with a visible test window and real Ctrl+C / Ctrl+V
-//                               (only runs when nobody used the PC for 5 minutes)
-// All scenarios except replace-live are headless: the layers are drawn in memory only, the
-// snapshot composites them over the captured screen, nothing appears on screen.
-//   summarize "<text>"          AiSummarize, result in the log
-//   status | pull | rules | keytest | lang | bench
+// QuasarOS - developer scenarios for Quasar Intelligence.
+// Nothing here shows a window, takes the focus or sends key presses, so it can run while the PC is
+// in use. Actions of the assistant are only written to the log.
+//
+// QuasarOS.exe --ai-demo <scenario> ["text"] [--ai-option x]   (results in the log)
+//   rules | keytest | lang | status | pull | bench
+//   summarize "<text>"          AiSummarize
+//   replace "<text>"            Writing Tools end to end with a hidden text field: real clipboard
+//                               save/restore, WM_COPY, action, Replace with WM_PASTE, read back.
+//                               Runs only if nobody used the PC for 10 minutes (clipboard).
+//
+// Offscreen pictures: QuasarOS.exe --headless "<script>" <outdir> [background.png] with these
+// commands (see headless.cpp):
+//   glow on|off                 edge glow
+//   writing <text>              Writing Tools panel with this text as the selection
+//   writing-run <action>        proofread|rewrite|friendly|professional|concise|summary|keypoints|
+//                               list|table|custom:<instruction>
+//   assistant <question>        assistant panel, asks the question
+//   ai-wait <seconds>           runs until every AI request is done (then a few frames)
+// Spotlight: "spotlight; type <question>; key 9; ai-wait 30; shot s.png" (Tab asks Quasar).
 #include "ai.h"
 #include "shell.h"
-#include "capture.h"
-#include "snapshot.h"
 #include <thread>
 
 namespace q {
 
 void AiWritingToolsOpenText(const std::wstring& text, HWND target, RECT anchor);
+void AiWritingToolsRun(const std::wstring& action);
 void AiWritingToolsFor(HWND fg);
 extern HWND g_wtDirect;
 void AiAssistantAsk(const std::wstring& text);
 std::wstring AiRuleDebug(const std::wstring& text);
 std::wstring AiModelCommandDebug(const std::wstring& reply, const std::wstring& user);
-HWND GlowWindow();
 
 static void QuitSoon(int ms) {
     std::thread([ms] {
@@ -54,43 +55,13 @@ static std::wstring ClipText() {
     return r;
 }
 
-static int g_glowKey;
-
-// Headless snapshot: the captured screen with every AI layer that is "shown" in memory on top.
-bool AiHeadlessSnapshot(const std::wstring& path) {
-    std::vector<uint8_t> img;
-    int W = 0, H = 0;
-    if (!capture.readback(img, W, H)) { Log(L"headless snapshot: no capture"); return false; }
-    RECT desk = capture.desktopRect();
-    for (Layer* l : shell.layers) {
-        if (!l->visible()) continue;
-        std::vector<uint8_t> px;
-        if (!RenderLayerPixels(l, px)) continue;
-        int ox = l->x - desk.left, oy = l->y - desk.top;
-        for (int y = 0; y < l->h; ++y) {
-            int dy = oy + y;
-            if (dy < 0 || dy >= H) continue;
-            for (int x = 0; x < l->w; ++x) {
-                int dx = ox + x;
-                if (dx < 0 || dx >= W) continue;
-                const uint8_t* s = px.data() + ((size_t)y * l->w + x) * 4;
-                uint8_t* d = img.data() + ((size_t)dy * W + dx) * 4;
-                float a = s[3] / 255.0f;
-                for (int c = 0; c < 3; ++c) d[c] = (uint8_t)std::clamp(s[c] + d[c] * (1.0f - a), 0.0f, 255.0f);
-            }
-        }
-    }
-    for (size_t i = 3; i < img.size(); i += 4) img[i] = 255;
-    return SavePng(path, img.data(), W, H, W * 4);
-}
-
 static DWORD IdleSeconds() {
     LASTINPUTINFO li{sizeof(li)};
     GetLastInputInfo(&li);
     return (GetTickCount() - li.dwTime) / 1000;
 }
 
-// Developer runs: write the address of a crash to the log (module + offset, look it up in the map file).
+// Developer runs: write the address of a crash to the log (module + offset, look it up in a map file).
 static LONG WINAPI CrashLog(EXCEPTION_POINTERS* ep) {
     void* addr = ep->ExceptionRecord->ExceptionAddress;
     HMODULE mod = nullptr;
@@ -104,64 +75,8 @@ static LONG WINAPI CrashLog(EXCEPTION_POINTERS* ep) {
 
 bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::wstring& opt) {
     g_aiDryRun = true;
-    g_aiHeadless = sc != L"replace-live";
     SetUnhandledExceptionFilter(CrashLog);
     Log(L"ai demo: %s \"%s\" option=%s model=%s", sc.c_str(), text.c_str(), opt.c_str(), AiModel().c_str());
-    RECT m = g.monitor;
-    int cx = (m.left + m.right) / 2, cy = (m.top + m.bottom) / 2;
-
-    if (sc == L"glow") {
-        GlowSet(&g_glowKey, true);
-        After(1500, [m] {
-            HWND gw = GlowWindow();
-            POINT edge{m.left + Si(4), (m.top + m.bottom) / 2};
-            HWND under = WindowFromPoint(edge);
-            Log(L"ai demo glow: window=%p under-edge=%p -> %s", gw, under, (gw && under != gw) ? L"click-through ok" : L"NOT click-through");
-            LONG ex = gw ? GetWindowLongW(gw, GWL_EXSTYLE) : 0;
-            Log(L"ai demo glow: visible=%d exstyle=%08X", gw ? IsWindowVisible(gw) : 0, ex);
-            if (!g.excludeFromCapture && gw) {
-                // On-screen check (with --no-exclude only): average colour of a thin strip at the left edge.
-                HDC sdc = GetDC(nullptr);
-                long r = 0, gg = 0, b = 0, n = 0;
-                for (int y = m.top + 100; y < m.bottom - 100; y += 37)
-                    for (int x = m.left; x < m.left + Si(6); ++x) {
-                        COLORREF c = GetPixel(sdc, x, y);
-                        r += GetRValue(c); gg += GetGValue(c); b += GetBValue(c); ++n;
-                    }
-                ReleaseDC(nullptr, sdc);
-                if (n) Log(L"ai demo glow: screen edge average rgb %ld %ld %ld", r / n, gg / n, b / n);
-            }
-        });
-        if (opt == L"fade" || text == L"fade") {
-            After(3000, [] { GlowSet(&g_glowKey, false); });
-            After(5500, [] {
-                HWND gw = GlowWindow();
-                Log(L"ai demo glow: after fade visible=%d", gw ? IsWindowVisible(gw) : -1);
-            });
-        }
-        return true;
-    }
-    if (sc == L"writing") {
-        g_wtDemo.autoAction = opt;
-        RECT anchor{cx - Si(180), cy - Si(260), cx - Si(179), cy - Si(240)};
-        After(200, [text, anchor] { AiWritingToolsOpenText(text, nullptr, anchor); });
-        return true;
-    }
-    if (sc == L"assistant") {
-        After(300, [text] { AiAssistantAsk(text.empty() ? std::wstring(L"Hallo! Wer bist du?") : text); });
-        return true;
-    }
-    if (sc == L"spotlight") {
-        After(200, [] { ToggleSpotlight(); });
-        After(700, [text, opt] {
-            HWND sp = FindWindowW(L"QuasarOSLayer", L"QuasarOS Spotlight");
-            if (!sp) { Log(L"ai demo spotlight: window not found"); return; }
-            for (wchar_t c : text) SendMessageW(sp, WM_CHAR, c, 0);
-            if (opt == L"tab") SendMessageW(sp, WM_KEYDOWN, VK_TAB, 0);
-            if (opt == L"enter") SendMessageW(sp, WM_KEYDOWN, VK_RETURN, 0);
-        });
-        return true;
-    }
     if (sc == L"summarize") {
         AiSummarize(text, [](std::wstring s) {
             Log(L"ai demo summary: %s", s.empty() ? L"(none)" : s.c_str());
@@ -252,6 +167,12 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
         return true;
     }
     if (sc == L"replace") {
+        // Uses the real clipboard (saved and restored): only when nobody used the PC for 10 minutes.
+        if (IdleSeconds() < 600) {
+            Log(L"ai demo replace: skipped, the PC is in use (idle %u s)", IdleSeconds());
+            QuitSoon(100);
+            return true;
+        }
         // Hidden window with a text field: never shown, gets WM_COPY / WM_PASTE.
         HWND host = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"QuasarOS AI hidden test", WS_POPUP, 0, 0, 400, 200, nullptr, nullptr, g.inst, nullptr);
         HWND edit = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | ES_MULTILINE, 0, 0, 400, 200, host, nullptr, g.inst, nullptr);
@@ -272,113 +193,57 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
         After(300, [host] { AiWritingToolsFor(host); });
         return true;
     }
-    if (sc == L"replace-live") {
-        if (IdleSeconds() < 300) {
-            Log(L"ai demo replace-live: skipped, the PC is in use (idle %u s)", IdleSeconds());
-            QuitSoon(100);
-            return true;
-        }
-        wchar_t exe[MAX_PATH];
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --ai-testpad \"" + text + L"\"";
-        STARTUPINFOW si{sizeof(si)};
-        PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-            Log(L"ai demo replace: testpad did not start %u", GetLastError());
-            QuitSoon(100);
-            return true;
-        }
-        CloseHandle(pi.hThread);
-        DWORD padPid = pi.dwProcessId;
-        HANDLE padProc = pi.hProcess;
-        std::wstring action = opt.empty() ? L"proofread" : opt;
-        std::thread([padPid, padProc, action] {
-            HWND pad = nullptr;
-            for (int i = 0; i < 100 && !pad; ++i) {
-                Sleep(50);
-                HWND h = FindWindowW(L"QuasarOSTestpad", nullptr);
-                DWORD pid = 0;
-                if (h) GetWindowThreadProcessId(h, &pid);
-                if (h && pid == padPid) pad = h;
-            }
-            if (!pad) { Log(L"ai demo replace: testpad window not found"); QuitSoon(100); return; }
-            std::wstring before = ClipText();
-            PostToMain([pad, padProc, action, before] {
-                apps::ForceForeground(pad);
-                g_wtDemo.autoAction = action;
-                g_wtDemo.autoReplace = true;
-                g_wtDemo.afterReplace = [pad, padProc, before](bool ok) {
-                    std::thread([pad, padProc, before, ok] {
-                        Sleep(1200);
-                        HWND edit = FindWindowExW(pad, nullptr, L"EDIT", nullptr);
-                        std::wstring after(16384, L'\0');
-                        LRESULT n = edit ? SendMessageW(edit, WM_GETTEXT, after.size(), (LPARAM)after.data()) : 0;
-                        after.resize((size_t)std::max<LRESULT>(0, n));
-                        Log(L"ai demo replace: pasted=%d testpad now: %s", ok, after.c_str());
-                        std::wstring clip = ClipText();
-                        Log(L"ai demo replace: clipboard restored: %s", clip == before ? L"yes" : L"NO");
-                        PostMessageW(pad, WM_CLOSE, 0, 0);
-                        WaitForSingleObject(padProc, 3000);
-                        CloseHandle(padProc);
-                        PostMessageW(g.mainWnd, WM_Q_QUIT, 0, 0);
-                    }).detach();
-                };
-                After(500, [pad] {
-                    Log(L"ai demo replace: foreground is testpad: %s", GetForegroundWindow() == pad ? L"yes" : L"no");
-                    AiWritingTools();   // the real Ctrl+Alt+W path
-                });
-            });
-        }).detach();
-        return true;
-    }
     Log(L"ai demo: unknown scenario %s", sc.c_str());
     return false;
 }
 
-// ---- Test window: a plain text field in its own process ---------------------------------------
-static LRESULT CALLBACK PadProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_SIZE: {
-        HWND e = FindWindowExW(h, nullptr, L"EDIT", nullptr);
-        if (e) MoveWindow(e, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+// ---- Offscreen test script commands (--headless) -------------------------------------------------
+// In headless mode the main window has no handler for PostToMain: run those calls here.
+static WNDPROC g_prevMainProc = nullptr;
+static LRESULT CALLBACK HeadlessMainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_Q_CALL) {
+        auto* f = (std::function<void()>*)lp;
+        if (f) { (*f)(); delete f; }
         return 0;
     }
-    case WM_SETFOCUS: {
-        HWND e = FindWindowExW(h, nullptr, L"EDIT", nullptr);
-        if (e) SetFocus(e);
-        return 0;
-    }
-    case WM_DESTROY: PostQuitMessage(0); return 0;
-    }
-    return DefWindowProcW(h, msg, wp, lp);
+    return CallWindowProcW(g_prevMainProc, h, msg, wp, lp);
 }
 
-int AiTestpadMain(const std::wstring& text) {
-    WNDCLASSEXW wc{sizeof(wc)};
-    wc.lpfnWndProc = PadProc;
-    wc.hInstance = g.inst;
-    wc.lpszClassName = L"QuasarOSTestpad";
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    RegisterClassExW(&wc);
+static int g_glowKey;
+
+bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails) {
+    static const wchar_t* ops[] = {L"glow", L"writing", L"writing-run", L"assistant", L"ai-wait"};
+    if (std::find_if(std::begin(ops), std::end(ops), [&](const wchar_t* o) { return op == o; }) == std::end(ops)) return false;
+    g_aiDryRun = true;   // headless tests never open apps or change Windows settings
+    if (!g_prevMainProc && g.mainWnd)
+        g_prevMainProc = (WNDPROC)SetWindowLongPtrW(g.mainWnd, GWLP_WNDPROC, (LONG_PTR)HeadlessMainProc);
     RECT m = g.monitor;
-    int W = Si(560), H = Si(260);
-    HWND w = CreateWindowExW(0, wc.lpszClassName, L"QuasarOS AI Testpad", WS_OVERLAPPEDWINDOW, m.left + Si(120), m.top + Si(160), W, H,
-                             nullptr, nullptr, g.inst, nullptr);
-    HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL, 0, 0, W, H,
-                             w, nullptr, g.inst, nullptr);
-    HFONT f = CreateFontW(-Si(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    SendMessageW(e, WM_SETFONT, (WPARAM)f, TRUE);
-    ShowWindow(w, SW_SHOW);
-    SetForegroundWindow(w);
-    SetFocus(e);
-    SendMessageW(e, EM_SETSEL, 0, -1);
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    int cx = (m.left + m.right) / 2, cy = (m.top + m.bottom) / 2;
+    if (op == L"glow") GlowSet(&g_glowKey, rest != L"off");
+    else if (op == L"writing") {
+        RECT anchor{cx - Si(180), cy - Si(240), cx - Si(179), cy - Si(220)};
+        AiWritingToolsOpenText(rest, nullptr, anchor);
     }
-    return 0;
+    else if (op == L"writing-run") AiWritingToolsRun(rest);
+    else if (op == L"assistant") AiAssistantAsk(rest);
+    else if (op == L"ai-wait") {
+        double maxS = rest.empty() ? 30.0 : _wtof(rest.c_str());
+        double t0 = NowSeconds(), idleSince = -1;
+        for (;;) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            auto copy = shell.layers;
+            for (Layer* l : copy) l->update(1.0f / 60.0f);
+            double now = NowSeconds();
+            if (AiBusyCount() == 0) { if (idleSince < 0) idleSince = now; }
+            else idleSince = -1;
+            if (idleSince >= 0 && now - idleSince > 0.5) break;   // a few frames for the springs
+            if (now - t0 > maxS) { Log(L"headless: ai-wait timed out after %.0f s", maxS); ++fails; break; }
+            Sleep(16);
+        }
+        Log(L"headless: ai-wait %.1f s", NowSeconds() - t0);
+    }
+    return true;
 }
 
 } // namespace q

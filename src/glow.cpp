@@ -49,7 +49,21 @@ float4 ps(VO i) : SV_Target {
 }
 )";
 
-class GlowLayer : public AiLayer {
+// The glow window is layered (click-through). On a layered window ValidateRect, which the shared
+// Layer window procedure uses for WM_PAINT, leaves the update region set and WM_PAINT never stops
+// coming (the message loop spun at 100 %). BeginPaint/EndPaint clears it.
+static WNDPROC g_glowBaseProc = nullptr;
+static LRESULT CALLBACK GlowWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_PAINT) {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    return CallWindowProcW(g_glowBaseProc, h, m, w, l);
+}
+
+class GlowLayer : public Layer {
 public:
     std::set<const void*> owners;
     Spring fade;
@@ -71,6 +85,7 @@ public:
         LONG ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
         SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT);
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        g_glowBaseProc = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)GlowWndProc);
         RECT m = g.monitor;
         setBounds(m.left, m.top, m.right - m.left, m.bottom - m.top);
         fade.stiffness = 60;
@@ -160,7 +175,7 @@ public:
             setBounds(m.left, m.top, m.right - m.left, m.bottom - m.top);
             fade.snap(0);
             fade.target = 1;
-            aiShow(true, false);
+            show(true, false);
         }
         invalidate();
     }
@@ -170,7 +185,7 @@ public:
     void update(float dt) override {
         if (!visible()) return;
         fade.step(dt);
-        if (owners.empty() && fade.x < 0.01f) { aiShow(false, false); return; }
+        if (owners.empty() && fade.x < 0.01f) { show(false); return; }
         renderGlow(std::clamp(fade.x, 0.0f, 1.0f));
     }
     void draw(ID2D1DeviceContext* dc) override {

@@ -64,6 +64,14 @@ public:
     }
     void toggle() {
         if (open) { close(nullptr); return; }
+        if (!wins.empty()) {
+            // Still flying back: just turn around (the thumbnails are still registered).
+            open = true;
+            pick = nullptr;
+            t.target = 1;
+            apps::ForceForeground(hwnd);
+            return;
+        }
         wins.clear();
         for (auto& wi : apps::Windows()) {
             if (wi.minimized) continue;

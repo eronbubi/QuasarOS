@@ -2,7 +2,7 @@
 // Writing Tools (Ctrl+Alt+W), the assistant (press Ctrl twice), "Ask Quasar" in Spotlight and
 // the rainbow edge glow while the model works. Everything runs on this computer.
 #pragma once
-#include "layer.h"
+#include "gfx.h"
 #include <atomic>
 
 namespace q {
@@ -85,19 +85,8 @@ extern std::function<void(int seconds, const std::wstring& label)> AiTimerHook;
 
 // Developer mode: no actions are executed, they are only written to the log.
 extern bool g_aiDryRun;
-// Developer mode: AI layers are drawn in memory only (no window on screen, no focus change).
-extern bool g_aiHeadless;
-
-// Base of the AI panels: shows itself on screen, or only in memory in headless mode.
-class AiLayer : public Layer {
-public:
-    void aiShow(bool on, bool activate) {
-        if (!g_aiHeadless) { show(on, activate); return; }
-        visible_ = on;
-        dirty_ = true;
-    }
-};
-bool AiHeadlessSnapshot(const std::wstring& pngPath);
+// Number of chat requests that are still running.
+int AiBusyCount();
 
 // ---- Spotlight answer view ------------------------------------------------------------
 bool AiLooksLikeQuestion(const std::wstring& q);
@@ -164,8 +153,9 @@ struct AiWtDemo {
 };
 extern AiWtDemo g_wtDemo;
 
-// Developer scenarios (--ai-demo ...). Returns false if the scenario is unknown.
+// Developer scenarios without any window (--ai-demo ...). Returns false if the scenario is unknown.
 bool AiDemoStart(const std::wstring& scenario, const std::wstring& text, const std::wstring& option);
-int AiTestpadMain(const std::wstring& text);   // --ai-testpad: plain text window for tests
+// AI commands of the offscreen test script (--headless, headless.cpp). Returns false if op is not one.
+bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails);
 
 } // namespace q

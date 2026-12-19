@@ -278,7 +278,7 @@ static std::wstring CleanResult(std::wstring s, int action) {
 // ---- The panel --------------------------------------------------------------------------
 AiWtDemo g_wtDemo;
 
-class WritingTools : public AiLayer {
+class WritingTools : public Layer {
 public:
     enum Mode { Menu, Result, Hint };
     Mode mode = Menu;
@@ -370,11 +370,9 @@ public:
         updateRegion();
         open = true;
         openedAt = NowSeconds();
-        aiShow(true, !g_aiDryRun);   // developer demos never take the focus
-        if (!g_aiDryRun) {
-            apps::ForceForeground(hwnd);
-            SetFocus(hwnd);
-        }
+        show(true, true);
+        apps::ForceForeground(hwnd);
+        if (!g.headless) SetFocus(hwnd);
         SetTimer(hwnd, 1, 530, nullptr);
         if (mode == Hint) SetTimer(hwnd, 2, 2600, nullptr);
         invalidate();
@@ -392,7 +390,7 @@ public:
         cancelRequest();
         KillTimer(hwnd, 1);
         KillTimer(hwnd, 2);
-        aiShow(false, false);
+        show(false);
     }
 
     void cancelRequest() {
@@ -748,7 +746,7 @@ public:
         if (field.onChar(c)) invalidate();
     }
     void onActivate(bool active) override {
-        if (!active && open && NowSeconds() - openedAt > 0.4 && !g_aiDryRun) close();   // demos stay open
+        if (!active && open && NowSeconds() - openedAt > 0.4) close();
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
         if (msg != WM_TIMER) return 0;
@@ -770,6 +768,14 @@ static WritingTools* Wt() {
 // Opens the panel for text that is already known (developer demo, other modules).
 void AiWritingToolsOpenText(const std::wstring& text, HWND target, RECT anchor) {
     Wt()->openAt(text, target, anchor, !AiTrim(text).empty());
+}
+
+// Runs an action on the open panel (developer tests): an action id or "custom:<instruction>".
+void AiWritingToolsRun(const std::wstring& a) {
+    if (!g_wt || !g_wt->open) return;
+    for (int i = 0; i <= WA_CUSTOM; ++i)
+        if (a == kActions[i].id) { g_wt->run(i); return; }
+    if (a.rfind(L"custom:", 0) == 0) g_wt->run(WA_CUSTOM, a.substr(7));
 }
 
 bool AiWritingToolsOpen() { return g_wt && g_wt->open; }

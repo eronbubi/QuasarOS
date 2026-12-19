@@ -10,7 +10,8 @@ namespace q {
 
 std::function<void(int, const std::wstring&)> AiTimerHook;
 bool g_aiDryRun = false;
-bool g_aiHeadless = false;
+static std::atomic<int> g_busy{0};
+int AiBusyCount() { return g_busy; }
 
 // ---- Settings ---------------------------------------------------------------------
 bool AiEnabled() { return SettingI(L"aiEnabled", 1) != 0; }
@@ -384,6 +385,7 @@ AiRequestPtr AiChat(std::vector<AiMessage> messages, AiChatOptions opt, std::fun
                     std::function<void(const std::wstring&, const std::wstring&)> onDone) {
     auto req = std::make_shared<AiRequest>();
     auto st = std::make_shared<StreamState>();
+    ++g_busy;
     std::thread([req, st, messages = std::move(messages), opt, onText, onDone] {
         SetThreadDescription(GetCurrentThread(), L"QuasarOS AI chat");
         double t0 = NowSeconds();
@@ -444,6 +446,7 @@ AiRequestPtr AiChat(std::vector<AiMessage> messages, AiChatOptions opt, std::fun
         else if (!werr.empty())
             Log(L"ai: request failed: %s", werr.c_str());
         PostToMain([req, onDone, text, werr] {
+            --g_busy;
             if (onDone) onDone(text, werr);
         });
     }).detach();

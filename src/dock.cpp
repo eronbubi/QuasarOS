@@ -1,5 +1,6 @@
 // QuasarOS - the Dock.
 #include "dock.h"
+#include "windowfx.h"
 
 namespace q {
 
@@ -7,7 +8,7 @@ Dock* dock = nullptr;
 
 static float BarH() { return S(66); }
 static float BottomGap() { return S(6); }
-static float Headroom() { return S(76); }
+static float Headroom() { return S(160); }   // tooltips, bouncing, magnified icons, dragged icons
 static float SepW() { return S(17); }
 static float SidePad() { return S(8); }
 
@@ -17,8 +18,8 @@ bool Dock::init() {
     int H = (int)(BarH() + BottomGap() + Headroom());
     setBounds(m.left, m.bottom - H, m.right - m.left, H);
     tip_.stiffness = 700; tip_.damping = 50;
-    bounce_ = SettingI(L"dockBounce", 1) != 0;
-    dots_ = SettingI(L"dockDots", 1) != 0;
+    mag_.stiffness = 260; mag_.damping = 30;
+    applySettings();
     loadPins();
     refresh();
     show(true);
@@ -28,7 +29,16 @@ bool Dock::init() {
 void Dock::applySettings() {
     bounce_ = SettingI(L"dockBounce", 1) != 0;
     dots_ = SettingI(L"dockDots", 1) != 0;
+    magOn_ = SettingI(L"dockMagnify", 1) != 0;
+    magMax_ = std::clamp(SettingI(L"dockMagnifySize", 165) / 100.0f, 1.0f, 2.2f);
+    layoutItems();
     invalidate();
+}
+
+int Dock::indexOfKey(const std::wstring& key) const {
+    for (int i = 0; i < (int)items_.size(); ++i)
+        if (items_[i].type == tApp && !items_[i].dying && items_[i].app.key == key) return i;
+    return -1;
 }
 
 static const wchar_t* kSettingsKey = L"quasaros.settings";
@@ -157,6 +167,14 @@ void Dock::savePins() {
 }
 
 void Dock::refresh() {
+    // Indexes change below: remember what the mouse was on by key.
+    auto keyAt = [this](int i) -> std::wstring {
+        if (i < 0 || i >= (int)items_.size()) return L"";
+        const Item& it = items_[i];
+        return it.type == tApp ? it.app.key : L"#" + std::to_wstring((int)it.type);
+    };
+    std::wstring hoverKey = keyAt(hover_), pressKey = keyAt(pressed_);
+    std::vector<Item> before = items_;
     auto wins = apps::Windows();
     std::map<std::wstring, bool> running;
     for (auto& wi : wins) running[wi.key] = true;
@@ -216,34 +234,118 @@ void Dock::refresh() {
     Item sep; sep.type = tSep; next.push_back(sep);
     Item dl; dl.type = tDownloads; next.push_back(dl);
     Item tr; tr.type = tTrash; next.push_back(tr);
+    // New apps slide in; apps that went away slide out where they were.
+    for (auto& it : next) {
+        bool known = false;
+        for (auto& b : before) known |= b.type == it.type && (it.type != tApp || b.app.key == it.app.key);
+        it.life.stiffness = 320; it.life.damping = 32;
+        it.dying = false;
+        if (firstRefresh_ || it.type != tApp) it.life.snap(1);
+        else if (!known) it.life.snap(0);
+        it.life.target = 1;
+    }
+    if (!firstRefresh_) {
+        for (int i = 0; i < (int)before.size(); ++i) {
+            const Item& b = before[i];
+            if (b.type != tApp) continue;
+            bool still = false;
+            for (auto& it : next) still |= it.type == tApp && it.app.key == b.app.key;
+            if (still) continue;
+            Item d = b;
+            d.dying = true;
+            d.life.target = 0;
+            int at = std::min(i, (int)next.size() - 3);   // never behind the separator
+            next.insert(next.begin() + std::max(0, at), d);
+        }
+    }
+    firstRefresh_ = false;
     items_ = std::move(next);
+    auto find = [this](const std::wstring& k) -> int {
+        if (k.empty()) return -1;
+        for (int i = 0; i < (int)items_.size(); ++i) {
+            const Item& it = items_[i];
+            if (it.dying) continue;
+            std::wstring ik = it.type == tApp ? it.app.key : L"#" + std::to_wstring((int)it.type);
+            if (ik == k) return i;
+        }
+        return -1;
+    };
+    hover_ = find(hoverKey);
+    pressed_ = find(pressKey);
+    if (hover_ < 0) tip_.target = 0;
     layoutItems();
     invalidate();
 }
 
 void Dock::layoutItems() {
-    float xx = 0;
-    for (auto& it : items_) {
-        it.x = xx;
-        xx += it.type == tSep ? SepW() : tileW();
+    size_t n = items_.size();
+    std::vector<float> base(n), wid(n), sc(n, 1.0f);
+    float total = 0;
+    for (size_t i = 0; i < n; ++i) {
+        float life = std::clamp(items_[i].life.x, 0.0f, 1.0f);
+        base[i] = (items_[i].type == tSep ? SepW() : tileW()) * life;
+        total += base[i];
     }
-    barW_ = xx + 2 * SidePad();
+    // macOS magnification: icons within about three tiles of the pointer grow with a cosine falloff.
+    float m = magOn_ && !dragging_ ? std::clamp(mag_.x, 0.0f, 1.0f) : 0.0f;
+    float R = tileW() * 3.0f;
+    float x = ((float)w - (total + 2 * SidePad())) / 2 + SidePad();
+    float tot2 = 0;
+    for (size_t i = 0; i < n; ++i) {
+        float c = x + base[i] / 2;
+        x += base[i];
+        if (m > 0.001f && mouseX_ >= 0 && items_[i].type != tSep) {
+            float d = std::fabs(mouseX_ - c);
+            if (d < R) sc[i] = 1.0f + (magMax_ - 1.0f) * m * 0.5f * (1.0f + std::cos(3.14159265f * d / R));
+        }
+        wid[i] = base[i] * sc[i];
+        tot2 += wid[i];
+    }
+    barW_ = tot2 + 2 * SidePad();
     float left = ((float)w - barW_) / 2 + SidePad();
-    for (auto& it : items_) it.x += left;
+    for (size_t i = 0; i < n; ++i) {
+        items_[i].x = left;
+        items_[i].lw = wid[i];
+        items_[i].ls = sc[i] * std::clamp(items_[i].life.x, 0.0f, 1.0f);
+        left += wid[i];
+    }
     updateRegion();
+}
+
+bool Dock::iconScreenRect(const std::wstring& key, D2D1_RECT_F& out) const {
+    int i = indexOfKey(key);
+    if (i < 0 && key == L"microsoft.windows.explorer") i = indexOfKey(kFilesKey);
+    if (i < 0) return false;
+    const Item& it = items_[i];
+    float sz = iconSize() * std::max(0.2f, it.ls);
+    float cx = (float)x + it.x + it.lw / 2, bottom = (float)y + iconBottom();
+    out = D2D1::RectF(cx - sz / 2, bottom - sz, cx + sz / 2, bottom);
+    return true;
+}
+
+float Dock::iconBottom() const {
+    D2D1_RECT_F b = barRect();
+    return b.top + (BarH() - iconSize()) / 2 - S(2) + iconSize();
+}
+
+float Dock::extraHeight() const {
+    return magOn_ && mag_.target > 0 ? (magMax_ - 1.0f) * iconSize() : 0.0f;
 }
 
 void Dock::updateRegion() {
     D2D1_RECT_F b = barRect();
     float pad = S(14);
-    std::vector<RegionRect> rr{{D2D1::RectF(b.left - pad, b.top - pad, b.right + pad, (float)h), S(30) + pad}};
+    // While the pointer is in the Dock the region also covers the magnified icons (it changes only
+    // when the magnification starts or ends, not every frame).
+    float extra = extraHeight();
+    std::vector<RegionRect> rr{{D2D1::RectF(b.left - pad, b.top - pad - extra, b.right + pad, (float)h), S(30) + pad}};
+    if (dragging_) rr.push_back({D2D1::RectF(0, 0, (float)w, (float)h), 0});
     if (tip_.x > 0.01f || tip_.target > 0) {
         float tw = MeasureText(tipText_, Font(S(13))).width + S(28);
-        float ty = b.top - S(46);
-        rr.push_back({D2D1::RectF(tipX_ - tw / 2 - pad, ty - pad, tipX_ + tw / 2 + pad, ty + S(30) + pad), S(15) + pad});
+        rr.push_back({D2D1::RectF(tipX_ - tw / 2 - pad, tipY_ - pad, tipX_ + tw / 2 + pad, tipY_ + S(30) + pad), S(15) + pad});
     }
     for (auto& it : items_)
-        if (it.bounceStart > 0) rr.push_back({D2D1::RectF(it.x, b.top - S(30), it.x + tileW(), b.bottom), 0});
+        if (it.bounceStart > 0) rr.push_back({D2D1::RectF(it.x, b.top - S(30), it.x + it.lw, b.bottom), 0});
     setHitRegion(rr);
 }
 
@@ -256,9 +358,9 @@ float Dock::bounceOffset(const Item& it) const {
 }
 
 bool Dock::animating() const {
-    if (!tip_.settled()) return true;
+    if (!tip_.settled() || !mag_.settled() || !puffs_.empty() || dragging_) return true;
     for (auto& it : items_) {
-        if (!it.press.settled()) return true;
+        if (!it.press.settled() || !it.life.settled()) return true;
         if (it.bounceStart > 0) return true;
     }
     return false;
@@ -266,13 +368,34 @@ bool Dock::animating() const {
 
 void Dock::update(float dt) {
     tip_.step(dt);
+    mag_.step(dt);
     double now = NowSeconds();
-    bool regionDirty = false;
+    bool removed = false;
     for (auto& it : items_) {
         it.press.step(dt);
-        if (it.bounceStart > 0 && (now - it.bounceStart > 2.4 || it.running)) { it.bounceStart = 0; regionDirty = true; }
+        it.life.step(dt);
+        if (it.bounceStart > 0 && (now - it.bounceStart > 2.4 || it.running)) it.bounceStart = 0;
     }
-    if (regionDirty || !tip_.settled()) updateRegion();
+    // Items that slid out are gone now.
+    for (size_t i = 0; i < items_.size();) {
+        if (items_[i].dying && items_[i].life.x < 0.02f) {
+            items_.erase(items_.begin() + i);
+            if (hover_ > (int)i) --hover_; else if (hover_ == (int)i) hover_ = -1;
+            if (pressed_ > (int)i) --pressed_; else if (pressed_ == (int)i) pressed_ = -1;
+            removed = true;
+        } else ++i;
+    }
+    puffs_.erase(std::remove_if(puffs_.begin(), puffs_.end(), [now](const Puff& p) { return now - p.t0 > 0.5; }), puffs_.end());
+    layoutItems();
+    if (hover_ >= 0 && hover_ < (int)items_.size()) {
+        const Item& it = items_[hover_];
+        tipX_ = it.x + it.lw / 2;
+        float top = iconBottom() - iconSize() * it.ls;
+        tipY_ = std::min(barRect().top - S(46), top - S(40));
+    }
+    if (removed || !tip_.settled()) updateRegion();
+    if (!animating()) return;
+    invalidate();
 }
 
 void Dock::glassShapes(std::vector<GlassShape>& out) {
@@ -283,8 +406,9 @@ void Dock::glassShapes(std::vector<GlassShape>& out) {
     out.push_back(s);
     if (tip_.x > 0.01f) {
         float tw = MeasureText(tipText_, Font(S(13))).width + S(28);
-        float ty = barRect().top - S(46);
+        float ty = tipY_;
         GlassShape t;
+        t.noClamp = true;   // the tooltip sits above the Dock band: it shows what is really behind it
         t.rect = D2D1::RectF(tipX_ - tw / 2, ty, tipX_ + tw / 2, ty + S(30));
         t.radius = S(15);
         t.opacity = std::clamp(tip_.x, 0.0f, 1.0f);
@@ -297,61 +421,101 @@ void Dock::glassShapes(std::vector<GlassShape>& out) {
 
 void Dock::draw(ID2D1DeviceContext* dc) {
     D2D1_RECT_F b = barRect();
-    float isz = iconSize();
     D2D1_COLOR_F dotC = g.dark ? Rgba(1, 1, 1, 0.7f) : Rgba(0, 0, 0, 0.55f);
-    for (int i = 0; i < (int)items_.size(); ++i) {
-        auto& it = items_[i];
-        if (it.type == tSep) {
-            float cx = it.x + SepW() / 2;
-            dc->FillRectangle(D2D1::RectF(cx - S(0.5f), b.top + S(12), cx + S(0.5f), b.bottom - S(12)),
-                              Brush(dc, g.dark ? Rgba(1, 1, 1, 0.22f) : Rgba(0, 0, 0, 0.16f)));
-            continue;
-        }
-        float ix = it.x + (tileW() - isz) / 2;
-        float iy = b.top + (BarH() - isz) / 2 - S(2) + bounceOffset(it);
-        D2D1_RECT_F ir = RectF(ix, iy, isz, isz);
+    float base = iconBottom();
+    auto drawIcon = [&](const Item& it, const D2D1_RECT_F& ir, float alpha) {
         switch (it.type) {
         case tApp:
             if (it.app.key == kSettingsKey) DrawSettingsIcon(dc, ir);
             else if (it.app.key == kFilesKey) DrawFilesIcon(dc, ir);
-            else DrawAppIcon(dc, it.app.iconPath, ir);
+            else DrawAppIcon(dc, it.app.iconPath, ir, alpha);
             break;
         case tApps: glyph::AppsGrid(dc, ir); break;
         case tDownloads: {
             PWSTR p = nullptr;
             std::wstring path;
             if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &p))) { path = p; CoTaskMemFree(p); }
-            DrawAppIcon(dc, path, ir);
+            DrawAppIcon(dc, path, ir, alpha);
             break;
         }
-        case tTrash: DrawAppIcon(dc, L"::{645FF040-5081-101B-9F08-00AA002F954E}", ir); break;
+        case tTrash: DrawAppIcon(dc, L"::{645FF040-5081-101B-9F08-00AA002F954E}", ir, alpha); break;
         default: break;
         }
-        if (it.press.x > 0.01f) {
-            float body = isz * 0.86f;
-            FillSquircle(dc, RectF(ix + (isz - body) / 2, iy + (isz - body) / 2, body, body), body * 0.225f,
-                         Rgba(0, 0, 0, 0.28f * it.press.x));
+    };
+    for (int i = 0; i < (int)items_.size(); ++i) {
+        auto& it = items_[i];
+        if (it.type == tSep) {
+            float cx = it.x + it.lw / 2;
+            dc->FillRectangle(D2D1::RectF(cx - S(0.5f), b.top + S(12), cx + S(0.5f), b.bottom - S(12)),
+                              Brush(dc, g.dark ? Rgba(1, 1, 1, 0.22f) : Rgba(0, 0, 0, 0.16f)));
+            continue;
         }
-        if (it.running && dots_) {
-            float cx = it.x + tileW() / 2;
+        if (it.ls < 0.02f) continue;
+        if (dragging_ && it.type == tApp && it.app.key == dragKey_ && !it.dying) continue;   // follows the pointer
+        float sz = iconSize() * it.ls;
+        float cx = it.x + it.lw / 2;
+        float bottom = base + bounceOffset(it);
+        D2D1_RECT_F ir = D2D1::RectF(cx - sz / 2, bottom - sz, cx + sz / 2, bottom);
+        // Pressed icons darken a little (drawn with less opacity over the glass).
+        float alpha = std::clamp(it.life.x, 0.0f, 1.0f) * (1.0f - 0.35f * std::clamp(it.press.x, 0.0f, 1.0f));
+        drawIcon(it, ir, alpha);
+        if (it.running && dots_ && !it.dying)
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, b.bottom - S(4.5f)), S(2), S(2)), Brush(dc, dotC));
+    }
+    if (dragging_) {
+        int di = indexOfKey(dragKey_);
+        if (di >= 0) {
+            float sz = iconSize();
+            D2D1_RECT_F ir = D2D1::RectF(dragX_ - sz / 2, dragY_ - sz / 2, dragX_ + sz / 2, dragY_ + sz / 2);
+            drawIcon(items_[di], ir, dragOut_ ? 0.75f : 0.95f);
+            if (dragOut_) {
+                const wchar_t* lbl = T(L"Entfernen", L"Remove");
+                float tw = MeasureText(lbl, Font(S(12), Weight::Semibold)).width + S(16);
+                D2D1_RECT_F lr = D2D1::RectF(dragX_ - tw / 2, ir.top - S(26), dragX_ + tw / 2, ir.top - S(6));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(lr, S(10), S(10)), Brush(dc, Rgba(0, 0, 0, 0.55f)));
+                DrawText(dc, lbl, Font(S(12), Weight::Semibold, true), lr, Rgba(1, 1, 1, 0.95f));
+            }
         }
     }
+    for (auto& p : puffs_) drawPuff(dc, p);
     if (tip_.x > 0.01f) {
         float a = std::clamp(tip_.x, 0.0f, 1.0f);
         float tw = MeasureText(tipText_, Font(S(13))).width + S(28);
-        float ty = b.top - S(46);
-        DrawText(dc, tipText_, Font(S(13), Weight::Regular, true), D2D1::RectF(tipX_ - tw / 2, ty, tipX_ + tw / 2, ty + S(30)),
+        DrawText(dc, tipText_, Font(S(13), Weight::Regular, true), D2D1::RectF(tipX_ - tw / 2, tipY_, tipX_ + tw / 2, tipY_ + S(30)),
                  g.dark ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.85f * a));
     }
 }
 
+// The macOS "poof": a small white cloud that grows and fades where an icon was let go.
+void Dock::drawPuff(ID2D1DeviceContext* dc, const Puff& p) const {
+    float t = (float)std::clamp((NowSeconds() - p.t0) / 0.45, 0.0, 1.0);
+    float R = S(26);
+    float a = std::pow(1.0f - t, 1.4f);
+    auto puff = [&](float ox, float oy, float r) {
+        D2D1_ELLIPSE e = D2D1::Ellipse(D2D1::Point2F(p.x + ox, p.y + oy), r, r);
+        dc->FillEllipse(e, Brush(dc, Rgba(1, 1, 1, 0.92f * a)));
+        dc->DrawEllipse(e, Brush(dc, Rgba(0.45f, 0.45f, 0.5f, 0.45f * a)), S(1.2f));
+    };
+    for (int k = 0; k < 7; ++k) {
+        float ang = k * 0.8975979f + 0.3f;
+        float dist = R * (0.25f + 0.75f * t);
+        puff(std::cos(ang) * dist, std::sin(ang) * dist * 0.8f, R * (0.30f + 0.32f * t) * (k % 2 ? 0.85f : 1.0f));
+    }
+    puff(0, 0, R * (0.45f + 0.25f * t));
+}
+
 int Dock::itemAt(float mx, float my) const {
     D2D1_RECT_F b = barRect();
-    if (my < b.top - S(4) || my > (float)h) return -1;
+    if (my < b.top - S(4) - extraHeight() || my > (float)h) return -1;
     for (int i = 0; i < (int)items_.size(); ++i) {
-        float wdt = items_[i].type == tSep ? SepW() : tileW();
-        if (mx >= items_[i].x && mx < items_[i].x + wdt) return items_[i].type == tSep ? -1 : i;
+        const Item& it = items_[i];
+        if (it.dying || it.type == tSep) continue;
+        if (mx >= it.x && mx < it.x + it.lw) {
+            // Above the bar only the (magnified) icon itself counts.
+            float top = iconBottom() - iconSize() * it.ls;
+            if (my < b.top - S(4) && my < top) return -1;
+            return i;
+        }
     }
     return -1;
 }
@@ -366,25 +530,70 @@ static std::wstring ItemName(int type, const AppEntry& a) {
 }
 
 void Dock::onMouseMove(float mx, float my) {
+    D2D1_RECT_F b = barRect();
+    if (dragging_) {
+        dragX_ = mx; dragY_ = my;
+        bool out = my < b.top - S(70);
+        if (out != dragOut_) {
+            dragOut_ = out;
+            int di = indexOfKey(dragKey_);
+            if (di >= 0) items_[di].life.target = out ? 0.0f : 1.0f;   // the gap closes while it is out
+        }
+        invalidate();
+        return;
+    }
+    // Start dragging a pinned app after a few pixels.
+    if (pressed_ >= 0 && pressed_ < (int)items_.size()) {
+        const Item& pi = items_[pressed_];
+        if (pi.type == tApp && pi.pinned && pi.app.key != kSettingsKey && std::hypot(mx - downX_, my - downY_) > S(8)) {
+            dragging_ = true;
+            dragOut_ = false;
+            dragKey_ = pi.app.key;
+            dragX_ = mx; dragY_ = my;
+            items_[pressed_].press.target = 0;
+            tip_.target = 0;
+            hover_ = -1;
+            mag_.target = 0;
+            if (!g.headless) SetCapture(hwnd);
+            updateRegion();
+            invalidate();
+            return;
+        }
+    }
+    mouseX_ = mx;
+    if (mag_.target < 1 && magOn_) { mag_.target = 1; updateRegion(); }
+    invalidate();
     int i = itemAt(mx, my);
     if (i != hover_) {
         hover_ = i;
         if (i >= 0 && !menu_.isOpen()) {
             tipText_ = ItemName(items_[i].type, items_[i].app);
-            tipX_ = items_[i].x + tileW() / 2;
             tip_.target = 1;
         } else {
             tip_.target = 0;
         }
         updateRegion();
-        invalidate();
     }
 }
 
 void Dock::onMouseLeave() {
+    if (dragging_) return;   // the pointer is captured while dragging
     hover_ = -1;
     tip_.target = 0;
-    if (pressed_ >= 0) { items_[pressed_].press.target = 0; pressed_ = -1; }
+    mag_.target = 0;
+    if (pressed_ >= 0 && pressed_ < (int)items_.size()) items_[pressed_].press.target = 0;
+    pressed_ = -1;
+    updateRegion();
+    invalidate();
+}
+
+void Dock::onCaptureLost() {
+    if (!dragging_) return;
+    dragging_ = false;
+    int di = indexOfKey(dragKey_);
+    if (di >= 0) items_[di].life.target = 1;
+    dragKey_.clear();
+    updateRegion();
     invalidate();
 }
 
@@ -393,6 +602,7 @@ void Dock::onMouseDown(float mx, float my, int button) {
     if (i < 0) return;
     if (button == 0) {
         pressed_ = i;
+        downX_ = mx; downY_ = my;
         items_[i].press.stiffness = 900; items_[i].press.damping = 55;
         items_[i].press.target = 1;
         invalidate();
@@ -400,22 +610,59 @@ void Dock::onMouseDown(float mx, float my, int button) {
 }
 
 void Dock::onMouseUp(float mx, float my, int button) {
+    if (dragging_) {
+        dragging_ = false;
+        ReleaseCapture();
+        std::wstring key = dragKey_;
+        dragKey_.clear();
+        pressed_ = -1;
+        if (dragOut_) {
+            // Let go above the Dock: the app is no longer kept in the Dock.
+            std::wstring pinKey = key == kFilesKey ? std::wstring(L"microsoft.windows.explorer") : key;
+            auto f = std::find_if(pins_.begin(), pins_.end(), [&](const AppEntry& p) { return p.key == pinKey; });
+            if (f != pins_.end()) pins_.erase(f);
+            savePins();
+            puffs_.push_back({mx, my, NowSeconds()});
+            PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+            refresh();
+        } else {
+            int di = indexOfKey(key);
+            if (di >= 0) items_[di].life.target = 1;
+        }
+        dragOut_ = false;
+        updateRegion();
+        invalidate();
+        return;
+    }
     int i = itemAt(mx, my);
-    if (pressed_ >= 0) { items_[pressed_].press.target = 0; }
+    if (pressed_ >= 0 && pressed_ < (int)items_.size()) items_[pressed_].press.target = 0;
     int was = pressed_;
     pressed_ = -1;
     if (i < 0) return;
     if (button == 1) { contextMenu(i); return; }
     if (i != was) return;
     tip_.target = 0;
-    auto& it = items_[i];
+    // Copy what is needed: launching can pump messages and rebuild items_.
+    Item it = items_[i];
     switch (it.type) {
     case tApp:
         if (it.app.key == kSettingsKey) OpenSettings();
-        else if (it.running) apps::ActivateApp(it.app.key);
-        else {
+        else if (it.running) {
+            // All windows minimised: the last one comes back out of the Dock (Genie).
+            HWND visible = nullptr, minimized = nullptr;
+            for (auto& w : apps::Windows()) {
+                if (w.key != it.app.key) continue;
+                if (w.minimized) { if (!minimized) minimized = w.hwnd; }
+                else if (!visible) visible = w.hwnd;
+            }
+            if (!visible && minimized && fx::GenieRestore(minimized)) break;
+            apps::ActivateApp(it.app.key);
+        } else {
+            D2D1_RECT_F ir{};
+            if (iconScreenRect(it.app.key, ir)) fx::ExpectLaunch(it.app.key, ir);
             apps::Launch(it.app);
-            if (bounce_) { it.bounceStart = NowSeconds(); updateRegion(); }
+            int j = indexOfKey(it.app.key);
+            if (bounce_ && j >= 0) { items_[j].bounceStart = NowSeconds(); updateRegion(); }
         }
         break;
     case tApps: ToggleApps(); break;
@@ -494,7 +741,10 @@ void Dock::contextMenu(int i) {
             m.push_back(all);
             MenuItem hide;
             hide.text = T(L"Ausblenden", L"Hide");
-            hide.action = [key = app.key] { for (auto& w : apps::Windows()) if (w.key == key) ShowWindow(w.hwnd, SW_MINIMIZE); };
+            hide.action = [key = app.key] {
+                for (auto& w : apps::Windows())
+                    if (w.key == key && !w.minimized && !fx::GenieMinimize(w.hwnd)) ShowWindow(w.hwnd, SW_MINIMIZE);
+            };
             m.push_back(hide);
             MenuItem quit;
             quit.text = T(L"Beenden", L"Quit");
@@ -536,7 +786,7 @@ void Dock::contextMenu(int i) {
     }
     if (m.empty()) return;
     // Open above the icon, horizontally centred on it.
-    float cx = it.x + tileW() / 2;
+    float cx = it.x + it.lw / 2;
     D2D1_RECT_F b = barRect();
     float mh = 0;
     for (auto& mi : m) mh += mi.separator ? S(11) : S(24);

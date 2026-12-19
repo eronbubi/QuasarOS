@@ -12,31 +12,52 @@ static std::atomic<bool> g_run{false};
 
 void HangBeat() { g_beat = NowSeconds(); }
 
-// The UI thread is suspended only for the few microseconds it takes to copy its return
-// addresses. Frames are logged as module+offset: loading debug symbols here once held the
-// loader lock for 20+ seconds while the graphics driver was loading at sign-in.
+// The UI thread is suspended only to read its registers and copy the top of its stack. Walking the
+// frames needs ntdll's function tables, whose locks the frozen thread might hold, so the walk
+// runs on the copy after the thread is running again. Frames are logged as module+offset.
 static void DumpStack() {
     DWORD64 pcs[40];
     int n = 0;
+    static const size_t kCopy = 64 * 1024;
+    static std::vector<uint8_t> stackCopy(kCopy);
     if (SuspendThread(g_uiThread) == (DWORD)-1) return;
     CONTEXT ctx{};
     ctx.ContextFlags = CONTEXT_FULL;
-    if (GetThreadContext(g_uiThread, &ctx)) {
-        for (; n < 40 && ctx.Rip; ++n) {
+    bool haveCtx = GetThreadContext(g_uiThread, &ctx) != 0;
+    size_t copied = 0;
+    DWORD64 stackBase = haveCtx ? ctx.Rsp : 0;
+    if (haveCtx) {
+        // Copy up to 64 KB of the stack from Rsp upwards (within its committed region).
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery((LPCVOID)ctx.Rsp, &mbi, sizeof(mbi))) {
+            size_t avail = (size_t)((uint8_t*)mbi.BaseAddress + mbi.RegionSize - (uint8_t*)ctx.Rsp);
+            copied = std::min(avail, kCopy);
+            memcpy(stackCopy.data(), (const void*)ctx.Rsp, copied);
+        }
+    }
+    ResumeThread(g_uiThread);
+    if (haveCtx && copied) {
+        // Unwind against the copy: stack addresses are translated into it.
+        DWORD64 delta = (DWORD64)stackCopy.data() - stackBase;
+        auto toCopy = [&](DWORD64 a) { return (a >= stackBase && a < stackBase + copied) ? a + delta : a; };
+        auto inCopy = [&](DWORD64 a) { return a >= (DWORD64)stackCopy.data() && a + 8 <= (DWORD64)stackCopy.data() + copied; };
+        ctx.Rsp = toCopy(ctx.Rsp);
+        for (; n < 40 && ctx.Rip && inCopy(ctx.Rsp); ++n) {
             pcs[n] = ctx.Rip;
+            ctx.Rbp = toCopy(ctx.Rbp);
             DWORD64 base = 0;
             PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(ctx.Rip, &base, nullptr);
             if (fe) {
                 PVOID handler = nullptr;
                 DWORD64 frame = 0;
                 RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, fe, &ctx, &handler, &frame, nullptr);
+                ctx.Rsp = toCopy(ctx.Rsp);
             } else {
                 ctx.Rip = *(DWORD64*)ctx.Rsp;   // leaf function
                 ctx.Rsp += 8;
             }
         }
     }
-    ResumeThread(g_uiThread);
     for (int i = 0; i < n; ++i) {
         HMODULE m = nullptr;
         wchar_t name[MAX_PATH] = L"?";

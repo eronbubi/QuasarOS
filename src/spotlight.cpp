@@ -12,15 +12,36 @@ namespace q {
 struct Calc {
     const wchar_t* p;
     bool ok = true;
+    int depth = 0;
     void ws() { while (*p == L' ') ++p; }
     double num() {
         ws();
+        if (++depth > 64) { ok = false; return 0; }   // pasted "((((..." must not overflow the stack
+        struct Leave { int& d; ~Leave() { --d; } } leave{depth};
         if (*p == L'(') { ++p; double v = expr(); ws(); if (*p == L')') ++p; else ok = false; return v; }
         if (*p == L'-') { ++p; return -factor(); }
         if (*p == L'+') { ++p; return factor(); }
+        std::wstring raw;
+        while (iswdigit(*p) || *p == L'.' || *p == L',') { raw += *p; ++p; }
+        if (raw.empty()) { ok = false; return 0; }
+        // One separator is the decimal point ("1,5" or "1.5"). Several are thousands groups
+        // ("1.000.000" or "1,000,000"), valid only in groups of three digits.
+        size_t seps = std::count_if(raw.begin(), raw.end(), [](wchar_t c) { return c == L'.' || c == L','; });
         std::wstring s;
-        while (iswdigit(*p) || *p == L'.' || *p == L',') { s += (*p == L',') ? L'.' : *p; ++p; }
-        if (s.empty()) { ok = false; return 0; }
+        if (seps <= 1) {
+            for (wchar_t c : raw) s += c == L',' ? L'.' : c;
+        } else {
+            size_t first = raw.find_first_of(L".,");
+            if (first == 0 || first > 3) { ok = false; return 0; }
+            size_t run = 0;
+            for (size_t i = first + 1; i <= raw.size(); ++i) {
+                if (i == raw.size() || raw[i] == L'.' || raw[i] == L',') {
+                    if (run != 3) { ok = false; return 0; }
+                    run = 0;
+                } else ++run;
+            }
+            for (wchar_t c : raw) if (iswdigit(c)) s += c;
+        }
         return _wtof(s.c_str());
     }
     double factor() {
@@ -89,7 +110,11 @@ static void ScanDir(const std::wstring& dir, int depth, std::vector<std::pair<st
     FindClose(f);
 }
 
+static std::atomic<double> g_indexTime{0};
+
+// Indexes the user folders in the background; again when the index is older than 5 minutes.
 static void StartIndex() {
+    if (g_indexed && NowSeconds() - g_indexTime.load() < 300) return;
     if (g_indexing.exchange(true)) return;
     std::thread([] {
         std::vector<std::pair<std::wstring, std::wstring>> out;
@@ -102,6 +127,8 @@ static void StartIndex() {
         std::lock_guard<std::mutex> l(g_fileMx);
         g_files = std::move(out);
         g_indexed = true;
+        g_indexTime = NowSeconds();
+        g_indexing = false;
     }).detach();
 }
 
@@ -143,7 +170,7 @@ public:
     int sel = 0;
     Spring appear, panelH;
     bool open = false;
-    double openedAt = 0;
+    double openedAt = 0, closedAt = 0;
     AiAnswerView ai;                  // "Ask Quasar" answer shown in the panel
 
     float fieldW() const { return S(680); }
@@ -171,13 +198,16 @@ public:
         int W = (int)(fieldW() + 2 * margin());
         int H = (int)(margin() * 2 + fieldH() + S(10) + S(560));
         setBounds(m.left + (m.right - m.left - W) / 2, m.top + (int)((m.bottom - m.top) * 0.20f) - (int)margin(), W, H);
-        appear.stiffness = 700; appear.damping = 48;
+        appear.stiffness = 520; appear.damping = 30;   // springy, like macOS
         panelH.stiffness = 600; panelH.damping = 50;
         shell.add(this);
     }
 
     void toggle() {
         if (open) { close(); return; }
+        // A click on the menu bar's search icon first closes Spotlight through the global click,
+        // then toggles: do not open it again right away.
+        if (NowSeconds() - closedAt < 0.25) return;
         open = true;
         openedAt = NowSeconds();
         ai.cancel();
@@ -188,12 +218,9 @@ public:
         panelH.snap(0);
         StartIndex();
         updateRegion();
-        if (g_aiHeadless) { visible_ = true; invalidate(); }   // AI developer demos: in memory only (ai.h)
-        else show(true, !g_aiDryRun);
-        if (!g_aiDryRun) {
-            apps::ForceForeground(hwnd);
-            SetFocus(hwnd);
-        }
+        show(true, true);
+        apps::ForceForeground(hwnd);
+        SetFocus(hwnd);
         SetTimer(hwnd, 1, 530, nullptr);
     }
 
@@ -201,6 +228,7 @@ public:
         if (!open) return;
         open = false;
         ai.cancel();
+        closedAt = NowSeconds();
         KillTimer(hwnd, 1);
         show(false);
     }
@@ -313,10 +341,14 @@ public:
             w.glyph = 2;
             std::wstring qs = field.text;
             w.open = [qs] {
-                wchar_t enc[1024];
-                DWORD n = 1024;
+                // Percent-encode the UTF-8 bytes; only unreserved characters stay as they are.
+                std::string utf8 = WideToUtf8(qs);
                 std::wstring u = L"https://www.google.com/search?q=";
-                if (SUCCEEDED(UrlEscapeW(qs.c_str(), enc, &n, URL_ESCAPE_SEGMENT_ONLY | URL_ESCAPE_PERCENT))) u += enc;
+                for (unsigned char c : utf8) {
+                    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') u += (wchar_t)c;
+                    else if (c == ' ') u += L'+';
+                    else { wchar_t h[4]; swprintf_s(h, L"%%%02X", c); u += h; }
+                }
                 apps::Open(u);
             };
             results.push_back(w);
@@ -333,12 +365,22 @@ public:
                 results.insert(results.begin(), ask);
             }
         }
+        // No scrolling: drop the last rows (never the web search) until everything fits.
+        while (contentHeight() > S(560)) {
+            int drop = -1;
+            for (int i = (int)results.size() - 1; i >= 0; --i)
+                if (results[i].glyph != 2 && results[i].glyph != 1) { drop = i; break; }
+            if (drop < 0) break;
+            results.erase(results.begin() + drop);
+        }
         panelH.target = std::min(contentHeight(), S(560));
         updateRegion();
         invalidate();
     }
 
     bool animating() const override { return !appear.settled() || !panelH.settled() || ai.busy(); }
+    float appearScale() const override { return 0.94f + 0.06f * appear.x; }
+    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w / 2, margin() + fieldH() / 2); }
     void update(float dt) override {
         appear.step(dt);
         bool was = panelH.settled();
@@ -459,7 +501,7 @@ public:
         if (field.onChar(c)) search();
     }
     void onActivate(bool active) override {
-        if (!active && open && NowSeconds() - openedAt > 0.3 && !g_aiDryRun) close();   // AI demos keep it open
+        if (!active && open && NowSeconds() - openedAt > 0.3) close();
     }
     void onMouseUp(float mx, float my, int button) override {
         if (button != 0 || !open) return;

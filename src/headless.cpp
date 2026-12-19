@@ -1,0 +1,131 @@
+// QuasarOS - offscreen tests (--headless "<script>" <outdir>).
+// The layers are created as usual but never shown: a fixed picture stands in for the screen, input
+// is simulated by calling the layers directly and every "shot" composites the visible layers into
+// a PNG. Nothing appears on the screen, nothing takes the focus and Windows is not changed, so it
+// can run while the user is using the PC.
+//
+// Script commands (separated by ';'):
+//   frames <n>                 advance animations by n frames of 1/60 s
+//   shot <name.png>            save the current picture
+//   dock-move <x> <y> | dock-down <x> <y> | dock-up <x> <y> | dock-leave   (screen pixels)
+//   menu <index>               open a menu bar menu
+//   spotlight                  open Spotlight;  type <text>  types into it
+//   control                    open Control Center
+//   settings <page>            open the settings window
+//   fx <genie|genie-out|zoom|fly> <0..1>   a frame of a window animation
+//   update                     the "new version" card
+//   key <vk>                   a key press to the newest visible layer (e.g. 27 = Esc)
+//   Quasar Intelligence (aidemo.cpp; actions are only logged):
+//   glow on|off | writing <text> | writing-run <action> | assistant <question> | ai-wait <seconds>
+#include "shell.h"
+#include "capture.h"
+#include "snapshot.h"
+#include "menubar.h"
+#include "dock.h"
+#include "windowfx.h"
+#include "ai.h"
+#include <sstream>
+
+namespace q {
+
+void HeadlessUpdateCard();   // update.cpp
+
+static void Frames(int n) {
+    for (int i = 0; i < n; ++i) {
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        auto copy = shell.layers;
+        for (Layer* l : copy) l->update(1.0f / 60.0f);
+        Sleep(1);
+    }
+}
+
+static bool Shot(const std::wstring& path) {
+    std::vector<uint8_t> img;
+    int W = 0, H = 0;
+    if (!capture.readback(img, W, H)) return false;
+    RECT desk = capture.desktopRect();
+    for (Layer* l : shell.layers) {
+        if (!l->visible()) continue;
+        std::vector<uint8_t> px;
+        if (!RenderLayerPixels(l, px)) continue;
+        int ox = l->x - desk.left, oy = l->y - desk.top;
+        for (int y = 0; y < l->h; ++y) {
+            int dy = oy + y;
+            if (dy < 0 || dy >= H) continue;
+            for (int x = 0; x < l->w; ++x) {
+                int dx = ox + x;
+                if (dx < 0 || dx >= W) continue;
+                const uint8_t* s = px.data() + ((size_t)y * l->w + x) * 4;
+                uint8_t* d = img.data() + ((size_t)dy * W + dx) * 4;
+                float a = s[3] / 255.0f;
+                for (int c = 0; c < 3; ++c) d[c] = (uint8_t)std::clamp(s[c] + d[c] * (1.0f - a), 0.0f, 255.0f);
+            }
+        }
+    }
+    for (size_t i = 3; i < img.size(); i += 4) img[i] = 255;
+    return SavePng(path, img.data(), W, H, W * 4);
+}
+
+static Layer* Newest() {
+    for (auto it = shell.layers.rbegin(); it != shell.layers.rend(); ++it)
+        if ((*it)->visible() && *it != (Layer*)menubar && *it != (Layer*)dock) return *it;
+    return nullptr;
+}
+
+int RunHeadless(const std::wstring& script, const std::wstring& outDir, const std::wstring& background) {
+    g.headless = true;
+    g.testMode = true;
+    CreateDirectoryW(outDir.c_str(), nullptr);
+    if (!capture.loadStatic(background)) { Log(L"headless: background %s not loaded", background.c_str()); return 2; }
+    menubar = new MenuBar();
+    dock = new Dock();
+    if (!menubar->init() || !dock->init()) { Log(L"headless: init failed"); return 3; }
+    shell.add(menubar);
+    shell.add(dock);
+    g.shellRunning = true;   // features check this; nothing of Windows is changed in headless mode
+    Frames(10);
+    std::wstringstream all(script);
+    std::wstring cmd;
+    int fails = 0;
+    while (std::getline(all, cmd, L';')) {
+        while (!cmd.empty() && cmd.front() == L' ') cmd.erase(cmd.begin());
+        while (!cmd.empty() && cmd.back() == L' ') cmd.pop_back();
+        if (cmd.empty()) continue;
+        std::wstringstream ws(cmd);
+        std::wstring op;
+        ws >> op;
+        auto rest = [&] { std::wstring r; std::getline(ws, r); if (!r.empty() && r[0] == L' ') r.erase(0, 1); return r; };
+        auto local = [&](float sx, float sy, float& lx, float& ly) { lx = sx - dock->x; ly = sy - dock->y; };
+        if (op == L"frames") { int n = 1; ws >> n; Frames(n); }
+        else if (op == L"shot") {
+            std::wstring name = rest();
+            bool ok = Shot(outDir + L"\\" + name);
+            Log(L"headless: shot %s %s", name.c_str(), ok ? L"ok" : L"FAILED");
+            if (!ok) ++fails;
+        }
+        else if (op == L"dock-move" || op == L"dock-down" || op == L"dock-up") {
+            float sx = 0, sy = 0, lx, ly;
+            ws >> sx >> sy;
+            local(sx, sy, lx, ly);
+            if (op == L"dock-move") dock->onMouseMove(lx, ly);
+            else if (op == L"dock-down") dock->onMouseDown(lx, ly, 0);
+            else dock->onMouseUp(lx, ly, 0);
+        }
+        else if (op == L"dock-leave") dock->onMouseLeave();
+        else if (op == L"menu") { int i = 0; ws >> i; menubar->testOpen(i); }
+        else if (op == L"spotlight") ToggleSpotlight();
+        else if (op == L"type") { std::wstring t = rest(); if (Layer* l = Newest()) for (wchar_t c : t) l->onChar(c); }
+        else if (op == L"key") { int vk = 0; ws >> vk; if (Layer* l = Newest()) { l->onKey((UINT)vk, true); l->onKey((UINT)vk, false); } }
+        else if (op == L"control") ToggleControlCenter(g.monitor.right - Si(60));
+        else if (op == L"settings") OpenSettings(rest());
+        else if (op == L"fx") { std::wstring kind; float p = 0.5f; ws >> kind >> p; fx::DebugFrame(kind, p); }
+        else if (op == L"update") HeadlessUpdateCard();
+        else if (AiHeadlessCommand(op, rest(), fails)) {}   // Quasar Intelligence (ai.h)
+        else { Log(L"headless: unknown command %s", op.c_str()); ++fails; }
+    }
+    Log(L"headless: done, %d problem(s)", fails);
+    return fails ? 1 : 0;
+}
+
+} // namespace q

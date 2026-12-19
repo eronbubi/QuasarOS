@@ -6,11 +6,12 @@
 #include "popup.h"
 #include "textfield.h"
 #include "system.h"
+#include "update.h"
 #include "ai.h"
 
 namespace q {
 
-static const wchar_t* kVersion = L"0.2.0";
+static const wchar_t* const& kVersion = kQuasarVersion;
 
 // ---- Small drawing helpers ---------------------------------------------------------
 static IDWriteTextFormat* WrapFont(float size) {
@@ -298,6 +299,7 @@ public:
 
     void hide() {
         menu.close();
+        KillTimer(hwnd, 1);   // caret blink
         show(false);
         searchFocus = false;
         RefreshDock();
@@ -380,12 +382,17 @@ public:
             as.kind = SRow::Toggle;
             as.label = T(L"Bei der Anmeldung starten", L"Open at login");
             as.sub = T(L"QuasarOS startet automatisch, wenn du dich bei Windows anmeldest.", L"QuasarOS starts when you sign in to Windows.");
-            as.getB = [] { return AutostartEnabled(); };
+            as.getB = [] { return g.autostart; };   // cached: drawing must not ask Task Scheduler
             as.setB = [this](bool v) { SetAutostart(v); invalidate(); };
             start.rows.push_back(as);
             start.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1,
                                         T(L"Sonst öffnet die Win-Taste das Windows-Startmenü.", L"Otherwise the Win key opens the Windows Start menu.")));
             p.sections.push_back(start);
+            SSection upd{T(L"Softwareupdate", L"Software Update")};
+            upd.rows.push_back(toggle(T(L"Automatisch nach Updates suchen", L"Check for updates automatically"), L"updateCheck", 1,
+                                      T(L"Eine neue Version zeigt QuasarOS oben rechts an.", L"QuasarOS shows a new version at the top right.")));
+            upd.rows.push_back(button(T(L"Nach Updates suchen", L"Check for Updates"), T(L"Jetzt suchen", L"Check Now"), [] { CheckForUpdates(true); }));
+            p.sections.push_back(upd);
             SSection more;
             more.rows.push_back(button(T(L"Windows-Einstellungen", L"Windows Settings"), T(L"Öffnen …", L"Open…"), [] { apps::Open(L"ms-settings:"); }));
             SRow quit = button(T(L"QuasarOS beenden", L"Quit QuasarOS"), T(L"Beenden", L"Quit"), [] { QuitQuasar(); },
@@ -501,7 +508,23 @@ public:
             fm.rows.push_back(redirect);
             p.sections.push_back(fm);
             SSection k{L"Dock"};
+            k.rows.push_back(toggle(T(L"Vergrößerung", L"Magnification"), L"dockMagnify", 1,
+                                    T(L"Symbole unter dem Zeiger werden größer.", L"Icons under the pointer get bigger.")));
+            {
+                SRow mz;
+                mz.kind = SRow::Slider;
+                mz.label = T(L"Stärke der Vergrößerung", L"Magnification size");
+                mz.lo = 1.2f; mz.hi = 2.2f; mz.fmt = L"%.1f×";
+                mz.getF = [this] { return geti(L"dockMagnifySize", 165) / 100.0f; };
+                mz.setF = [this](float x) { seti(L"dockMagnifySize", (int)std::lround(x * 100)); };
+                mz.enabled = [this] { return geti(L"dockMagnify", 1) != 0; };
+                k.rows.push_back(mz);
+            }
             k.rows.push_back(toggle(T(L"Öffnen von Apps animieren", L"Animate opening applications"), L"dockBounce", 1));
+            k.rows.push_back(toggle(T(L"Zeiger durch Schütteln finden", L"Shake mouse pointer to locate"), L"shakeCursor", 1));
+            k.rows.push_back(toggle(T(L"Fenster-Animationen", L"Window animations"), L"windowAnimations", 1,
+                                    T(L"Genie beim Minimieren ins Dock, Zoom beim Öffnen, Schreibtisch zeigen mit Win+D.",
+                                      L"Genie when minimising into the Dock, zoom when opening, Show Desktop with Win+D.")));
             k.rows.push_back(toggle(T(L"Anzeige für geöffnete Apps einblenden", L"Show indicators for open applications"), L"dockDots", 1));
             p.sections.push_back(k);
             pages.push_back(p);
@@ -543,8 +566,8 @@ public:
             SSection s{L"", T(L"Uhr, Anmeldefeld und Startlogo gestaltet Windows selbst, die lassen sich nicht ändern.",
                               L"Windows draws the clock, the sign-in box and the boot logo itself; they cannot be changed.")};
             s.rows.push_back(toggle(T(L"QuasarOS-Bild auf dem Sperrbildschirm", L"QuasarOS picture on the lock screen"), L"lockscreen", 0,
-                                    T(L"Für das Bild beim Hochfahren fragt Windows einmal nach Administratorrechten. Wenn vorher Windows-Blickpunkt lief, musst du es danach selbst wieder einschalten.",
-                                      L"Lock once with Win+L afterwards: only then does Windows also show the picture at startup. If Windows Spotlight was on before, you have to switch it back on yourself afterwards.")));
+                                    T(L"Für das Bild beim Hochfahren fragt Windows einmal nach Administratorrechten. Dieses Bild bleibt auch nach dem Beenden von QuasarOS, bis du die Option hier ausschaltest. Wenn vorher Windows-Blickpunkt lief, musst du es danach selbst wieder einschalten.",
+                                      L"For the picture at startup Windows asks once for administrator rights. That picture stays after quitting QuasarOS until you switch this option off here. If Windows Spotlight was on before, you have to switch it back on yourself afterwards.")));
             p.sections.push_back(s);
             pages.push_back(p);
         }
@@ -1185,7 +1208,11 @@ public:
     }
 
     void onActivate(bool active) override {
-        if (!active) { menu.close(); dragRow = nullptr; }
+        if (!active) {
+            menu.close();
+            if (dragRow && dragRow->commit) dragRow->commit();   // keep a slider value that is already in effect
+            dragRow = nullptr;
+        }
         invalidate();
     }
 

@@ -16,6 +16,18 @@ static KeyFile LoadBackup() {
     return k;
 }
 static void SaveBackup(const KeyFile& k) { k.save(BackupPath()); }
+using BackupGuard = std::lock_guard<std::recursive_mutex>;
+
+// Held while Windows is being restored (also by the watchdog process), so a new QuasarOS that
+// starts right after a crash does not change Windows while the old one is being put back.
+struct RestoreLock {
+    HANDLE m = nullptr;
+    explicit RestoreLock(DWORD waitMs) {
+        m = CreateMutexW(nullptr, FALSE, L"Local\\QuasarOS.Restore");
+        if (m && WaitForSingleObject(m, waitMs) == WAIT_TIMEOUT) { CloseHandle(m); m = nullptr; }
+    }
+    ~RestoreLock() { if (m) { ReleaseMutex(m); CloseHandle(m); } }
+};
 
 bool HasPendingBackup() { return GetFileAttributesW(BackupPath().c_str()) != INVALID_FILE_ATTRIBUTES; }
 
@@ -32,13 +44,16 @@ static std::vector<HWND> SecondaryTrays() {
 void HideTaskbar() {
     HWND tray = Tray();
     if (!tray) return;
-    KeyFile k = LoadBackup();
     APPBARDATA abd{sizeof(abd)};
     abd.hWnd = tray;
     UINT st = (UINT)SHAppBarMessage(ABM_GETSTATE, &abd);
-    if (!k.has(L"taskbar.state")) {
-        k.seti(L"taskbar.state", (int)st);
-        SaveBackup(k);
+    {
+        BackupGuard bg(BackupMutex());
+        KeyFile k = LoadBackup();
+        if (!k.has(L"taskbar.state")) {
+            k.seti(L"taskbar.state", (int)st);
+            SaveBackup(k);
+        }
     }
     abd.lParam = ABS_AUTOHIDE | (st & ABS_ALWAYSONTOP);
     SHAppBarMessage(ABM_SETSTATE, &abd);
@@ -125,6 +140,7 @@ void RegisterAppbars(int topH, int bottomH) {
     make(g_barBottom, L"QuasarOS Dock Space");
     {
         // Remember the handles so the watchdog can release the space if this process dies.
+        BackupGuard bg(BackupMutex());
         KeyFile k = LoadBackup();
         k.set(L"appbar.top", std::to_wstring((uintptr_t)g_barTop));
         k.set(L"appbar.bottom", std::to_wstring((uintptr_t)g_barBottom));
@@ -158,6 +174,32 @@ void OnAppbarMessage(HWND h, WPARAM wp, LPARAM lp) {
         if (g.mainWnd) PostMessageW(g.mainWnd, WM_APP + 11, (WPARAM)(lp != 0), 0);
         break;
     }
+}
+
+// ---- Minimise animation ---------------------------------------------------
+void DisableMinAnimate() {
+    ANIMATIONINFO ai{sizeof(ai)};
+    if (!SystemParametersInfoW(SPI_GETANIMATION, sizeof(ai), &ai, 0)) return;
+    {
+        BackupGuard bg(BackupMutex());
+        KeyFile k = LoadBackup();
+        if (!k.has(L"minanim")) { k.seti(L"minanim", ai.iMinAnimate); SaveBackup(k); }
+    }
+    if (ai.iMinAnimate) {
+        ai.iMinAnimate = 0;
+        SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+    }
+}
+
+void RestoreMinAnimate() {
+    BackupGuard bg(BackupMutex());
+    KeyFile k = LoadBackup();
+    if (!k.has(L"minanim")) return;
+    ANIMATIONINFO ai{sizeof(ai)};
+    ai.iMinAnimate = k.geti(L"minanim", 1);
+    SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+    k.erase(L"minanim");
+    SaveBackup(k);
 }
 
 // ---- Rendering helpers ------------------------------------------------------
@@ -261,16 +303,17 @@ static ComPtr<ID2D1PathGeometry> Poly(const std::vector<D2D1_POINT_2F>& pts) {
     return p;
 }
 
-static HCURSOR MakeArrow() {
-    int size = (int)std::lround(CursorBaseSize() * g.scale);
+static HCURSOR MakeArrow(float grow = 1.0f) {
+    int size = (int)std::lround(CursorBaseSize() * g.scale * grow);
     float k = size / 32.0f;
     std::vector<uint8_t> px;
     std::vector<D2D1_POINT_2F> pts = {{4, 3}, {4, 23.5f}, {8.9f, 18.9f}, {12.4f, 26.6f}, {15.6f, 25.2f}, {12.2f, 17.7f}, {18.6f, 17.7f}};
     for (auto& p : pts) { p.x *= k; p.y *= k; }
-    ComPtr<ID2D1StrokeStyle> round;
-    gfx.d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                                                           D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
     bool ok = RenderPixels(size, size, [&](ID2D1DeviceContext* dc) {
+        // Created here, under the GPU lock: the Direct2D factory is single-threaded.
+        ComPtr<ID2D1StrokeStyle> round;
+        gfx.d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                               D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
         auto shape = Poly(pts);
         // soft shadow
         dc->SetTransform(D2D1::Matrix3x2F::Translation(0.4f * k, 1.1f * k));
@@ -286,10 +329,10 @@ static HCURSOR MakeIBeam() {
     int size = (int)std::lround(CursorBaseSize() * g.scale);
     float k = size / 32.0f;
     std::vector<uint8_t> px;
-    ComPtr<ID2D1StrokeStyle> round;
-    gfx.d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-                                                           D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
     bool ok = RenderPixels(size, size, [&](ID2D1DeviceContext* dc) {
+        ComPtr<ID2D1StrokeStyle> round;
+        gfx.d2d->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                               D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
         auto drawBeam = [&](const D2D1_COLOR_F& c, float wdt) {
             auto* b = Brush(dc, c);
             float cx = 16 * k;
@@ -305,10 +348,19 @@ static HCURSOR MakeIBeam() {
     return ok ? (HCURSOR)IconFromPixels(px, size, size, true, (int)(16 * k), (int)(16 * k)) : nullptr;
 }
 
+// Shake to find the pointer: the Mac arrow at k times its size (k = 1: normal again).
+void SetArrowScale(float k) {
+    HCURSOR arrow = MakeArrow(std::clamp(k, 1.0f, 4.0f));
+    if (!arrow) return;
+    SetSystemCursor(CopyCursor(arrow), 32512 /*OCR_NORMAL*/);
+    DestroyCursor(arrow);
+}
+
 void ApplyCursors() {
     HCURSOR arrow = MakeArrow();
     HCURSOR beam = MakeIBeam();
     if (arrow) {
+        BackupGuard bg(BackupMutex());
         KeyFile k = LoadBackup();
         k.seti(L"cursors", 1);
         SaveBackup(k);
@@ -386,6 +438,7 @@ void ApplyWallpaper() {
     if (SUCCEEDED(dw->GetStatus(&ss)) && (ss & DSS_SLIDESHOW)) { Log(L"wallpaper: slideshow active, left alone"); return; }
     UINT count = 0;
     dw->GetMonitorDevicePathCount(&count);
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     bool haveBackup = k.has(L"wallpaper.count");
     std::vector<std::pair<std::wstring, std::wstring>> mons;
@@ -444,6 +497,7 @@ void ApplyWallpaper() {
 }
 
 void RestoreWallpaper() {
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     if (!k.has(L"wallpaper.count")) return;
     ComPtr<IDesktopWallpaper> dw;
@@ -454,8 +508,9 @@ void RestoreWallpaper() {
         std::wstring id = k.get(L"wallpaper.id." + std::to_wstring(i));
         std::wstring p = k.get(L"wallpaper.path." + std::to_wstring(i));
         // The original file can be gone: then use the copy made when QuasarOS started.
+        // An empty path was a solid colour: it stays a solid colour.
         std::wstring copy = k.get(L"wallpaper.copy");
-        if ((p.empty() || GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES) && !copy.empty() &&
+        if (!p.empty() && GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES && !copy.empty() &&
             GetFileAttributesW(copy.c_str()) != INVALID_FILE_ATTRIBUTES)
             p = copy;
         HRESULT hr = dw->SetWallpaper(id.c_str(), p.c_str());
@@ -480,6 +535,7 @@ bool ApplyLockScreen() { return ApplyLockScreenPicture(WallpaperFile()); }
 void RestoreLockScreen() { RestoreLockScreenPicture(); }
 
 static void ForgetBackupKeys(const wchar_t* prefix) {
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     std::wstring p = prefix;
     for (auto it = k.kv.begin(); it != k.kv.end();) {
@@ -507,19 +563,55 @@ std::wstring OriginalWallpaperPath() {
 // ---- Lock screen before sign-in --------------------------------------------
 static const wchar_t* kCspKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PersonalizationCSP";
 
+// Runs elevated. Values that were there before QuasarOS (for example set by an organisation) are
+// kept in %ProgramData%\QuasarOS\csp-backup.ini and put back when the picture is switched off.
 int RunSystemLockScreen(const std::wstring& arg) {
     HKEY k;
+    wchar_t pd[MAX_PATH];
+    ExpandEnvironmentStringsW(L"%ProgramData%\\QuasarOS", pd, MAX_PATH);
+    std::wstring backup = std::wstring(pd) + L"\\csp-backup.ini";
+    const wchar_t* names[] = {L"LockScreenImagePath", L"LockScreenImageUrl", L"LockScreenImageStatus"};
     if (arg == L"off") {
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kCspKey, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
-            for (const wchar_t* v : {L"LockScreenImagePath", L"LockScreenImageUrl", L"LockScreenImageStatus"}) RegDeleteValueW(k, v);
+            for (const wchar_t* v : names) RegDeleteValueW(k, v);
+            KeyFile old;
+            if (old.load(backup)) {
+                for (const wchar_t* v : {L"LockScreenImagePath", L"LockScreenImageUrl"}) {
+                    std::wstring val = old.get(v);
+                    if (!val.empty()) RegSetValueExW(k, v, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)((val.size() + 1) * sizeof(wchar_t)));
+                }
+                if (old.has(L"LockScreenImageStatus")) {
+                    DWORD st = (DWORD)old.geti(L"LockScreenImageStatus", 0);
+                    RegSetValueExW(k, L"LockScreenImageStatus", 0, REG_DWORD, (const BYTE*)&st, sizeof(st));
+                }
+                DeleteFileW(backup.c_str());
+            }
             RegCloseKey(k);
         }
         return 0;
     }
-    wchar_t pd[MAX_PATH];
-    ExpandEnvironmentStringsW(L"%ProgramData%\\QuasarOS", pd, MAX_PATH);
     CreateDirectoryW(pd, nullptr);
     std::wstring dst = std::wstring(pd) + L"\\lockscreen.png";
+    // Keep values that are not ours, once.
+    if (GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, kCspKey, 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        wchar_t path[1024] = {};
+        DWORD sz = sizeof(path);
+        bool foreign = RegGetValueW(k, nullptr, L"LockScreenImagePath", RRF_RT_REG_SZ, nullptr, path, &sz) == ERROR_SUCCESS &&
+                       _wcsicmp(path, dst.c_str()) != 0;
+        if (foreign) {
+            KeyFile old;
+            old.set(L"LockScreenImagePath", path);
+            wchar_t url[1024] = {};
+            sz = sizeof(url);
+            if (RegGetValueW(k, nullptr, L"LockScreenImageUrl", RRF_RT_REG_SZ, nullptr, url, &sz) == ERROR_SUCCESS) old.set(L"LockScreenImageUrl", url);
+            DWORD st = 0;
+            sz = sizeof(st);
+            if (RegGetValueW(k, nullptr, L"LockScreenImageStatus", RRF_RT_REG_DWORD, nullptr, &st, &sz) == ERROR_SUCCESS) old.seti(L"LockScreenImageStatus", (int)st);
+            old.save(backup);
+        }
+        RegCloseKey(k);
+    }
     if (!CopyFileW(arg.c_str(), dst.c_str(), FALSE)) return 2;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kCspKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return 3;
     DWORD bytes = (DWORD)((dst.size() + 1) * sizeof(wchar_t));
@@ -546,7 +638,9 @@ void SetSystemLockScreen(bool on) {
 
 // ---- Backup orchestration -------------------------------------------------
 void PrepareBackup() {
+    RestoreLock rl(15000);   // a watchdog may still be restoring after a crash
     if (!HasPendingBackup()) return;
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     if (k.geti(L"persist", 0)) {
         // Kept on purpose at the last sign-out: the backup still holds the original pictures.
@@ -560,6 +654,7 @@ void PrepareBackup() {
 }
 
 void KeepLookForNextSession() {
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     for (const wchar_t* key : {L"appbar.top", L"appbar.bottom"}) {
         if (!k.has(key)) continue;
@@ -571,6 +666,12 @@ void KeepLookForNextSession() {
     // The taskbar stays on auto-hide (taskbar.state keeps the original for a real quit), so no
     // Windows taskbar shows up at sign-in before the Dock is there.
     if (k.has(L"cursors")) { RestoreCursors(); k.erase(L"cursors"); }
+    if (k.has(L"minanim")) {
+        ANIMATIONINFO ai{sizeof(ai)};
+        ai.iMinAnimate = k.geti(L"minanim", 1);
+        SystemParametersInfoW(SPI_SETANIMATION, sizeof(ai), &ai, SPIF_SENDCHANGE);
+        k.erase(L"minanim");
+    }
     bool keep = k.has(L"wallpaper.count") || k.has(L"lock.changed") || k.has(L"taskbar.state");
     if (keep) {
         k.seti(L"persist", 1);
@@ -582,6 +683,8 @@ void KeepLookForNextSession() {
 }
 
 void RestoreAll() {
+    RestoreLock rl(15000);
+    BackupGuard bg(BackupMutex());
     KeyFile k = LoadBackup();
     for (const wchar_t* key : {L"appbar.top", L"appbar.bottom"}) {
         if (!k.has(key)) continue;
@@ -591,6 +694,7 @@ void RestoreAll() {
     }
     ShowTaskbar();
     if (k.has(L"cursors")) RestoreCursors();
+    if (k.has(L"minanim")) RestoreMinAnimate();
     RestoreWallpaper();
     RestoreLockScreen();
     DeleteFileW(BackupPath().c_str());

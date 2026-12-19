@@ -245,6 +245,7 @@ void Open(const std::wstring& p) {
 }
 
 void ForceForeground(HWND h) {
+    if (g.headless) return;   // offscreen tests never take the focus
     if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
     if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
     HWND fg = GetForegroundWindow();
