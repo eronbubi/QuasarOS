@@ -34,6 +34,7 @@ void TitlebarsTick();
 void SpotlightOnGlobalClick(POINT p);
 void ControlCenterOnGlobalClick(POINT p);
 void NotificationCenterOnGlobalClick(POINT p);
+void StackOnGlobalClick(POINT p);
 void AreaShotStart();
 void ExplorerRedirectOnShow(HWND h);
 void SaveBootCache();
@@ -566,6 +567,7 @@ void TakeScreenshot(bool area) {
     if (ok) {
         PlaySoundW(L"SystemAsterisk", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
         Log(L"screenshot %s", p.c_str());
+        PlayUiSound(UiSound::Shutter);
         IslandScreenshot(p);
     }
 }
@@ -688,6 +690,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
         NotificationCenterOnGlobalClick(p);
+        StackOnGlobalClick(p);
         IslandOnGlobalClick(p);
         AiOnGlobalClick(p);
         return true;
@@ -698,6 +701,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
         NotificationCenterOnGlobalClick(p);
+        StackOnGlobalClick(p);
         DesktopMenuAt(p);
         return true;
     }

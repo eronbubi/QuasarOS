@@ -181,6 +181,7 @@ void SysVolumeKey(int dir) {
         if (m) { m = FALSE; g_vol->SetMute(FALSE, &kOwnCtx); }
     }
     OnVolume(l, m != FALSE, true);
+    if (!m) PlayUiSound(UiSound::Pop);   // like macOS: a soft pop at the new volume
 }
 
 float SysPeak() {

@@ -172,6 +172,10 @@ std::wstring SettingS(const wchar_t* key, const std::wstring& def = L"");
 void SetSettingS(const wchar_t* key, const std::wstring& v);
 
 double NowSeconds();
+// Short interface sounds in the Mac style (sounds.cpp).
+enum class UiSound { Pop, Shutter, Poof };
+void PlayUiSound(UiSound s);
+bool SaveUiSoundWav(UiSound s, const std::wstring& path);   // tests
 bool IsDarkModeSystem();
 bool IsWindowCloaked(HWND h);
 std::wstring GetWindowExePath(HWND h);

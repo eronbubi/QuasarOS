@@ -3,6 +3,7 @@
 #include "windowfx.h"
 
 namespace q {
+void ShowDownloadsStack(int anchorX, int anchorTop);
 
 Dock* dock = nullptr;
 
@@ -623,6 +624,7 @@ void Dock::onMouseUp(float mx, float my, int button) {
             if (f != pins_.end()) pins_.erase(f);
             savePins();
             puffs_.push_back({mx, my, NowSeconds()});
+            PlayUiSound(UiSound::Poof);
             PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
             refresh();
         } else {
@@ -667,6 +669,12 @@ void Dock::onMouseUp(float mx, float my, int button) {
         break;
     case tApps: ToggleApps(); break;
     case tDownloads: {
+        // Like macOS: the newest downloads as a stack above the icon (setting downloadsStack).
+        if (SettingI(L"downloadsStack", 1)) {
+            D2D1_RECT_F br = barRect();
+            ShowDownloadsStack(x + (int)(it.x + it.lw / 2), y + (int)br.top);
+            break;
+        }
         PWSTR p = nullptr;
         if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &p))) {
             if (apps::FilesEnabled()) apps::OpenInFiles(p);

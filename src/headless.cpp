@@ -35,7 +35,7 @@
 #include "aisetup.h"
 #include "winarrange.h"
 #include "switcher.h"
-namespace q { void ToggleNotificationCenter(); }
+namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); }
 #include <sstream>
 
 namespace q {
@@ -178,6 +178,12 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"batterymenu") menubar->testOpenBattery();
         else if (op == L"switcher") { int n = 1; ws >> n; for (int i = 0; i < n; ++i) switcher::Next(); switcher::ShowNow(); }
         else if (op == L"switcher-close") switcher::Cancel();
+        else if (op == L"sounds") {   // the interface sounds as WAV files
+            SaveUiSoundWav(UiSound::Pop, outDir + L"\\pop.wav");
+            SaveUiSoundWav(UiSound::Shutter, outDir + L"\\shutter.wav");
+            SaveUiSoundWav(UiSound::Poof, outDir + L"\\poof.wav");
+        }
+        else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);
         else if (op == L"nc") {   // Notification Center with three made-up notifications
             IslandNotify(L"Mail", L"Lisa Weber", L"Hast du die Unterlagen für morgen schon angeschaut?", L"C:\\Windows\\explorer.exe");
             IslandNotify(L"Kalender", L"Team-Meeting", L"Beginnt in 15 Minuten", L"C:\\Windows\\explorer.exe");
