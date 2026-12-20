@@ -690,9 +690,15 @@ public:
             tiles.kind = SRow::Tiles;
             tiles.tileKind = 1;
             tiles.label = T(L"Hintergrundbild", L"Wallpaper");
-            tiles.options = {L"QuasarOS", L"Windows"};
-            tiles.getI = [this] { return geti(L"wallpaper", 1) ? 0 : 1; };
-            tiles.setI = [this](int i) { seti(L"wallpaper", i == 0 ? 1 : 0); };
+            // the QuasarOS pictures, then the picture Windows had
+            tiles.options = {T(L"Kugeln", L"Spheres"), T(L"Blau", L"Blue"), T(L"Silber", L"Silver"), T(L"Blüte", L"Blossom"), T(L"Brücke", L"Bridge"), T(L"Prisma", L"Prism"), T(L"Azur", L"Azure"), L"Windows"};
+            tiles.getI = [this] { return geti(L"wallpaper", 1) ? std::clamp(geti(L"wallpaperPick", 0), 0, sys::QuasarWallpaperCount() - 1) : sys::QuasarWallpaperCount(); };
+            tiles.setI = [this](int i) {
+                if (i >= sys::QuasarWallpaperCount()) { seti(L"wallpaper", 0); return; }
+                bool on = geti(L"wallpaper", 1) != 0;
+                seti(L"wallpaperPick", i);
+                if (!on) seti(L"wallpaper", 1);
+            };
             s.rows.push_back(tiles);
             p.sections.push_back(s);
             SSection o;
@@ -1136,7 +1142,12 @@ public:
     float rowHeight(const SRow& r, float width) const {
         switch (r.kind) {
         case SRow::Slider: return S(44);
-        case SRow::Tiles: return S(132);
+        case SRow::Tiles: {
+            // as many tiles per line as fit, more lines when needed
+            int per = std::max(1, (int)((width - S(28) + S(18)) / (S(104) + S(18))));
+            int lines = ((int)r.options.size() + per - 1) / per;
+            return S(36) + lines * S(96);
+        }
         case SRow::Note: return WrapHeight(r.label, S(12), width - S(28)) + S(20);
         default: break;
         }
@@ -1215,8 +1226,9 @@ public:
             DrawText(dc, r.label, Font(S(13)), D2D1::RectF(L, r.r.top + S(8), R, r.r.top + S(30)), text, true);
             float tw = S(104), th = S(66), gap = S(18);
             int sel = r.getI ? r.getI() : 0;
+            int per = std::max(1, (int)((R - L + gap) / (tw + gap)));
             for (int i = 0; i < (int)r.options.size(); ++i) {
-                D2D1_RECT_F t = RectF(L + i * (tw + gap), r.r.top + S(36), tw, th);
+                D2D1_RECT_F t = RectF(L + (i % per) * (tw + gap), r.r.top + S(36) + (i / per) * S(96), tw, th);
                 r.parts.push_back(D2D1::RectF(t.left, t.top, t.right, t.bottom + S(24)));
                 drawTile(dc, r.tileKind, i, t);
                 if (i == sel) dc->DrawRoundedRectangle(RR(Inflate(t, S(3)), S(11)), Brush(dc, Accent()), S(2.5f));
@@ -1350,7 +1362,7 @@ public:
             dc->DrawRoundedRectangle(RR(Inflate(t, -0.5f), rad), Brush(dc, Rgba(0, 0, 0, 0.12f)), 1.0f);
             return;
         }
-        std::wstring path = i == 0 ? sys::QuasarWallpaperFile() : sys::OriginalWallpaperPath();
+        std::wstring path = i < sys::QuasarWallpaperCount() ? sys::QuasarWallpaperFile(i) : sys::OriginalWallpaperPath();
         ID2D1Bitmap* bm = Thumb(dc, path, (int)(t.right - t.left), (int)(t.bottom - t.top));
         if (bm) {
             dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.Get()), nullptr);

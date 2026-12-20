@@ -442,7 +442,7 @@ static bool RenderWallpaper(const std::wstring& path, int W, int H, bool dark) {
     return SavePng(path, px.data(), W, H, W * 4);
 }
 
-static std::wstring WallpaperFile();
+static std::wstring WallpaperFile(int pick = -1);
 
 void ApplyWallpaper() {
     ComPtr<IDesktopWallpaper> dw;
@@ -537,10 +537,11 @@ void RestoreWallpaper() {
 bool ApplyLockScreenPicture(const std::wstring& picture);
 void RestoreLockScreenPicture();
 
-// The QuasarOS picture since 2.6.1 (res\\wallpaper.jpg, built into QuasarOS.exe, so the in-app update
-// brings it too). Scaled once to cover the screen and kept as PNG in the data folder.
-static bool WriteBuiltInWallpaper(const std::wstring& path, int W, int H) {
-    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1001), RT_RCDATA);
+// The QuasarOS pictures since 2.6.1 (res\\wallpaper1..7.jpg, built into QuasarOS.exe, so the in-app
+// update brings them too). Scaled once to cover the screen and kept as PNG in the data folder.
+const int kWallpapers = 7;
+static bool WriteBuiltInWallpaper(const std::wstring& path, int pick, int W, int H) {
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1001 + pick), RT_RCDATA);
     HGLOBAL hg = r ? LoadResource(nullptr, r) : nullptr;
     const BYTE* data = hg ? (const BYTE*)LockResource(hg) : nullptr;
     DWORD size = r ? SizeofResource(nullptr, r) : 0;
@@ -572,10 +573,12 @@ static bool WriteBuiltInWallpaper(const std::wstring& path, int W, int H) {
     return SavePng(path, px.data(), W, H, W * 4);
 }
 
-static std::wstring WallpaperFile() {
+// pick: 0..6 (setting wallpaperPick); -1 the chosen one
+static std::wstring WallpaperFile(int pick) {
     int W = g.monitor.right - g.monitor.left, H = g.monitor.bottom - g.monitor.top;
-    std::wstring file = g.dataDir + L"\\wallpaper-2.6-" + std::to_wstring(W) + L"x" + std::to_wstring(H) + L".png";
-    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES || WriteBuiltInWallpaper(file, W, H)) return file;
+    if (pick < 0) pick = std::clamp(SettingI(L"wallpaperPick", 0), 0, kWallpapers - 1);
+    std::wstring file = g.dataDir + L"\\wallpaper-2.6-" + std::to_wstring(pick + 1) + L"-" + std::to_wstring(W) + L"x" + std::to_wstring(H) + L".png";
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES || WriteBuiltInWallpaper(file, pick, W, H)) return file;
     // without the built-in picture: the drawn waves of earlier versions
     file = g.dataDir + (g.dark ? L"\\wallpaper-dark.png" : L"\\wallpaper-light.png");
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) RenderWallpaper(file, W, H, g.dark);
@@ -600,7 +603,8 @@ void DisableCursors() { RestoreCursors(); ForgetBackupKeys(L"cursors"); }
 void DisableWallpaper() { RestoreWallpaper(); ForgetBackupKeys(L"wallpaper."); }
 void DisableLockScreen() { RestoreLockScreen(); ForgetBackupKeys(L"lock."); }
 
-std::wstring QuasarWallpaperFile() { return WallpaperFile(); }
+std::wstring QuasarWallpaperFile(int pick) { return WallpaperFile(pick); }
+int QuasarWallpaperCount() { return kWallpapers; }
 
 std::wstring OriginalWallpaperPath() {
     KeyFile k = LoadBackup();

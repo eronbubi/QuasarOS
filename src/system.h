@@ -47,7 +47,8 @@ void DisableCursors();
 void DisableWallpaper();
 void DisableLockScreen();
 // Paths for the wallpaper previews in the settings.
-std::wstring QuasarWallpaperFile();
+std::wstring QuasarWallpaperFile(int pick = -1);   // -1: the chosen one (setting wallpaperPick)
+int QuasarWallpaperCount();
 std::wstring OriginalWallpaperPath();
 
 // Lock screen before sign-in (all users): Windows only shows a machine-wide picture there.

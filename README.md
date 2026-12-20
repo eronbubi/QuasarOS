@@ -42,7 +42,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 
 ## Neu in 2.6
 
-2.6.1: Neues QuasarOS-Hintergrundbild (zwei Glaskugeln in Blau mit warmem Licht), für Hell und Dunkel dasselbe. Es steckt in QuasarOS.exe, kommt also auch über das Update in der App. Auswählen unter Einstellungen → Hintergrundbild → „QuasarOS“.
+2.6.1: Sieben QuasarOS-Hintergrundbilder zur Auswahl (Kugeln, Blau, Silber, Blüte, Brücke, Prisma, Azur), neues Standardbild „Kugeln“. Die Bilder stecken in QuasarOS.exe, kommen also auch über das Update in der App. Auswählen unter Einstellungen → Hintergrundbild; „Windows“ nimmt wieder das eigene Bild.
 
 | | |
 |---|---|

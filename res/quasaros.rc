@@ -1,7 +1,13 @@
 #include <winver.h>
 
-// the QuasarOS wallpaper (system.cpp)
-1001 RCDATA "wallpaper.jpg"
+// the QuasarOS wallpapers (system.cpp)
+1001 RCDATA "wallpaper1.jpg"
+1002 RCDATA "wallpaper2.jpg"
+1003 RCDATA "wallpaper3.jpg"
+1004 RCDATA "wallpaper4.jpg"
+1005 RCDATA "wallpaper5.jpg"
+1006 RCDATA "wallpaper6.jpg"
+1007 RCDATA "wallpaper7.jpg"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 2,6,1,0

@@ -399,6 +399,11 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
     else if (key == L"windowAnimations") { if (v) sys::DisableMinAnimate(); else sys::RestoreMinAnimate(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
+    else if (key == L"wallpaperPick") {
+        // another QuasarOS picture: desktop and (when on) the lock screen
+        if (SettingI(L"wallpaper", 1)) sys::ApplyWallpaper();
+        if (SettingI(L"lockscreen", 0)) sys::ApplyLockScreen();
+    }
     else if (key == L"lockscreen") {
         if (v) sys::ApplyLockScreen();
         else sys::DisableLockScreen();
