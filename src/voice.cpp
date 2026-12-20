@@ -550,6 +550,7 @@ void VoiceSpeak(const std::wstring& text, const std::wstring& language) {
     if (!VoiceWanted() || g.headless) return;
     std::wstring lang = language.empty() ? L"English" : language;
     if (!Supported(lang)) { Log(L"voice: no %s voice (%s)", lang.c_str(), Engine().c_str()); return; }
+    if (SettingS(L"voiceLastLang") != lang) SetSettingS(L"voiceLastLang", lang);
     std::wstring t = Speakable(text);
     if (t.empty()) return;
     if (!EnsureWorker(lang)) { Log(L"voice: not available (%s)", g_error.c_str()); return; }
@@ -600,9 +601,15 @@ void VoicePlayFile(const std::wstring& wav) {
 
 void VoicePrepare() {
     if (!VoiceWanted() || g.headless || !VoiceAvailable()) return;
-    // Loads the voice of the interface language (the answer usually comes in it).
-    const wchar_t* lang = g.lang == Lang::de ? L"German" : g.lang == Lang::ru ? L"Russian" : g.lang == Lang::zh ? L"Chinese"
-                        : g.lang == Lang::hi ? L"Hindi" : g.lang == Lang::ar ? L"Arabic" : L"English";
+    // Loads the voice of the language of the last answer (else of the interface). With Piper chosen,
+    // a Piper voice is loaded even when that language would need Qwen3-TTS: loading Qwen3-TTS takes
+    // seconds and gigabytes of graphics memory just in case.
+    std::wstring lang = SettingS(L"voiceLastLang");
+    if (lang.empty())
+        lang = g.lang == Lang::de ? L"German" : g.lang == Lang::ru ? L"Russian" : g.lang == Lang::zh ? L"Chinese"
+             : g.lang == Lang::hi ? L"Hindi" : g.lang == Lang::ar ? L"Arabic" : L"English";
+    if (Engine() == L"piper" && PiperVoice(lang).empty())
+        lang = !PiperVoice(L"German").empty() ? L"German" : L"English";
     if (EnsureWorker(lang)) { g_lastUse = NowSeconds(); EnsureTimer(); }
 }
 
