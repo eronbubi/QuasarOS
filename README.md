@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.6.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.6.1-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -41,6 +41,8 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <br>
 
 ## Neu in 2.6
+
+2.6.1: Neues QuasarOS-Hintergrundbild (zwei Glaskugeln in Blau mit warmem Licht), für Hell und Dunkel dasselbe. Es steckt in QuasarOS.exe, kommt also auch über das Update in der App. Auswählen unter Einstellungen → Hintergrundbild → „QuasarOS“.
 
 | | |
 |---|---|

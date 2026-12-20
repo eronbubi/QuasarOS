@@ -18,7 +18,7 @@
 
 namespace q {
 
-const wchar_t* kQuasarVersion = L"2.6.0";
+const wchar_t* kQuasarVersion = L"2.6.1";
 
 namespace {
 
@@ -348,8 +348,8 @@ void HeadlessUpdateInfo(int which) {
 
 void HeadlessUpdateCard() {
     Release r;
-    r.tag = L"v2.6.1";
-    r.version = L"2.6.1";
+    r.tag = L"v2.6.2";
+    r.version = L"2.6.2";
     if (!g_card) g_card = new UpdateCard();
     g_card->open(r);
 }

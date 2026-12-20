@@ -684,8 +684,8 @@ public:
         // Wallpaper
         {
             SPage p{L"wallpaper", T(L"Hintergrundbild", L"Wallpaper"), icWallpaper, 0x5AC8FA};
-            SSection s{L"", T(L"Das QuasarOS-Bild passt sich an Hell und Dunkel an. Diashows und Windows-Blickpunkt bleiben unverändert.",
-                              L"The QuasarOS picture follows light and dark mode. Slideshows and Windows Spotlight are left alone.")};
+            SSection s{L"", T(L"Das QuasarOS-Bild ist für Hell und Dunkel dasselbe. Diashows und Windows-Blickpunkt bleiben unverändert.",
+                              L"The QuasarOS picture is the same in light and dark mode. Slideshows and Windows Spotlight are left alone.")};
             SRow tiles;
             tiles.kind = SRow::Tiles;
             tiles.tileKind = 1;

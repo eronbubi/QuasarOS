@@ -828,3 +828,4 @@
 {L"Words", L"Слова", L"文字", L"शब्द", L"كلمات"},
 {L"Words exist in German and English; otherwise the clock shows digits.", L"Слова есть на немецком и английском; иначе часы показывают цифры.", L"文字仅支持德语和英语；其他语言时钟显示数字。", L"शब्द जर्मन और अंग्रेज़ी में हैं; वरना घड़ी अंक दिखाती है।", L"الكلمات متاحة بالألمانية والإنجليزية؛ وإلا تعرض الساعة أرقامًا."},
 {L"always on", L"всегда включено", L"始终开启", L"हमेशा चालू", L"دائمًا مفعّلة"},
+{L"The QuasarOS picture is the same in light and dark mode. Slideshows and Windows Spotlight are left alone.", L"Картинка QuasarOS одинакова в светлом и тёмном режиме. Слайд-шоу и «Windows: интересное» не меняются.", L"QuasarOS 图片在浅色和深色模式下相同。幻灯片放映和 Windows 聚焦保持不变。", L"QuasarOS तस्वीर लाइट और डार्क मोड में एक जैसी है। स्लाइड शो और Windows स्पॉटलाइट नहीं बदलते।", L"صورة QuasarOS واحدة في الوضعين الفاتح والداكن. لا تتغير عروض الشرائح وWindows Spotlight."},

@@ -537,9 +537,47 @@ void RestoreWallpaper() {
 bool ApplyLockScreenPicture(const std::wstring& picture);
 void RestoreLockScreenPicture();
 
+// The QuasarOS picture since 2.6.1 (res\\wallpaper.jpg, built into QuasarOS.exe, so the in-app update
+// brings it too). Scaled once to cover the screen and kept as PNG in the data folder.
+static bool WriteBuiltInWallpaper(const std::wstring& path, int W, int H) {
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1001), RT_RCDATA);
+    HGLOBAL hg = r ? LoadResource(nullptr, r) : nullptr;
+    const BYTE* data = hg ? (const BYTE*)LockResource(hg) : nullptr;
+    DWORD size = r ? SizeofResource(nullptr, r) : 0;
+    if (!data || !size || W <= 0 || H <= 0) return false;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICStream> st;
+    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    ComPtr<IWICBitmapScaler> sc;
+    ComPtr<IWICBitmapClipper> clip;
+    ComPtr<IWICFormatConverter> cv;
+    UINT iw = 0, ih = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateStream(&st)) || FAILED(st->InitializeFromMemory((BYTE*)data, size)) ||
+        FAILED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) ||
+        FAILED(dec->GetFrame(0, &fr)) || FAILED(fr->GetSize(&iw, &ih)) || !iw || !ih)
+        return false;
+    // cover the screen, centred
+    float k = std::max((float)W / iw, (float)H / ih);
+    UINT sw = std::max<UINT>(W, (UINT)std::ceil(iw * k)), sh = std::max<UINT>(H, (UINT)std::ceil(ih * k));
+    WICRect rc{(INT)(sw - W) / 2, (INT)(sh - H) / 2, W, H};
+    if (FAILED(wic->CreateBitmapScaler(&sc)) || FAILED(sc->Initialize(fr.Get(), sw, sh, WICBitmapInterpolationModeHighQualityCubic)) ||
+        FAILED(wic->CreateBitmapClipper(&clip)) || FAILED(clip->Initialize(sc.Get(), &rc)) || FAILED(wic->CreateFormatConverter(&cv)) ||
+        FAILED(cv->Initialize(clip.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return false;
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    if (FAILED(cv->CopyPixels(nullptr, W * 4, (UINT)px.size(), px.data()))) return false;
+    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    return SavePng(path, px.data(), W, H, W * 4);
+}
+
 static std::wstring WallpaperFile() {
     int W = g.monitor.right - g.monitor.left, H = g.monitor.bottom - g.monitor.top;
-    std::wstring file = g.dataDir + (g.dark ? L"\\wallpaper-dark.png" : L"\\wallpaper-light.png");
+    std::wstring file = g.dataDir + L"\\wallpaper-2.6-" + std::to_wstring(W) + L"x" + std::to_wstring(H) + L".png";
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES || WriteBuiltInWallpaper(file, W, H)) return file;
+    // without the built-in picture: the drawn waves of earlier versions
+    file = g.dataDir + (g.dark ? L"\\wallpaper-dark.png" : L"\\wallpaper-light.png");
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) RenderWallpaper(file, W, H, g.dark);
     return file;
 }
