@@ -813,7 +813,7 @@ public:
             if (!(p->flags & SWP_NOZORDER)) {
                 HWND anchor = bottomAnchor();
                 if (anchor == hwnd) p->flags |= SWP_NOZORDER;   // already right above the desktop
-                else if (anchor) p->hwndInsertAfter = anchor;
+                else p->hwndInsertAfter = anchor ? anchor : HWND_BOTTOM;   // never above app windows
             }
             return 0;
         }
@@ -846,7 +846,8 @@ public:
     void keepAtBottom() {
         if (!visible()) return;
         HWND above = bottomAnchor();
-        if (!above || above == hwnd) return;
+        if (above == hwnd) return;
+        if (!above) above = HWND_BOTTOM;   // no Explorer desktop: rather hidden than above the apps
         SetWindowPos(hwnd, above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 

@@ -605,7 +605,14 @@ void CALLBACK Tick(HWND, UINT, UINT_PTR, DWORD) {
     SampleCpu();
     g_noteEdit.caretOn = !g_noteEdit.caretOn;
     g_cityField.caretOn = g_noteEdit.caretOn;
-    macdesk::Refresh();
+    // Redraw only what changes by itself: the clock's second hand, the system rings, music, a caret,
+    // and the dimming when another window comes to the front.
+    static bool lastDim = false;
+    bool dim = Dimmed();
+    bool live = g_editNote >= 0 || g_cityEdit || dim != lastDim;
+    lastDim = dim;
+    for (auto& w : g_w) if (w.type == wClock || w.type == wSystem || w.type == wMusic || w.type == wBattery) live = true;
+    if (live) macdesk::Refresh();
 }
 
 } // namespace
