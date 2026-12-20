@@ -37,7 +37,7 @@
 #include "switcher.h"
 #include "iconstyle.h"
 #include "widgetkit.h"
-namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); namespace macdesk { void Start(); } }
+namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
 #include <sstream>
 
 namespace q {
@@ -194,6 +194,8 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"wclick") { int t = 0; float x = 0, y = 0, w = 158; ws >> t >> x >> y >> w; wk::ClickExtra(t, S(x), S(y), D2D1::RectF(0, 0, S(w), S(158))); }
         else if (op == L"wkey") { int vk = 0; ws >> vk; wk::KeyExtra((UINT)vk); }
         else if (op == L"wtype") { for (wchar_t c : rest()) wk::CharExtra(c); }
+        else if (op == L"appy") { int so = -1; ws >> so; macdesk::AppyTest(rest(), so); }
+        else if (op == L"deskappy") { int on = 0; ws >> on; SetSettingI(L"deskAppy", on); macdesk::ApplySettings(); }
         else if (op == L"widgets-cat") { int c = 0; ws >> c; WidgetsTestCategory(c, false); }
         else if (op == L"widgets-place") { int c = 0; ws >> c; WidgetsTestCategory(c, true); }
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);

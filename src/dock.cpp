@@ -44,6 +44,8 @@ int Dock::indexOfKey(const std::wstring& key) const {
 
 static const wchar_t* kSettingsKey = L"quasaros.settings";
 static const wchar_t* kFilesKey = L"quasar.files";
+static const wchar_t* kAppyKey = L"quasaros.desktopappy";
+namespace macdesk { bool AppyOpen(); void ShowAppy(); void HideAppy(); }
 
 // The Explorer pin shows the QuasarOS file manager when it is enabled.
 static AppEntry FilesEntry() {
@@ -74,6 +76,42 @@ static void DrawFilesIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) {
     dc->FillRoundedRectangle(front, Brush(dc, Hex(0x70BCF7)));
     dc->DrawLine(D2D1::Point2F(x + s * 0.06f + rad, y + s * 0.31f + 0.5f), D2D1::Point2F(x + s * 0.94f - rad, y + s * 0.31f + 0.5f),
                  Brush(dc, Rgba(1, 1, 1, 0.45f)), std::max(1.0f, s * 0.012f));
+}
+
+static AppEntry AppyEntry() {
+    AppEntry a;
+    a.name = L"DesktopAppy";
+    a.key = kAppyKey;
+    return a;
+}
+
+// DesktopAppy: a small desktop (wallpaper blue, three icons) on a light plate (own artwork).
+static void DrawAppyIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) {
+    float W = r.right - r.left;
+    float body = W * 0.86f;
+    D2D1_RECT_F b = RectF(r.left + (W - body) / 2, r.top + (W - body) / 2, body, body);
+    FillSquircle(dc, RectF(b.left, b.top + body * 0.025f, body, body), body * 0.225f, Rgba(0, 0, 0, 0.18f));
+    FillSquircle(dc, b, body * 0.225f, g.dark ? Hex(0xF2F2F7) : Hex(0xFFFFFF));
+    // the screen
+    float sx = b.left + body * 0.14f, sy = b.top + body * 0.18f, sw = body * 0.72f, sh = body * 0.50f;
+    D2D1_RECT_F scr = D2D1::RectF(sx, sy, sx + sw, sy + sh);
+    ComPtr<ID2D1GradientStopCollection> gs;
+    D2D1_GRADIENT_STOP st[2] = {{0, Hex(0x5E5CE6)}, {1, Hex(0x0A84FF)}};
+    dc->CreateGradientStopCollection(st, 2, &gs);
+    ComPtr<ID2D1LinearGradientBrush> gb;
+    if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(sx, sy), D2D1::Point2F(sx + sw, sy + sh)), gs.Get(), &gb);
+    float sr = body * 0.05f;
+    if (gb) dc->FillRoundedRectangle(D2D1::RoundedRect(scr, sr, sr), gb.Get());
+    // icons on it: a folder, a page and an app
+    float t = body * 0.11f;
+    float iy = sy + sh * 0.30f;
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sx + sw * 0.12f, iy, sx + sw * 0.12f + t * 1.25f, iy + t), t * 0.15f, t * 0.15f), Brush(dc, Hex(0x92CFF7)));
+    dc->FillRectangle(D2D1::RectF(sx + sw * 0.44f, iy - t * 0.1f, sx + sw * 0.44f + t * 0.85f, iy + t), Brush(dc, Hex(0xFFFFFF)));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sx + sw * 0.70f, iy, sx + sw * 0.70f + t, iy + t), t * 0.25f, t * 0.25f), Brush(dc, Hex(0xFFCC00)));
+    // stand
+    D2D1_COLOR_F stand = g.dark ? Hex(0x8E8E93) : Hex(0xAEAEB2);
+    dc->FillRectangle(D2D1::RectF(b.left + body * 0.45f, sy + sh, b.left + body * 0.55f, sy + sh + body * 0.10f), Brush(dc, stand));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + body * 0.34f, sy + sh + body * 0.09f, b.left + body * 0.66f, sy + sh + body * 0.13f), body * 0.02f, body * 0.02f), Brush(dc, stand));
 }
 
 static AppEntry SettingsEntry() {
@@ -201,9 +239,15 @@ void Dock::refresh() {
     for (size_t i = 0; i < pins_.size(); ++i) {
         if (files && pins_[i].key == L"microsoft.windows.explorer") addApp(FilesEntry(), true);
         else addApp(pins_[i], true);
-        if (i == 0) { Item ap; ap.type = tApps; next.push_back(ap); }   // "Apps" sits next to the file manager
+        if (i == 0) {
+            Item ap; ap.type = tApps; next.push_back(ap);   // "Apps" sits next to the file manager
+            if (SettingI(L"appyDock", 1)) { addApp(AppyEntry(), true); next.back().running = macdesk::AppyOpen(); }
+        }
     }
-    if (pins_.empty()) { Item ap; ap.type = tApps; next.push_back(ap); }
+    if (pins_.empty()) {
+        Item ap; ap.type = tApps; next.push_back(ap);
+        if (SettingI(L"appyDock", 1)) { addApp(AppyEntry(), true); next.back().running = macdesk::AppyOpen(); }
+    }
     // Running apps that are not pinned, in a stable order.
     std::vector<std::wstring> order;
     for (auto& it : items_)
@@ -429,6 +473,7 @@ void Dock::draw(ID2D1DeviceContext* dc) {
         case tApp:
             if (it.app.key == kSettingsKey) DrawSettingsIcon(dc, ir);
             else if (it.app.key == kFilesKey) DrawFilesIcon(dc, ir);
+            else if (it.app.key == kAppyKey) DrawAppyIcon(dc, ir);
             else DrawAppIcon(dc, it.app.iconPath, ir, alpha);
             break;
         case tApps: glyph::AppsGrid(dc, ir); break;
@@ -546,7 +591,7 @@ void Dock::onMouseMove(float mx, float my) {
     // Start dragging a pinned app after a few pixels.
     if (pressed_ >= 0 && pressed_ < (int)items_.size()) {
         const Item& pi = items_[pressed_];
-        if (pi.type == tApp && pi.pinned && pi.app.key != kSettingsKey && std::hypot(mx - downX_, my - downY_) > S(8)) {
+        if (pi.type == tApp && pi.pinned && pi.app.key != kSettingsKey && pi.app.key != kAppyKey && std::hypot(mx - downX_, my - downY_) > S(8)) {
             dragging_ = true;
             dragOut_ = false;
             dragKey_ = pi.app.key;
@@ -649,6 +694,7 @@ void Dock::onMouseUp(float mx, float my, int button) {
     switch (it.type) {
     case tApp:
         if (it.app.key == kSettingsKey) OpenSettings();
+        else if (it.app.key == kAppyKey) macdesk::ShowAppy();
         else if (it.running) {
             // All windows minimised: the last one comes back out of the Dock (Genie).
             HWND visible = nullptr, minimized = nullptr;
@@ -693,7 +739,29 @@ void Dock::contextMenu(int i) {
     tip_.target = 0;
     auto it = items_[i];
     std::vector<MenuItem> m;
-    if (it.type == tApp && it.app.key == kSettingsKey) {
+    if (it.type == tApp && it.app.key == kAppyKey) {
+        MenuItem open;
+        open.text = macdesk::AppyOpen() ? T(L"Einblenden", L"Show") : T(L"Öffnen", L"Open");
+        open.action = [] { macdesk::ShowAppy(); };
+        m.push_back(open);
+        MenuItem only;
+        only.text = T(L"Schreibtisch nur in DesktopAppy", L"Desktop Only in DesktopAppy");
+        only.checked = SettingI(L"deskAppy", 0) != 0;
+        only.action = [] { SetSettingI(L"deskAppy", SettingI(L"deskAppy", 0) ? 0 : 1); ApplySettingChange(L"deskAppy"); };
+        m.push_back(only);
+        MenuItem keep;
+        keep.text = T(L"Im Dock behalten", L"Keep in Dock");
+        keep.checked = true;
+        keep.action = [this] { SetSettingI(L"appyDock", 0); refresh(); };
+        m.push_back(keep);
+        if (macdesk::AppyOpen()) {
+            m.push_back(MenuItem::Sep());
+            MenuItem quit;
+            quit.text = T(L"Beenden", L"Quit");
+            quit.action = [] { macdesk::HideAppy(); };
+            m.push_back(quit);
+        }
+    } else if (it.type == tApp && it.app.key == kSettingsKey) {
         MenuItem show;
         show.text = T(L"Einblenden", L"Show");
         show.action = [] { OpenSettings(); };

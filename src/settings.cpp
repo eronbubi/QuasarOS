@@ -529,6 +529,12 @@ public:
                                  T(L"Oder Rechtsklick auf den Schreibtisch: „Widgets bearbeiten …“", L"Or right-click the desktop: “Edit Widgets…”"));
                 wg.enabled = [this] { return geti(L"macDesktop", 1) != 0; };
                 d.rows.push_back(wg);
+                SRow only = toggle(T(L"Schreibtisch nur in DesktopAppy", L"Desktop only in DesktopAppy"), L"deskAppy", 0,
+                                   T(L"Der Schreibtisch zeigt nur Hintergrundbild und Widgets; Dateien, Ordner und Apps liegen im Fenster DesktopAppy. Verschoben wird nichts.",
+                                     L"The desktop shows only the wallpaper and widgets; files, folders and apps are in the DesktopAppy window. Nothing is moved."));
+                only.enabled = [this] { return geti(L"macDesktop", 1) != 0; };
+                d.rows.push_back(only);
+                d.rows.push_back(toggle(T(L"DesktopAppy im Dock", L"DesktopAppy in the Dock"), L"appyDock", 1));
             }
             d.rows.push_back(toggle(T(L"Mac-Rechtsklickmenü", L"Mac context menu"), L"deskmenu", 1));
             SRow size;
@@ -832,13 +838,14 @@ public:
         case 5: return T(L"Mitteilungszentrale", L"Notification Center");
         case 6: return T(L"Bildschirm sperren", L"Lock Screen");
         case 7: return T(L"Quasar-Assistent", L"Quasar assistant");
+        case 8: return L"DesktopAppy";
         default: return L"–";
         }
     }
     void cornerMenu(const wchar_t* key, int def) {
         int cur = geti(key, def);
         std::vector<MenuItem> items;
-        for (int a = 0; a <= 7; ++a) {
+        for (int a = 0; a <= 8; ++a) {
             MenuItem it;
             it.text = cornerName(a);
             it.checked = cur == a;

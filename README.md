@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.3.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.4.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -39,6 +39,13 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.4
+
+| | |
+|---|---|
+| **DesktopAppy** | Der ganze Schreibtisch in einem App-Fenster: Ordner, Dateien und Apps im Mac-Look, mit Suche (einfach lostippen), Sortieren nach Name, Art oder Datum und Scrollen. Alles, was der Schreibtisch kann, geht auch hier: Doppelklick öffnet, Ziehen und Ablegen mit anderen Apps, Umbenennen, Papierkorb, Kopieren und Einsetzen, neuer Ordner, Rechtsklick-Menü. Öffnen über das Symbol im Dock, Rechtsklick auf den Schreibtisch → „DesktopAppy öffnen“ oder eine aktive Ecke. |
+| **Aufgeräumter Schreibtisch** | „Schreibtisch nur in DesktopAppy“ (Rechtsklick auf den Schreibtisch oder Einstellungen → Schreibtisch & Dock): Der Schreibtisch zeigt nur noch Hintergrundbild und Widgets, Dateien, Ordner und Apps liegen im Fenster. Verschoben wird nichts, die Dateien bleiben im Ordner „Desktop“; ausschalten bringt alles an seinen alten Platz zurück. |
 
 ## Neu in 2.3
 

@@ -124,7 +124,7 @@ void ShellSuppressTaskbarCreated(bool on) { g_suppressTbc = on; }
 
 // ---- Hot corners (macOS): the pointer rests in a screen corner, an action runs. ----------
 // Settings corner.tl / corner.tr / corner.bl / corner.br: 0 none, 1 Mission Control, 2 Apps,
-// 3 desktop, 4 Spotlight, 5 Notification Center, 6 lock screen, 7 Quasar assistant.
+// 3 desktop, 4 Spotlight, 5 Notification Center, 6 lock screen, 7 Quasar assistant, 8 DesktopAppy.
 static int g_corner[4] = {0, 0, 0, 3};
 static int g_cornerAt = -1;
 static double g_cornerSince = 0;
@@ -140,7 +140,7 @@ static void LoadCorners() {
 }
 
 void ToggleNotificationCenter();
-namespace macdesk { void Start(); void Stop(); void ApplySettings(); void Relayout(); }
+namespace macdesk { void Start(); void Stop(); void ApplySettings(); void Relayout(); void ToggleAppy(); }
 
 static void CornerTick() {
     POINT p;
@@ -166,6 +166,7 @@ static void CornerTick() {
     case 5: ToggleNotificationCenter(); break;
     case 6: LockWorkStation(); break;
     case 7: AiToggleAssistant(); break;
+    case 8: macdesk::ToggleAppy(); break;
     default: break;
     }
 }
@@ -375,7 +376,8 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
     else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
     else if (key == L"glassLive") capture.setLive(v != 0);
-    else if (key == L"macDesktop" || key == L"deskStacks") macdesk::ApplySettings();
+    else if (key == L"macDesktop" || key == L"deskStacks" || key == L"deskAppy") macdesk::ApplySettings();
+    else if (key == L"appyDock") RefreshDock();
     else if (key == L"batteryPercent" || key == L"powerSave") { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"corner.", 0) == 0) LoadCorners();
     else if (key == L"menuExtras") {
