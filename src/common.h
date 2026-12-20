@@ -56,6 +56,13 @@ enum KeyAction : int {
     // Quasar Intelligence (ai.h)
     KA_AI_WRITE = 20,             // Ctrl+Alt+W: Writing Tools
     KA_AI_ASSIST = 21,            // Ctrl pressed twice: assistant
+    // App switcher (switcher.h)
+    KA_SWITCH_NEXT = 30,
+    KA_SWITCH_PREV = 31,
+    KA_SWITCH_COMMIT = 32,
+    KA_SWITCH_CANCEL = 33,
+    KA_SWITCH_QUIT = 34,
+    KA_CYCLE_WINDOWS = 35,
 };
 
 namespace q {

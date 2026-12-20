@@ -2,6 +2,7 @@
 #include "shell.h"
 #include "tray.h"
 #include "winarrange.h"
+#include "switcher.h"
 #include "windowfx.h"
 #include "update.h"
 #include <shellscalingapi.h>
@@ -321,6 +322,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
+    else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
     else if (key == L"menuExtras") {
         if (v && g_systemApplied) StartTray();
         else tray::Stop();
@@ -398,6 +400,7 @@ bool StartShell() {
         keys::SetWinKeyOpensApps(st.geti(L"winkey", 1) != 0);
         keys::SetDesktopMenu(st.geti(L"deskmenu", 1) != 0);
         keys::SetAiKeys(st.geti(L"aiEnabled", 1) != 0);
+        keys::SetMacSwitcher(st.geti(L"macAltTab", 1) != 0);
     }
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
@@ -587,6 +590,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         }
         if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
         if (wp == kRevealTimer) { RevealTick(); return true; }
+        if (wp == 0x5A10) { switcher::ShowNow(); return true; }   // app switcher: Alt is still down
         if (wp == kAiSetupTimer) { KillTimer(h, kAiSetupTimer); AiSetupMaybeOffer(); return true; }
         if (wp == kUpdateTimer) {
             // Every 30 minutes: 48 requests a day stay far below GitHub's limit of 60 per hour,
@@ -618,6 +622,12 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_SHAKECURSOR: StartShakeCursor(); break;
         case KA_AI_WRITE: AiWritingTools(); break;
         case KA_AI_ASSIST: AiToggleAssistant(); break;
+        case KA_SWITCH_NEXT: switcher::Next(); break;
+        case KA_SWITCH_PREV: switcher::Prev(); break;
+        case KA_SWITCH_COMMIT: switcher::Commit(); break;
+        case KA_SWITCH_CANCEL: switcher::Cancel(); break;
+        case KA_SWITCH_QUIT: switcher::QuitSelected(); break;
+        case KA_CYCLE_WINDOWS: switcher::CycleWindows(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {

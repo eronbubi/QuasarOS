@@ -7,9 +7,12 @@
 //   Right click on the desktop -> macOS desktop menu (Alt + right click keeps the Windows menu)
 //   Ctrl+Alt+W         -> Quasar Intelligence Writing Tools
 //   Ctrl, Ctrl         -> Quasar assistant (two quick Ctrl presses without other keys)
+//   Alt+Tab            -> app switcher in the macOS style (Esc cancels, Q quits the app)
+//   Alt+(key above Tab) -> next window of the app in front
 #include "common.h"
 #include "ai.h"
 #include "island.h"
+#include "system.h"
 #include <thread>
 #include <atomic>
 
@@ -31,6 +34,11 @@ static const WORD kMaskKey = 0xE8;   // unassigned virtual key used to mask lone
 static std::atomic<bool> g_aiKeys{true};
 static bool g_altW = false, g_wSwallowed = false;
 static CtrlTapDetector g_ctrlTap;
+// App switcher
+static std::atomic<bool> g_macSwitcher{true};
+static bool g_switching = false;     // Alt+Tab handled: the switcher is open while Alt is down
+static bool g_altGrave = false;      // Alt+(key above Tab) handled; mask the Alt release
+static const DWORD kScanGrave = 0x29; // the key above Tab on every layout
 
 static void SendMaskThen(WORD vk) {
     INPUT in[3]{};
@@ -100,6 +108,52 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         if (isAlt && up && g_altW) {
             g_altW = false;
             SendMaskThen((WORD)vk);   // keeps the app's menu from activating on Alt release
+            return 1;
+        }
+    }
+
+    // App switcher (Alt sits where Cmd sits on a Mac keyboard). Games and videos in real full
+    // screen keep Windows' own Alt+Tab.
+    if (g_macSwitcher && !g_winDown) {
+        bool grave = k->scanCode == kScanGrave && !(k->flags & LLKHF_EXTENDED);
+        if (vk == VK_TAB && down && Down(VK_MENU) && !Down(VK_CONTROL)) {
+            if (!g_switching) {
+                HWND fg = GetForegroundWindow();
+                if (fg && sys::IsFullscreenWindow(fg)) return CallNextHookEx(g_kb, code, wp, lp);
+            }
+            g_switching = true;
+            PostMessageW(g_notify, WM_Q_KEY, Down(VK_SHIFT) ? KA_SWITCH_PREV : KA_SWITCH_NEXT, 0);
+            return 1;
+        }
+        if (g_switching) {
+            if (!Down(VK_MENU) && !isAlt) {   // Alt went up where we could not see it
+                g_switching = false;
+                PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_COMMIT, 0);
+                return CallNextHookEx(g_kb, code, wp, lp);
+            }
+            if (isAlt && up) {
+                g_switching = false;
+                PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_COMMIT, 0);
+                SendMaskThen((WORD)vk);   // keeps the app's menu from activating on Alt release
+                return 1;
+            }
+            if (vk == VK_TAB) return 1;
+            if (vk == VK_ESCAPE) { if (down) { g_switching = false; PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_CANCEL, 0); g_altGrave = true; } return 1; }
+            if (vk == VK_RIGHT) { if (down) PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_NEXT, 0); return 1; }
+            if (vk == VK_LEFT || grave) { if (down) PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_PREV, 0); return 1; }
+            if (vk == 'Q') { if (down) PostMessageW(g_notify, WM_Q_KEY, KA_SWITCH_QUIT, 0); return 1; }
+            if (isAlt) return CallNextHookEx(g_kb, code, wp, lp);
+            return 1;   // other keys do nothing while the switcher is open
+        }
+        if (grave && down && Down(VK_MENU) && !Down(VK_CONTROL) && !Down(VK_SHIFT)) {
+            PostMessageW(g_notify, WM_Q_KEY, KA_CYCLE_WINDOWS, 0);
+            g_altGrave = true;
+            return 1;
+        }
+        if (grave && up && g_altGrave) return 1;
+        if (isAlt && up && g_altGrave) {
+            g_altGrave = false;
+            SendMaskThen((WORD)vk);
             return 1;
         }
     }
@@ -260,6 +314,7 @@ void Stop() {
 
 void SetWinKeyOpensApps(bool on) { g_winKeyApps = on; }
 void SetDesktopMenu(bool on) { g_deskMenu = on; }
+void SetMacSwitcher(bool on) { g_macSwitcher = on; }
 void SetAiKeys(bool on) { g_aiKeys = on; }
 
 } // namespace q::keys
