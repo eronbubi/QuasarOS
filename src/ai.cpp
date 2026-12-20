@@ -714,6 +714,8 @@ static void Glow(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, u
     if (rb) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), rb.Get());
 }
 
+void AiGlowAt(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, uint32_t rgb, float alpha) { Glow(dc, x, y, rx, ry, rgb, alpha); }
+
 void AiDrawStreak(ID2D1DeviceContext* dc, float cx, float cy, float len, float thick, double t, float energy, bool hot, float alpha) {
     if (alpha <= 0.01f || len < 1) return;
     energy = std::clamp(energy, 0.0f, 1.0f);

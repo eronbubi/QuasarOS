@@ -118,6 +118,8 @@ void AiDrawDots(ID2D1DeviceContext* dc, float x, float cy, float size, const D2D
 // Dynamic Island of iOS 27. len/thick: size of the streak; t: seconds (motion); energy 0..1
 // (listening 0, thinking, speaking: brighter and thicker); hot: a bright spot runs along it.
 void AiDrawStreak(ID2D1DeviceContext* dc, float cx, float cy, float len, float thick, double t, float energy, bool hot, float alpha);
+// A soft elliptic glow (centre colour fading out), e.g. around the text caret.
+void AiGlowAt(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, uint32_t rgb, float alpha);
 // The Quasar Intelligence logo: a black lens with the streak (menu bar, small places).
 void AiDrawLogo(ID2D1DeviceContext* dc, float cx, float cy, float radius, double t, float energy, float alpha);
 

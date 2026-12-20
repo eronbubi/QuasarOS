@@ -506,9 +506,8 @@ public:
     bool userScrolled = false;
 
     // One bubble that grows out of the island: the light on top, the question field under it and
-    // the answer below that (design px). The edge is real Liquid Glass (kRim wide).
-    static constexpr float kW = 440, kLightH = 78, kFieldH = 46, kAnswerMax = 340, kRadius = 44, kPad = 40, kTop = 4, kRim = 11, kFeather = 14;
-    static constexpr float kInside = 0.93f;   // how dark the inside is (the glass shows a little through)
+    // the answer below that (design px). Black on top; the Liquid Glass shows at the bottom edge.
+    static constexpr float kW = 440, kLightH = 78, kFieldH = 46, kAnswerMax = 340, kRadius = 44, kPad = 40, kTop = 4, kRim = 8;
 
     void init() {
         create(L"QuasarOS Assistant", true);
@@ -835,29 +834,37 @@ public:
         D2D1_RECT_F bb = b;
         if (notchStyle) bb.top -= rad;
         float k = grow();
-        // The island itself (no glass yet) is all black; the bubble is dark glass: a clear Liquid
-        // Glass rim that runs softly into the dark inside (no hard edge, no drawn outline).
-        float rim = S(kRim) * k, feather = S(kFeather) * k;
+        // Like "Search or Ask" on the iPhone: black on top, and the Liquid Glass shows at the bottom,
+        // where the black thins out over the last few pixels and a bright lip of light runs along the
+        // lower edge. The island itself (no glass yet) is all black.
         if (k < 1.0f) dc->FillRoundedRectangle(D2D1::RoundedRect(bb, rad, rad), Brush(dc, Rgba(0, 0, 0, 1.0f - k)));
-        auto inset = [&](float d) { return D2D1::RectF(bb.left + d, bb.top + d, bb.right - d, bb.bottom - d); };
-        float dark = kInside + (1.0f - kInside) * (1.0f - k);
-        D2D1_RECT_F core = inset(rim + feather);
-        float coreR = std::max(0.0f, rad - rim - feather);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(core, coreR, coreR), Brush(dc, Rgba(0, 0, 0, dark)));
-        if (feather > 0.5f) {
-            const int K = 14;
-            float wK = feather / K;
-            for (int i = 0; i < K; ++i) {
-                float d = rim + wK * (i + 0.5f);
-                float t = (i + 0.5f) / K;
-                float a = dark * t * t * (3 - 2 * t);   // smooth ramp from the glass into the dark
-                D2D1_RECT_F r = inset(d);
-                float rr = std::max(0.0f, rad - d);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(r, rr, rr), Brush(dc, Rgba(0, 0, 0, a)), wK + S(0.35f));
+        {
+            float band = S(46);
+            D2D1_GRADIENT_STOP st[4] = {{0.0f, Rgba(0, 0, 0, 0.97f)}, {0.55f, Rgba(0, 0, 0, 0.86f)},
+                                        {0.85f, Rgba(0, 0, 0, 0.66f)}, {1.0f, Rgba(0, 0, 0, 0.52f)}};
+            ComPtr<ID2D1GradientStopCollection> gs;
+            dc->CreateGradientStopCollection(st, 4, &gs);
+            ComPtr<ID2D1LinearGradientBrush> fill;
+            if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, bb.bottom - band), D2D1::Point2F(0, bb.bottom)), gs.Get(), &fill);
+            if (fill) {
+                fill->SetOpacity(k);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(bb, rad, rad), fill.Get());
+            }
+            // The edge: almost invisible on top, a bright lip at the bottom.
+            D2D1_GRADIENT_STOP es[4] = {{0.0f, Rgba(1, 1, 1, 0.06f)}, {0.6f, Rgba(1, 1, 1, 0.09f)},
+                                        {0.88f, Rgba(1, 1, 1, 0.28f)}, {1.0f, Rgba(1, 1, 1, 0.75f)}};
+            ComPtr<ID2D1GradientStopCollection> eg;
+            dc->CreateGradientStopCollection(es, 4, &eg);
+            ComPtr<ID2D1LinearGradientBrush> edge;
+            if (eg) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, bb.top), D2D1::Point2F(0, bb.bottom)), eg.Get(), &edge);
+            if (edge) {
+                edge->SetOpacity(k);
+                D2D1_RECT_F o = D2D1::RectF(bb.left + S(0.6f), bb.top + S(0.6f), bb.right - S(0.6f), bb.bottom - S(0.6f));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(o, rad - S(0.6f), rad - S(0.6f)), edge.Get(), S(1.2f));
             }
         }
-        D2D1_RECT_F in = inset(rim);
-        float inR = std::max(0.0f, rad - rim);
+        D2D1_RECT_F in = bb;
+        float inR = rad;
         // Everything inside is clipped by the bubble.
         ComPtr<ID2D1RoundedRectangleGeometry> geo;
         gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(in, inR, inR), &geo);
@@ -881,30 +888,30 @@ public:
 
     void drawField(ID2D1DeviceContext* dc, float a) {
         D2D1_RECT_F f = fieldRect();
-        D2D1_RECT_F pillR = D2D1::RectF(f.left + S(10), f.top + S(3), f.right - S(10), f.bottom - S(5));
-        float pr = (pillR.bottom - pillR.top) / 2;
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pillR, pr, pr), Brush(dc, Rgba(1, 1, 1, 0.08f * a)));
-        float cy = (pillR.top + pillR.bottom) / 2;
-        D2D1_RECT_F tr = D2D1::RectF(pillR.left + S(16), pillR.top, pillR.right - S(44), pillR.bottom);
-        dc->PushAxisAlignedClip(tr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto* fnt = Font(S(15));
+        float cy = (f.top + f.bottom) / 2;
+        D2D1_RECT_F tr = D2D1::RectF(f.left + S(22), f.top, f.right - S(52), f.bottom);
+        auto* fnt = Font(S(18));
+        float tw = field.text.empty() ? 0 : MeasureText(field.text, fnt).width;
+        float off = std::max(0.0f, tw - (tr.right - tr.left) + S(4));   // long questions scroll left
+        dc->PushAxisAlignedClip(D2D1::RectF(tr.left - S(12), f.top, tr.right, f.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         if (field.text.empty())
-            DrawText(dc, busy ? std::wstring(T(L"Denkt nach â€¦", L"Thinkingâ€¦")) : std::wstring(T(L"Quasar fragen", L"Ask Quasar")), fnt, tr, Rgba(1, 1, 1, 0.45f * a), true);
-        else {
-            // Long questions scroll to the left so the end stays visible.
-            float tw = MeasureText(field.text, fnt).width;
-            float off = std::max(0.0f, tw - (tr.right - tr.left) + S(4));
+            DrawText(dc, busy ? std::wstring(T(L"Denkt nach …", L"Thinking…")) : std::wstring(T(L"Quasar fragen", L"Ask Quasar")), fnt,
+                     D2D1::RectF(tr.left + S(3), tr.top, tr.right, tr.bottom), Rgba(1, 1, 1, 0.42f * a), true);
+        else
             DrawText(dc, field.text, fnt, D2D1::RectF(tr.left - off, tr.top, tr.right + S(2000), tr.bottom), Rgba(1, 1, 1, 0.95f * a), true);
-        }
-        if (field.caretOn && (g.headless || GetForegroundWindow() == hwnd) && !closing) {
-            float tw = field.text.empty() ? 0 : std::min(MeasureText(field.text, fnt).width, tr.right - tr.left - S(4));
-            float x0 = tr.left + tw + S(1);
-            dc->FillRectangle(D2D1::RectF(x0, cy - S(9), x0 + S(2), cy + S(9)), Brush(dc, D2D1::ColorF(0xD8456A, a)));
+        // Caret with a soft wine red glow (iOS: a white line in a coloured glow).
+        bool focused = g.headless || GetForegroundWindow() == hwnd;
+        if (focused && !closing) {
+            float x0 = tr.left + std::min(tw, tr.right - tr.left - S(4)) - off * 0 + S(1);
+            if (field.text.empty()) x0 = tr.left;
+            float blink = field.caretOn ? 1.0f : 0.25f;
+            AiGlowAt(dc, x0 + S(1), cy, S(7), S(16), 0xD8456A, 0.55f * a * blink);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, cy - S(12), x0 + S(2.2f), cy + S(12)), S(1.1f), S(1.1f)), Brush(dc, Rgba(1, 1, 1, 0.95f * a * blink)));
         }
         dc->PopAxisAlignedClip();
         if (VoiceAvailable()) {
             D2D1_RECT_F v = voiceRect();
-            DrawSpeaker(dc, (v.left + v.right) / 2 - S(4), cy, S(17), VoiceWanted(), Rgba(1, 1, 1, (VoiceWanted() ? 0.75f : 0.4f) * a));
+            DrawSpeaker(dc, (v.left + v.right) / 2 - S(4), cy, S(19), VoiceWanted(), Rgba(1, 1, 1, (VoiceWanted() ? 0.6f : 0.35f) * a));
         }
     }
 
