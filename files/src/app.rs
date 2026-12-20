@@ -63,6 +63,63 @@ pub enum Sort {
     Date,
     Type,
     Size,
+    Added,
+}
+
+impl Sort {
+    fn code(self) -> u8 {
+        match self {
+            Sort::Name => 0,
+            Sort::Date => 1,
+            Sort::Type => 2,
+            Sort::Size => 3,
+            Sort::Added => 4,
+        }
+    }
+    fn from_code(c: u8) -> Option<Sort> {
+        Some(match c {
+            0 => Sort::Name,
+            1 => Sort::Date,
+            2 => Sort::Type,
+            3 => Sort::Size,
+            4 => Sort::Added,
+            _ => return None,
+        })
+    }
+}
+
+/// Sort order per folder, like Finder: every folder keeps its own. Downloads starts with the newest
+/// first (Date Added). Saved as files-sort.txt next to settings.ini, one "<code> <asc> <path>" per line.
+fn sort_file() -> Option<std::path::PathBuf> {
+    Some(crate::theme::quasar_settings_path()?.with_file_name("files-sort.txt"))
+}
+
+fn load_sorts() -> HashMap<String, (Sort, bool)> {
+    let mut m = HashMap::new();
+    if let Some(text) = sort_file().and_then(|p| std::fs::read_to_string(p).ok()) {
+        for line in text.lines() {
+            let mut it = line.splitn(3, ' ');
+            if let (Some(c), Some(a), Some(path)) = (it.next(), it.next(), it.next()) {
+                if let (Ok(c), Some(path)) = (c.parse::<u8>(), Some(path.to_lowercase())) {
+                    if let Some(s) = Sort::from_code(c) {
+                        m.insert(path, (s, a == "1"));
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+
+fn save_sorts(m: &HashMap<String, (Sort, bool)>) {
+    if let Some(p) = sort_file() {
+        let mut lines: Vec<String> = m.iter().map(|(path, (s, a))| format!("{} {} {}", s.code(), if *a { 1 } else { 0 }, path)).collect();
+        lines.sort();
+        if lines.len() > 500 {
+            lines.truncate(500);
+        }
+        let _ = std::fs::write(p, lines.join("\n") + "\n");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,6 +209,9 @@ pub struct App {
     anchor: Option<usize>,
     cursor: Option<usize>,
     sort: Sort,
+    /// Sort order per folder (lower-case path), see load_sorts.
+    sorts: HashMap<String, (Sort, bool)>,
+    downloads: String,
     asc: bool,
     mode: Mode,
     scroll: f32,
@@ -282,6 +342,8 @@ impl App {
             anchor: None,
             cursor: None,
             sort: Sort::Name,
+            sorts: load_sorts(),
+            downloads: fsys::known_folder(&FOLDERID_Downloads).map(|p| p.to_lowercase()).unwrap_or_default(),
             asc: true,
             mode: Mode::List,
             scroll: 0.0,
@@ -456,6 +518,16 @@ impl App {
         self.search_stop.store(true, Ordering::Relaxed);
         self.ql_close();
         self.loc = loc;
+        if let Loc::Dir(path) = &self.loc {
+            let key = path.trim_end_matches('\\').to_lowercase();
+            let (s, a) = match self.sorts.get(&key) {
+                Some(v) => *v,
+                None if !self.downloads.is_empty() && key == self.downloads => (Sort::Added, false),
+                None => (Sort::Name, true),
+            };
+            self.sort = s;
+            self.asc = a;
+        }
         self.gen += 1;
         self.loading = true;
         self.error = None;
@@ -853,6 +925,25 @@ impl App {
         self.rebuild_view_keep(m);
     }
 
+    /// The user picked a sort order: this folder keeps it.
+    fn sort_changed(&mut self) {
+        if let Loc::Dir(path) = &self.loc {
+            let key = path.trim_end_matches('\\').to_lowercase();
+            self.sorts.insert(key, (self.sort, self.asc));
+            save_sorts(&self.sorts);
+        }
+        self.rebuild_view();
+    }
+
+    /// The date column shows the date added while sorting by it, else the date modified.
+    fn date_sort(&self) -> Sort {
+        if self.sort == Sort::Added {
+            Sort::Added
+        } else {
+            Sort::Date
+        }
+    }
+
     fn rebuild_view_keep(&mut self, marks: Marks) {
         let q = if matches!(self.loc, Loc::Search { .. }) { String::new() } else { self.search.string().to_lowercase() };
         let mut v: Vec<usize> = (0..self.items.len()).filter(|&i| q.is_empty() || self.items[i].name.to_lowercase().contains(&q)).collect();
@@ -873,12 +964,13 @@ impl App {
         let name_cmp = |a: usize, b: usize| unsafe { StrCmpLogicalW(&keys[a], &keys[b]).cmp(&0) };
         v.sort_by(|&a, &b| {
             let (x, y) = (&items[a], &items[b]);
-            if x.dir != y.dir {
-                return y.dir.cmp(&x.dir); // folders first
+            if x.dir != y.dir && sort != Sort::Added {
+                return y.dir.cmp(&x.dir); // folders first (by date added mixed, like Finder's Downloads)
             }
             let o = match sort {
                 Sort::Name => name_cmp(a, b),
                 Sort::Date => x.mtime.cmp(&y.mtime).then_with(|| name_cmp(a, b)),
+                Sort::Added => x.ctime.cmp(&y.ctime).then_with(|| x.mtime.cmp(&y.mtime)).then_with(|| name_cmp(a, b)),
                 Sort::Size => x.size.cmp(&y.size).then_with(|| name_cmp(a, b)),
                 Sort::Type => {
                     let tx = types.get(if x.dir { "/" } else { &x.ext }).map(|s| s.as_str()).unwrap_or("");
@@ -1623,7 +1715,7 @@ impl App {
             if !renaming {
                 self.gfx.text(&name, ltrb(r.left + 34.0 * s, r.top, edges[1] - 8.0 * s, r.bottom), 13.0 * s, Weight::Regular, txt, Align::Left);
             }
-            self.gfx.text(&fsys::fmt_date(it.mtime), ltrb(edges[1] + 4.0 * s, r.top, edges[2] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
+            self.gfx.text(&fsys::fmt_date(if self.sort == Sort::Added { it.ctime } else { it.mtime }), ltrb(edges[1] + 4.0 * s, r.top, edges[2] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
             let third = if search { fsys::parent(&it.path).unwrap_or_default() } else { self.type_of(i) };
             self.gfx.text(&third, ltrb(edges[2] + 4.0 * s, r.top, edges[3] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
             let size = if it.dir { "--".to_string() } else { fsys::fmt_size(it.size) };
@@ -1640,8 +1732,9 @@ impl App {
         let hr = ltrb(c.left, c.top, c.right, c.top + HEAD_H * s);
         g.fill(hr, t.bg);
         g.fill(ltrb(c.left + 8.0 * s, hr.bottom - 1.0, c.right - 8.0 * s, hr.bottom), t.sep);
-        let names = [tr(T::ColName), tr(T::ColDate), if search { tr(T::ColWhere) } else { tr(T::ColKind) }, tr(T::ColSize)];
-        let keys = [Sort::Name, Sort::Date, Sort::Type, Sort::Size];
+        let added = self.sort == Sort::Added;
+        let names = [tr(T::ColName), if added { tr(T::ColAdded) } else { tr(T::ColDate) }, if search { tr(T::ColWhere) } else { tr(T::ColKind) }, tr(T::ColSize)];
+        let keys = [Sort::Name, self.date_sort(), Sort::Type, Sort::Size];
         for k in 0..4 {
             let r = ltrb(edges[k], hr.top, edges[k + 1], hr.bottom);
             if self.hot == Hot::Head(k as u8) {
@@ -2003,14 +2096,14 @@ impl App {
                 }
             }
             Hot::Head(k) => {
-                let key = [Sort::Name, Sort::Date, Sort::Type, Sort::Size][k as usize];
+                let key = [Sort::Name, self.date_sort(), Sort::Type, Sort::Size][k as usize];
                 if self.sort == key {
                     self.asc = !self.asc;
                 } else {
                     self.sort = key;
                     self.asc = key == Sort::Name || key == Sort::Type;
                 }
-                self.rebuild_view();
+                self.sort_changed();
             }
             Hot::Row(v) => {
                 // A plain click on an already selected item selects only it (multi-drag did not happen).
@@ -2186,6 +2279,7 @@ impl App {
                     sort(tr(T::ColDate), 19, Sort::Date),
                     sort(tr(T::ColKind), 20, Sort::Type),
                     sort(tr(T::ColSize), 21, Sort::Size),
+                    sort(tr(T::ColAdded), 28, Sort::Added),
                     MItem::sep(),
                     MItem::new(tr(T::Ascending), 22).check(self.asc),
                     MItem::new(tr(T::Descending), 23).check(!self.asc),
@@ -2336,18 +2430,18 @@ impl App {
             }
             16 => self.set_mode(Mode::List),
             17 => self.set_mode(Mode::Icons),
-            18..=21 => {
-                self.sort = [Sort::Name, Sort::Date, Sort::Type, Sort::Size][(id - 18) as usize];
+            18..=21 | 28 => {
+                self.sort = if id == 28 { Sort::Added } else { [Sort::Name, Sort::Date, Sort::Type, Sort::Size][(id - 18) as usize] };
                 self.asc = matches!(self.sort, Sort::Name | Sort::Type);
-                self.rebuild_view();
+                self.sort_changed();
             }
             22 => {
                 self.asc = true;
-                self.rebuild_view();
+                self.sort_changed();
             }
             23 => {
                 self.asc = false;
-                self.rebuild_view();
+                self.sort_changed();
             }
             25 => {
                 for it in self.selected_items().iter().filter(|it| it.dir) {

@@ -14,6 +14,8 @@ pub struct Item {
     pub dir: bool,
     pub size: u64,
     pub mtime: u64,
+    /// Creation time on this disk: when a download or copy arrived ("Date Added" in Finder).
+    pub ctime: u64,
     pub attrs: u32,
     pub ext: String, // lower case, without dot
 }
@@ -66,6 +68,7 @@ fn item_from(dir: &str, d: &WIN32_FIND_DATAW) -> Item {
         dir: isdir,
         size: ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64,
         mtime: filetime(d.ftLastWriteTime),
+        ctime: filetime(d.ftCreationTime),
         attrs: d.dwFileAttributes,
         ext,
         name,
