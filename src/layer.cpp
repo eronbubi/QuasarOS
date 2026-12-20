@@ -281,14 +281,16 @@ bool Shell::frame() {
     // Masked capture (capture.h): tell the capture where QuasarOS draws, so the glass never
     // samples QuasarOS itself while screenshots and recordings still show it.
     if (capture.masked() && !g.headless) {
-        std::vector<RECT> fixed, freeze, wins;
+        std::vector<RECT> fixed, freeze, glassy, wins;
         int gm = Si(28);
         for (Layer* l : copy) {
             if (!l->visible() || !l->hwnd || !IsWindowVisible(l->hwnd) || l->excludedFromCapture() || !l->canExcludeFromCapture()) continue;
             RECT wr{l->x, l->y, l->x + l->w, l->y + l->h};
             wins.push_back(wr);
             bool persistent = l == (Layer*)menubar || l == (Layer*)dock;
-            auto& out = persistent ? fixed : freeze;
+            // Glass needs the live picture of what is behind it; other QuasarOS windows only have
+            // to stay out of the picture (the old one is kept there).
+            auto& out = persistent ? fixed : l->usesGlass() ? glassy : freeze;
             auto add = [&](const D2D1_RECT_F& r, int m) {
                 out.push_back(RECT{l->x + (LONG)std::floor(r.left) - m, l->y + (LONG)std::floor(r.top) - m,
                                    l->x + (LONG)std::ceil(r.right) + m, l->y + (LONG)std::ceil(r.bottom) + m});
@@ -300,7 +302,7 @@ bool Shell::frame() {
             else if (gs.empty()) out.push_back(wr);
             if (l == (Layer*)menubar) fixed.push_back(wr);
         }
-        capture.setMasks(std::move(fixed), std::move(freeze), std::move(wins));
+        capture.setMasks(std::move(fixed), std::move(freeze), std::move(glassy), std::move(wins));
     }
     // Glass is only redrawn when something changed right behind it.
     std::vector<std::pair<Layer*, bool>> plan;

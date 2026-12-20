@@ -6,6 +6,9 @@
 //    the capture where its own windows are; there the picture keeps what was behind them before
 //    they appeared ("freeze"), or the desktop wallpaper for the menu bar and the Dock ("fixed").
 //    The glass never sees itself, and recordings see QuasarOS.
+//    Since 2.1 the desktop and the windows behind the glass are captured one by one (wincap.h)
+//    and painted there live; freeze and wallpaper are only the fallback until their pictures
+//    arrive, or where window capture is not available.
 #pragma once
 #include "gfx.h"
 #include <atomic>
@@ -38,14 +41,19 @@ public:
     // Colour (0xRRGGBB) of one screen pixel from the latest frame (UI thread).
     bool pixel(POINT screenPt, uint32_t& rgb);
     uint64_t frameCount() const { return frames_; }
+    // Tests: the next frame of the screen counts as the first one.
+    void forgetFrame() { ready_ = false; }
 
     // ---- masked mode (see above) ----
     void setMasked(bool on);
     bool masked() const { return masked_; }
     // UI thread, every frame: screen rects of QuasarOS content. fixed: the wallpaper is there;
-    // freeze: keeps the picture from before; windows: changes fully inside these are QuasarOS
-    // itself drawing and do not count as "changed behind the glass".
-    void setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> windows);
+    // freeze: keeps the picture from before; glass: like freeze, but glass is drawn there, so the
+    // live picture of what is behind is painted in (fixed too); windows: changes fully inside
+    // these are QuasarOS itself drawing and do not count as "changed behind the glass".
+    void setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> glass, std::vector<RECT> windows);
+    // Live pictures of the windows behind the glass (wincap.h) are running.
+    bool live() const { return underlay_; }
     // UI thread: the wallpaper as the desktop shows it (fill), for the fixed rects. Reloads only
     // when the file or the screen size changed.
     void loadWallpaper();
@@ -53,6 +61,9 @@ public:
 private:
     void threadMain();
     void copyMasked(ID3D11Texture2D* src);
+    bool paintLive(const RECT& r);              // GpuLock held
+    void trackLive();
+    void pollLive();
     bool createDupl();
     bool ensureTexture(UINT w, UINT h, DXGI_FORMAT f);
 
@@ -83,7 +94,12 @@ private:
     // masked mode
     std::atomic<bool> masked_{false};
     std::mutex maskMx_;
-    std::vector<RECT> fixed_, freeze_, windows_;
+    std::vector<RECT> fixed_, freeze_, glass_, windows_;
+    ComPtr<ID3D11RenderTargetView> rtv_;
+    bool underlay_ = false;
+    std::atomic<bool> wallNew_{false};      // a new wallpaper: the capture thread puts it in
+    bool wantLive_ = true;
+    double lastTrack_ = 0;
     ComPtr<ID3D11Texture2D> keep_, wall_;
     std::wstring wallKey_;
 };

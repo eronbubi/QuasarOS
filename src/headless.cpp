@@ -77,6 +77,38 @@ static bool Shot(const std::wstring& path) {
     return SavePng(path, img.data(), W, H, W * 4);
 }
 
+// The real screen (Desktop Duplication) with the live pictures of what is behind painted into r,
+// as the glass sees it there (wincap.h). masked=false: the plain screen. No window appears.
+static bool LiveCap(const RECT& r, const std::wstring& path, bool masked) {
+    capture.setMasked(true);
+    capture.forgetFrame();
+    if (!capture.start(g.mainWnd)) return false;
+    auto pump = [](double secs) {
+        double end = NowSeconds() + secs;
+        while (NowSeconds() < end) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            Sleep(15);
+        }
+    };
+    if (masked) capture.setMasks({r}, {}, {}, {});
+    else capture.setMasks({}, {}, {}, {});
+    pump(1.0);
+    capture.loadWallpaper();
+    pump(2.0);
+    std::vector<uint8_t> px;
+    int w = 0, h = 0;
+    bool ok = capture.readback(px, w, h);
+    capture.stop();
+    capture.setMasked(false);
+    if (!ok) return false;
+    RECT d = capture.desktopRect();
+    int x0 = std::clamp<int>(r.left - d.left, 0, w), y0 = std::clamp<int>(r.top - d.top, 0, h);
+    int x1 = std::clamp<int>(r.right - d.left, 0, w), y1 = std::clamp<int>(r.bottom - d.top, 0, h);
+    if (x1 <= x0 || y1 <= y0) return false;
+    return SavePng(path, px.data() + ((size_t)y0 * w + x0) * 4, x1 - x0, y1 - y0, w * 4);
+}
+
 static Layer* Newest() {
     for (auto it = shell.layers.rbegin(); it != shell.layers.rend(); ++it)
         if ((*it)->visible() && *it != (Layer*)menubar && *it != (Layer*)dock) return *it;
@@ -118,6 +150,14 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
             std::wstring name = rest();
             bool ok = Shot(outDir + L"\\" + name);
             Log(L"headless: shot %s %s", name.c_str(), ok ? L"ok" : L"FAILED");
+            if (!ok) ++fails;
+        }
+        else if (op == L"livecap" || op == L"rawcap") {   // livecap x y w h name.png
+            int x = 0, y = 0, cw = 0, chh = 0;
+            std::wstring name;
+            ws >> x >> y >> cw >> chh >> name;
+            bool ok = LiveCap(RECT{x, y, x + cw, y + chh}, outDir + L"\\" + name, op == L"livecap");
+            Log(L"headless: %s %s %s (live pictures %d)", op.c_str(), name.c_str(), ok ? L"ok" : L"FAILED", (int)capture.live());
             if (!ok) ++fails;
         }
         else if (op == L"dock-move" || op == L"dock-down" || op == L"dock-up") {

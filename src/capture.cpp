@@ -1,5 +1,6 @@
 // QuasarOS - Desktop Duplication capture of the primary monitor.
 #include "capture.h"
+#include "wincap.h"
 
 namespace q {
 
@@ -16,6 +17,7 @@ bool Capture::start(HWND notify) {
         o.Reset();
     }
     if (!output_) { Log(L"capture: primary output not found"); return false; }
+    wantLive_ = SettingI(L"glassLive", 1) != 0;
     run_ = true;
     th_ = std::thread([this] { threadMain(); });
     return true;
@@ -48,6 +50,61 @@ void Capture::stop() {
     run_ = false;
     if (th_.joinable()) th_.join();
     dupl_.Reset();
+}
+
+// The live pictures behind the glass (wincap.h): which windows, and their new frames.
+void Capture::trackLive() {
+    double now = NowSeconds();
+    if (now - lastTrack_ < 0.1) return;
+    lastTrack_ = now;
+    std::vector<RECT> cov;
+    if (masked_) {
+        std::lock_guard<std::mutex> ml(maskMx_);
+        cov = fixed_;
+        cov.insert(cov.end(), glass_.begin(), glass_.end());
+    }
+    underlay::Track(cov);
+}
+
+void Capture::pollLive() {
+    if (!underlay::Active() || !masked_ || !tex_) return;
+    std::vector<RECT> changed;
+    std::vector<RECT> painted;
+    {
+        GpuLock l;
+        underlay::Poll(changed);
+        if (changed.empty()) return;
+        std::vector<RECT> cov;
+        {
+            std::lock_guard<std::mutex> ml(maskMx_);
+            cov = fixed_;
+            cov.insert(cov.end(), glass_.begin(), glass_.end());
+        }
+        for (auto& r : cov) {
+            RECT hit{};
+            bool touched = false;
+            for (auto& c : changed)
+                if (IntersectRect(&hit, &r, &c)) { touched = true; break; }
+            if (touched && paintLive(r)) painted.push_back(r);
+        }
+        if (painted.empty()) return;
+        dirty_ = true;
+        ready_ = true;
+    }
+    {
+        std::lock_guard<std::mutex> rl(rectMx_);
+        if (pending_.size() + painted.size() > 128) pendingAll_ = true;
+        else pending_.insert(pending_.end(), painted.begin(), painted.end());
+    }
+    if (!posted_.exchange(true)) PostMessageW(notify_, WM_Q_FRAME, 0, 0);
+}
+
+// Paints the live picture of everything behind r into the screen picture (GpuLock held).
+// False if some picture is still missing: the caller keeps its fallback.
+bool Capture::paintLive(const RECT& r) {
+    if (!underlay_ || !rtv_ || !underlay::Ready(r)) return false;
+    underlay::Draw(rtv_.Get(), w_, h_, desk_, r);
+    return true;
 }
 
 bool Capture::createDupl() {
@@ -84,6 +141,12 @@ bool Capture::ensureTexture(UINT w, UINT h, DXGI_FORMAT f) {
     gfx.dev->CreateShaderResourceView(t.Get(), nullptr, &v);
     t->GetDesc(&td);
     tex_ = t; srv_ = v; w_ = (int)w; h_ = (int)h; fmt_ = f; mips_ = (int)td.MipLevels;
+    rtv_.Reset();
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    rd.Format = f;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    rd.Texture2D.MipSlice = 0;
+    gfx.dev->CreateRenderTargetView(t.Get(), &rd, &rtv_);
     // Helper for masked mode: same size and format, one level.
     D3D11_TEXTURE2D_DESC kd{};
     kd.Width = w; kd.Height = h; kd.MipLevels = 1; kd.ArraySize = 1; kd.Format = f;
@@ -108,7 +171,36 @@ bool Capture::ensureTexture(UINT w, UINT h, DXGI_FORMAT f) {
 
 void Capture::threadMain() {
     SetThreadDescription(GetCurrentThread(), L"QuasarOS capture");
+    if (wantLive_) underlay_ = underlay::Start(gfx.dev.Get());
     while (run_) {
+        if (underlay_) {
+            trackLive();
+            pollLive();
+            if (wallNew_.exchange(false) && masked_ && tex_) {
+                std::vector<RECT> fixed;
+                {
+                    std::lock_guard<std::mutex> ml(maskMx_);
+                    fixed = fixed_;
+                }
+                {
+                    GpuLock l;
+                    for (auto& r : fixed) {
+                        LONG l0 = std::clamp<LONG>(r.left - desk_.left, 0, w_), t0 = std::clamp<LONG>(r.top - desk_.top, 0, h_);
+                        LONG r0 = std::clamp<LONG>(r.right - desk_.left, 0, w_), b0 = std::clamp<LONG>(r.bottom - desk_.top, 0, h_);
+                        if (r0 <= l0 || b0 <= t0 || !wall_) continue;
+                        D3D11_BOX b{(UINT)l0, (UINT)t0, 0, (UINT)r0, (UINT)b0, 1};
+                        gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, b.left, b.top, 0, wall_.Get(), 0, &b);
+                        paintLive(r);
+                    }
+                    dirty_ = true;
+                }
+                {
+                    std::lock_guard<std::mutex> rl(rectMx_);
+                    pendingAll_ = true;
+                }
+                if (!posted_.exchange(true)) PostMessageW(notify_, WM_Q_FRAME, 0, 0);
+            }
+        }
         if (!dupl_) {
             if (!createDupl()) { Sleep(250); continue; }
         }
@@ -189,17 +281,21 @@ void Capture::threadMain() {
         dupl_->ReleaseFrame();
         if (dirty_ && !posted_.exchange(true)) PostMessageW(notify_, WM_Q_FRAME, 0, 0);
     }
+    if (underlay_) underlay::Stop();
+    underlay_ = false;
 }
 
 // Copies a new frame, but keeps the old picture in the freeze rects and puts the wallpaper into
 // the fixed rects (GpuLock held).
 void Capture::copyMasked(ID3D11Texture2D* src) {
-    std::vector<RECT> fixed, freeze;
+    std::vector<RECT> fixed, freeze, glass;
     {
         std::lock_guard<std::mutex> ml(maskMx_);
         fixed = fixed_;
         freeze = freeze_;
+        glass = glass_;
     }
+    freeze.insert(freeze.end(), glass.begin(), glass.end());
     auto box = [&](const RECT& r, D3D11_BOX& b) {
         LONG l = std::clamp<LONG>(r.left - desk_.left, 0, w_), t = std::clamp<LONG>(r.top - desk_.top, 0, h_);
         LONG rr = std::clamp<LONG>(r.right - desk_.left, 0, w_), bb = std::clamp<LONG>(r.bottom - desk_.top, 0, h_);
@@ -223,20 +319,27 @@ void Capture::copyMasked(ID3D11Texture2D* src) {
             if (!wall_) gfx.ctx->CopySubresourceRegion(keep_.Get(), 0, b.left, b.top, 0, tex_.Get(), 0, &b);
             gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, b.left, b.top, 0, from, 0, &b);
         }
+    // Where the live pictures are there (wincap.h), they replace both fallbacks: the glass shows
+    // what is really behind it, also windows behind the Dock and videos behind Spotlight.
+    if (underlay_) {
+        for (auto& r : fixed) paintLive(r);
+        for (auto& r : glass) paintLive(r);
+    }
 }
 
 void Capture::setMasked(bool on) {
     masked_ = on;
     if (!on) {
         std::lock_guard<std::mutex> ml(maskMx_);
-        fixed_.clear(); freeze_.clear(); windows_.clear();
+        fixed_.clear(); freeze_.clear(); glass_.clear(); windows_.clear();
     }
 }
 
-void Capture::setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> windows) {
+void Capture::setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> glass, std::vector<RECT> windows) {
     std::lock_guard<std::mutex> ml(maskMx_);
     fixed_.swap(fixed);
     freeze_.swap(freeze);
+    glass_.swap(glass);
     windows_.swap(windows);
 }
 
@@ -303,8 +406,11 @@ void Capture::loadWallpaper() {
     GpuLock l;
     wall_ = t;
     wallKey_ = key;
-    // Into the picture right away (a still screen sends no new frame).
-    if (tex_) {
+    // Into the picture right away (a still screen sends no new frame). With live pictures the
+    // capture thread does it, so it can paint them over the wallpaper at once.
+    if (underlay_) {
+        wallNew_ = true;
+    } else if (tex_) {
         std::vector<RECT> fixed;
         { std::lock_guard<std::mutex> ml(maskMx_); fixed = fixed_; }
         for (auto& r : fixed) {
