@@ -133,6 +133,31 @@ std::vector<Item> Search(const std::wstring& query, int max) {
     return out;
 }
 
+static void RefreshApp();
+
+std::vector<Item> OpenList(int max) {
+    Load();
+    std::vector<const Rem*> v;
+    for (auto& r : g_rems) if (!r.deleted && !r.done) v.push_back(&r);
+    std::sort(v.begin(), v.end(), [](const Rem* a, const Rem* b) {
+        if ((a->due > 0) != (b->due > 0)) return a->due > 0;
+        if (a->due != b->due) return a->due < b->due;
+        return a->created < b->created;
+    });
+    std::vector<Item> out;
+    for (auto* r : v) { out.push_back(ToItem(*r)); if ((int)out.size() >= max) break; }
+    return out;
+}
+
+void Add(const std::wstring& title) {
+    Load();
+    Rem r;
+    r.id = store::NewId(); r.list = L"default"; r.title = title; r.created = r.modified = store::Now();
+    g_rems.push_back(r);
+    Save();
+    RefreshApp();
+}
+
 int OpenCount() {
     Load();
     int n = 0;
@@ -141,7 +166,6 @@ int OpenCount() {
 }
 
 static class RemindersApp* g_app = nullptr;
-static void RefreshApp();
 
 void Complete(const std::wstring& id) {
     Load();

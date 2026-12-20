@@ -1,6 +1,10 @@
 // QuasarOS - Spotlight: search apps, files, settings, calculate, search the web.
 #include "shell.h"
 #include "clipboard.h"
+#include "qapps.h"
+#include "notes.h"
+#include "reminders.h"
+#include "calendar.h"
 #include "textfield.h"
 #include "ai.h"
 #include <thread>
@@ -321,6 +325,39 @@ public:
                 std::wstring uri = se.uri;
                 r.open = [uri] { apps::Open(uri); };
                 results.push_back(r);
+            }
+            // 3.0: notes, reminders and events
+            if (q.size() >= 2) {
+                for (auto& h : notes::Search(field.text, 3)) {
+                    Result r;
+                    r.section = T(L"Notizen", L"Notes");
+                    r.title = h.title;
+                    r.subtitle = h.snippet;
+                    r.icon = L"quasaros:notes";
+                    std::wstring id = h.id;
+                    r.open = [id] { qapps::Open(L"notes", id); };
+                    results.push_back(r);
+                }
+                for (auto& h : reminders::Search(field.text, 3)) {
+                    Result r;
+                    r.section = T(L"Erinnerungen", L"Reminders");
+                    r.title = h.title;
+                    r.subtitle = h.list + (h.due > 0 ? L" \u00B7 " + store::ShortDate(h.due) : L"");
+                    r.icon = L"quasaros:reminders";
+                    std::wstring id = h.id;
+                    r.open = [id] { qapps::Open(L"reminders", id); };
+                    results.push_back(r);
+                }
+                for (auto& o : calendar::Search(field.text, 3)) {
+                    Result r;
+                    r.section = T(L"Kalender", L"Calendar");
+                    r.title = o.title;
+                    r.subtitle = store::LongDate(o.start, !o.allDay) + (o.location.empty() ? L"" : L" \u00B7 " + o.location);
+                    r.icon = L"quasaros:calendar";
+                    std::wstring day = store::DayKey(o.start);
+                    r.open = [day] { qapps::Open(L"calendar", day); };
+                    results.push_back(r);
+                }
             }
             // Files
             if (q.size() >= 2 && g_indexed) {

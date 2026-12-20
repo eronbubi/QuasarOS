@@ -11,6 +11,11 @@
 #include "windowfx.h"
 #include "island.h"
 #include "ai.h"
+#include "qapps.h"
+#include "notes.h"
+#include "reminders.h"
+#include "calendar.h"
+#include "screentime.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <wlanapi.h>
@@ -42,7 +47,9 @@ enum X {
     xRecent, xDownloads, xShots, xTrash, xFolders, xStorage, xFavs, xRecentApps, xShortcuts, xSwitches, xAsk,
     xReminders, xPomodoro, xCounter, xWorld, xDigital, xStopwatch, xTimer, xCountdown, xWeekNo, xYear, xDay, xMoon,
     xBigDay, xWeek, xHolidays, xHabits, xWater, xQuote, xVolume, xPhotos, xMusicBig, xAudioOut, xMic,
-    xHardware
+    xHardware,
+    // 3.0: the built-in apps
+    xEvents, xNotes, xScreenTime
 };
 
 KeyFile& Data() {
@@ -449,6 +456,18 @@ const std::vector<std::pair<const wchar_t*, const wchar_t*>>& Quotes() {
         {L"Der Anfang ist die Hälfte des Ganzen. – Aristoteles", L"The beginning is half of the whole. – Aristotle"},
     };
     return q;
+}
+
+// 3.0: the reminders of this widget moved into the Reminders app (once)
+void MigrateReminders() {
+    if (SettingI(L"remMigrated", 0)) return;
+    SetSettingI(L"remMigrated", 1);
+    std::vector<std::wstring> v;
+    int n = Data().geti(L"rem.count", 0);
+    for (int i = 0; i < n; ++i) v.push_back(Data().get(L"rem." + std::to_wstring(i), L""));
+    for (auto& t : v) if (!t.empty()) reminders::Add(t);
+    Data().seti(L"rem.count", 0);
+    SaveData();
 }
 
 std::vector<std::wstring> Reminders() {
@@ -866,13 +885,14 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         break;
     }
     case xReminders: {
+        MigrateReminders();
         Title(dc, r, T(L"Erinnerungen", L"Reminders"), p.dim ? p.fg : Hex(0x0A84FF));
-        auto v = Reminders();
-        size_t n = std::min<size_t>(v.size(), 4);
+        auto v = reminders::OpenList(4);
+        size_t n = v.size();
         for (size_t i = 0; i < n; ++i) {
             float y = S(34) + i * S(24);
-            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(r.left + S(24), r.top + y + S(9)), S(7), S(7)), Brush(dc, p.sub), S(1.5f));
-            DrawText(dc, v[i], Font(S(12)), Local(r, S(38), y, W - S(10), y + S(18)), p.fg, true);
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(r.left + S(24), r.top + y + S(9)), S(7), S(7)), Brush(dc, p.dim ? p.sub : Hex(v[i].color)), S(1.5f));
+            DrawText(dc, v[i].title, Font(S(12)), Local(r, S(38), y, W - S(10), y + S(18)), p.fg, true);
         }
         float y = S(34) + n * S(24);
         if (n < 4 || g_remEditing) {
@@ -1112,6 +1132,60 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         AiDrawWrapped(dc, g_outName.empty() ? std::wstring(L"–") : g_outName, AiWrapFont(S(12), false, Weight::Semibold), D2D1::RectF(r.left + S(16), r.top + S(88), r.right - S(12), r.bottom - S(8)), p.fg);
         break;
     }
+    case xEvents: {
+        Title(dc, r, T(L"Nächste Termine", L"Up Next"), p.dim ? p.fg : Hex(0xFF3B30));
+        auto v = calendar::Upcoming(W > S(200) ? 3 : 3, 14);
+        if (v.empty()) { Center(dc, T(L"Keine Termine in den nächsten zwei Wochen", L"No events in the next two weeks"), S(11.5f), Weight::Regular, D2D1::RectF(r.left + S(10), r.top + S(60), r.right - S(10), r.top + S(80)), p.sub); break; }
+        for (size_t i = 0; i < v.size(); ++i) {
+            float y = S(34) + i * S(34);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(Local(r, S(16), y + S(2), S(19), y + S(28)), S(1.5f), S(1.5f)), Brush(dc, p.dim ? p.fg : Hex(v[i].color)));
+            DrawText(dc, v[i].title, Font(S(12), Weight::Semibold), Local(r, S(26), y, W - S(12), y + S(16)), p.fg, true);
+            double now = store::Now();
+            std::wstring day;
+            if (store::DayKey(v[i].start) == store::DayKey(now)) day = T(L"Heute", L"Today");
+            else if (store::DayKey(v[i].start) == store::DayKey(now + 86400)) day = T(L"Morgen", L"Tomorrow");
+            else if (v[i].start - now < 6 * 86400) {
+                SYSTEMTIME st2 = store::ToLocal(v[i].start);
+                wchar_t wd[32] = L"";
+                GetDateFormatEx(LocaleName(), 0, &st2, L"dddd", wd, 32, nullptr);
+                day = wd;
+            } else day = store::ShortDate(v[i].start);
+            std::wstring when = v[i].allDay ? day : day + L", " + store::TimeText(v[i].start);
+            if (!v[i].location.empty() && W > S(200)) when += L" \u00B7 " + v[i].location;
+            DrawText(dc, when, Font(S(11)), Local(r, S(26), y + S(15), W - S(12), y + S(30)), p.sub, true);
+        }
+        break;
+    }
+    case xNotes: {
+        Title(dc, r, T(L"Notizen", L"Notes"), p.dim ? p.fg : Hex(0xE5A50A));
+        auto v = notes::Recent(3);
+        if (v.empty()) { Center(dc, T(L"Noch keine Notizen", L"No notes yet"), S(11.5f), Weight::Regular, D2D1::RectF(r.left, r.top + S(60), r.right, r.top + S(80)), p.sub); break; }
+        for (size_t i = 0; i < v.size(); ++i) {
+            float y = S(34) + i * S(36);
+            DrawText(dc, v[i].title, Font(S(12), Weight::Semibold), Local(r, S(16), y, W - S(12), y + S(16)), p.fg, true);
+            DrawText(dc, store::ShortDate(v[i].modified) + L"  " + v[i].snippet, Font(S(11)), Local(r, S(16), y + S(16), W - S(12), y + S(31)), p.sub, true);
+        }
+        break;
+    }
+    case xScreenTime: {
+        Title(dc, r, T(L"Bildschirmzeit", L"Screen Time"), p.dim ? p.fg : Hex(0x5E5CE6));
+        double tot = screentime::Today();
+        int mins = (int)(tot / 60);
+        wchar_t hm[24];
+        swprintf_s(hm, L"%d:%02d", mins / 60, mins % 60);
+        std::wstring big = mins >= 60 ? std::wstring(hm) + T(L" Std.", L" h") : std::to_wstring(mins) + T(L" Min.", L" min");
+        DrawText(dc, big, Font(S(24), Weight::Bold), Local(r, S(16), S(32), W - S(12), S(62)), p.fg, true);
+        DrawText(dc, T(L"Heute", L"Today"), Font(S(11)), Local(r, S(16), S(62), W - S(12), S(76)), p.sub, true);
+        auto top = screentime::TopToday(3);
+        double mx = top.empty() ? 1 : std::max(1.0, top[0].secs);
+        for (size_t i = 0; i < top.size(); ++i) {
+            float y = S(84) + i * S(22);
+            DrawText(dc, top[i].name, Font(S(11)), Local(r, S(16), y, W * 0.5f, y + S(14)), p.fg, true);
+            D2D1_RECT_F bar = Local(r, W * 0.52f, y + S(4), W * 0.52f + (W * 0.44f - S(12)) * (float)(top[i].secs / mx), y + S(10));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(bar, S(3), S(3)), Brush(dc, p.dim ? p.fg : Hex(0x5E5CE6)));
+        }
+        break;
+    }
     case xHardware: {
         hw::Poll();
         hw::Stats h = hw::Get();
@@ -1251,12 +1325,14 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         break;
     case xAsk: AiAssistantToggleFromMenu(); break;
     case xReminders: {
-        auto v = Reminders();
-        size_t n = std::min<size_t>(v.size(), 4);
+        auto v = reminders::OpenList(4);
+        size_t n = v.size();
         int i = (int)((ly - S(34)) / S(24));
         if (ly >= S(34) && i >= 0 && i < (int)n) {
-            if (lx < S(36)) { v.erase(v.begin() + i); SetReminders(v); }   // the circle: done
-        } else if (ly >= S(34) && i == (int)n && n < 4) {
+            if (lx < S(36)) reminders::Complete(v[i].id);   // the circle: done
+            else qapps::Open(L"reminders", v[i].id);
+        } else if (ly < S(34)) qapps::Open(L"reminders");
+        else if (ly >= S(34) && i == (int)n && n < 4) {
             g_remEditing = true;
             g_remEdit.text.clear();
         }
@@ -1330,7 +1406,22 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         if (auto c = Endpoint(eCapture)) { BOOL m = FALSE; c->GetMute(&m); c->SetMute(!m, nullptr); }
         SampleAudio();
         break;
-    case xHardware: ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL); break;
+    case xHardware: qapps::Open(L"activity"); break;
+    case xEvents: {
+        auto v = calendar::Upcoming(3, 14);
+        int i = (int)((ly - S(34)) / S(34));
+        if (ly >= S(34) && i >= 0 && i < (int)v.size()) qapps::Open(L"calendar", store::DayKey(v[i].start));
+        else qapps::Open(L"calendar");
+        break;
+    }
+    case xNotes: {
+        auto v = notes::Recent(3);
+        int i = (int)((ly - S(34)) / S(36));
+        if (ly >= S(34) && i >= 0 && i < (int)v.size()) qapps::Open(L"notes", v[i].id);
+        else qapps::Open(L"notes");
+        break;
+    }
+    case xScreenTime: qapps::Open(L"screentime"); break;
     case xQuote: case xMoon: case xYear: case xDay: case xDigital: case xWorld: break;
     default: return false;
     }
@@ -1344,7 +1435,7 @@ bool KeyExtra(UINT vk) {
     if (vk == VK_RETURN) {
         g_remEditing = false;
         std::wstring t = g_remEdit.text;
-        if (!t.empty()) { auto v = Reminders(); v.push_back(t); SetReminders(v); }
+        if (!t.empty()) reminders::Add(t);
         return true;
     }
     g_remEdit.onKey(vk);
@@ -1357,6 +1448,7 @@ bool LiveExtra(int type) {
     switch (x) {
     case xCpu: case xRam: case xNet: case xTop: case xWorld: case xDigital: case xStopwatch: case xTimer: case xPomodoro: case xDay:
     case xVolume: case xMic: case xMusicBig: case xPhotos: case xRecentApps: case xWifi: case xUptime: case xHardware:
+    case xEvents: case xNotes: case xScreenTime:
         return true;
     default: return g_remEditing;
     }

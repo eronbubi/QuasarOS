@@ -1184,6 +1184,7 @@ const std::vector<Info>& Catalog() {
         {42 + 7, L"Gewohnheiten", L"Habits", cProductivity, false}, {43 + 7, L"Wasser", L"Water", cProductivity, false}, {44 + 7, L"Zitat des Tages", L"Quote of the Day", cProductivity, true},
         {wMusic, L"Musik", L"Music", cMedia, false}, {45 + 7, L"Lautstärke", L"Volume", cMedia, false}, {46 + 7, L"Fotos", L"Photos", cMedia, false},
         {47 + 7, L"Musik groß", L"Music Large", cMedia, true}, {48 + 7, L"Audioausgabe", L"Sound Output", cMedia, false}, {49 + 7, L"Mikrofon", L"Microphone", cMedia, false},
+        {51 + 7, L"Nächste Termine", L"Up Next", cCalendar, true}, {52 + 7, L"Notizen", L"Notes", cProductivity, false}, {53 + 7, L"Bildschirmzeit", L"Screen Time", cSystem, false},
     };
     return list;
 }

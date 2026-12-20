@@ -100,6 +100,7 @@ void TestCmd(const std::wstring& cmd) {
     auto* d = Find(id);
     if (!d) return;
     if (rest.empty()) d->open(L"");
+    else if (rest == L"close") d->close();
     else d->test(rest);
 }
 
