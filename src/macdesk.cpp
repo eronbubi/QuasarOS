@@ -481,7 +481,9 @@ public:
                 D2D1_RECT_F pr = D2D1::RectF(lr.left + tm.left - S(5), lr.top + tm.top - S(1), lr.left + tm.left + tm.width + S(5), lr.top + tm.top + tm.height + S(1));
                 dc->FillRoundedRectangle(D2D1::RoundedRect(pr, S(4), S(4)), Brush(dc, Accent()));
             } else {
-                dc->DrawTextLayout(D2D1::Point2F(lr.left, lr.top + S(1)), lay.Get(), Brush(dc, Rgba(0, 0, 0, 0.6f)));
+                // a soft shadow all around keeps white names readable on bright wallpapers
+                for (auto o : {D2D1::Point2F(0, S(1)), D2D1::Point2F(S(1), S(1)), D2D1::Point2F(-S(1), S(1)), D2D1::Point2F(0, S(1.6f)), D2D1::Point2F(0, -S(0.6f))})
+                    dc->DrawTextLayout(D2D1::Point2F(lr.left + o.x, lr.top + o.y), lay.Get(), Brush(dc, Rgba(0, 0, 0, 0.32f)));
             }
             dc->DrawTextLayout(D2D1::Point2F(lr.left, lr.top), lay.Get(), Brush(dc, Rgba(1, 1, 1, 1)));
         }
