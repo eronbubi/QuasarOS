@@ -13,6 +13,7 @@
 #include "aisetup.h"
 
 namespace q {
+void ShowDesktopWidgetsGallery();
 
 static const wchar_t* const& kVersion = kQuasarVersion;
 
@@ -511,6 +512,20 @@ public:
             SPage p{L"desktop", T(L"Schreibtisch & Dock", L"Desktop & Dock"), icDock, 0x1D1D1F, true};
             SSection d{T(L"Schreibtisch", L"Desktop"), T(L"Mit Alt + Rechtsklick erscheint jederzeit das Windows-Menü.",
                                                          L"Alt + right click always shows the Windows menu.")};
+            d.rows.push_back(toggle(T(L"Mac-Schreibtisch", L"Mac desktop"), L"macDesktop", 1,
+                                    T(L"Ordner und Dateien im Mac-Look, Widgets, Stapel, Ziehen und Ablegen. Aus: die Symbole von Windows.",
+                                      L"Folders and files in the Mac look, widgets, stacks, drag and drop. Off: the Windows icons.")));
+            {
+                SRow stk = toggle(T(L"Stapel verwenden", L"Use Stacks"), L"deskStacks", 0,
+                                  T(L"Sortiert die Dateien auf dem Schreibtisch nach Art in Stapel; ein Klick öffnet einen Stapel.",
+                                    L"Sorts the files on the desktop by kind into stacks; a click opens a stack."));
+                stk.enabled = [this] { return geti(L"macDesktop", 1) != 0; };
+                d.rows.push_back(stk);
+                SRow wg = button(T(L"Widgets", L"Widgets"), T(L"Bearbeiten …", L"Edit…"), [] { ShowDesktopWidgetsGallery(); },
+                                 T(L"Oder Rechtsklick auf den Schreibtisch: „Widgets bearbeiten …“", L"Or right-click the desktop: “Edit Widgets…”"));
+                wg.enabled = [this] { return geti(L"macDesktop", 1) != 0; };
+                d.rows.push_back(wg);
+            }
             d.rows.push_back(toggle(T(L"Mac-Rechtsklickmenü", L"Mac context menu"), L"deskmenu", 1));
             SRow size;
             size.kind = SRow::Choice;
@@ -523,14 +538,14 @@ public:
                 desk::SetIconSize(px[i]);
                 invalidate();
             };
-            size.enabled = [this] { return deskOk; };
+            size.enabled = [this] { return deskOk && geti(L"macDesktop", 1) == 0; };
             d.rows.push_back(size);
             SRow vis;
             vis.kind = SRow::Toggle;
             vis.label = T(L"Symbole auf dem Schreibtisch", L"Show icons on the desktop");
             vis.getB = [this] { return deskVisible; };
             vis.setB = [this](bool v) { deskVisible = v; desk::SetIconsVisible(v); invalidate(); };
-            vis.enabled = [this] { return deskOk; };
+            vis.enabled = [this] { return deskOk && geti(L"macDesktop", 1) == 0; };
             d.rows.push_back(vis);
             p.sections.push_back(d);
             SSection fm{T(L"Dateimanager", L"File manager"),

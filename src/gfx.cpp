@@ -294,7 +294,7 @@ void ClearIconCache() { g_icons.clear(); ++g_iconGen; }
 
 // Shell icons can take seconds right after sign-in: they load on worker threads and the
 // layers redraw when one is ready.
-struct IconJob { std::wstring key, path; int size; uint64_t gen; };
+struct IconJob { std::wstring key, path; int size; uint64_t gen; bool thumb = false; };
 static std::mutex g_iconMx;
 static std::condition_variable g_iconCv;
 static std::deque<IconJob> g_iconQ;
@@ -317,7 +317,7 @@ static void IconWorker() {
         ComPtr<IShellItemImageFactory> f;
         HBITMAP hb = nullptr;
         if (wic && SUCCEEDED(SHCreateItemFromParsingName(job.path.c_str(), nullptr, IID_PPV_ARGS(&f))) &&
-            SUCCEEDED(f->GetImage(SIZE{job.size, job.size}, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hb)) && hb) {
+            SUCCEEDED(f->GetImage(SIZE{job.size, job.size}, (job.thumb ? SIIGBF_THUMBNAILONLY : SIIGBF_ICONONLY) | SIIGBF_BIGGERSIZEOK, &hb)) && hb) {
             ComPtr<IWICBitmap> wb;
             ComPtr<IWICFormatConverter> conv;
             if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(hb, nullptr, WICBitmapUsePremultipliedAlpha, &wb)) &&
@@ -343,10 +343,15 @@ static void IconWorker() {
     }
 }
 
-ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx) {
+static ID2D1Bitmap* LoadShellImage(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx, bool thumb);
+
+ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx) { return LoadShellImage(dc, path, sizePx, false); }
+ID2D1Bitmap* ThumbFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx) { return LoadShellImage(dc, path, sizePx, true); }
+
+static ID2D1Bitmap* LoadShellImage(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx, bool thumb) {
     // Round size up to a few buckets so the cache stays small.
     int bucket = sizePx <= 32 ? 32 : sizePx <= 64 ? 64 : sizePx <= 128 ? 128 : 256;
-    std::wstring key = path + L"|" + std::to_wstring(bucket);
+    std::wstring key = (thumb ? L"T|" : L"") + path + L"|" + std::to_wstring(bucket);
     // Keep the cache bounded (Spotlight shows icons of many files over days).
     if (g_icons.size() > 800) ClearIconCache();
     auto& e = g_icons[key];
@@ -355,13 +360,14 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
     auto other = [&]() -> ID2D1Bitmap* {
         for (int b : {256, 128, 64, 32}) {
             if (b == bucket) continue;
-            auto it = g_icons.find(path + L"|" + std::to_wstring(b));
+            auto it = g_icons.find((thumb ? L"T|" : L"") + path + L"|" + std::to_wstring(b));
             if (it != g_icons.end() && it->second.bmp) return it->second.bmp.Get();
         }
         return nullptr;
     };
     if (e.tried) {
         if (e.bmp) return e.bmp.Get();
+        if (thumb && e.failedAt != 0) return nullptr;   // no thumbnail for this file: the caller draws an icon
         if (e.failedAt == 0 || NowSeconds() - e.failedAt < 30) return other();
         e.failedAt = 0;   // failed half a minute ago: try once more
     }
@@ -372,7 +378,7 @@ ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizeP
             g_iconWorkers = true;
             for (int i = 0; i < 3; ++i) std::thread(IconWorker).detach();
         }
-        g_iconQ.push_back({key, path, bucket, g_iconGen});
+        g_iconQ.push_back({key, path, bucket, g_iconGen, thumb});
     }
     g_iconCv.notify_one();
     return other();

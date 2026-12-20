@@ -402,4 +402,7 @@ int ApplyUpdate(const std::wstring& src, const std::wstring& dst, DWORD pid) {
     return ok ? 0 : 1;
 }
 
+// Small downloads for other parts (weather widget), with the same proxy handling as the updater.
+bool WebGet(const std::wstring& url, std::string& out) { return HttpGet(url, out, 1u << 20); }
+
 } // namespace q

@@ -139,6 +139,7 @@ static void LoadCorners() {
 }
 
 void ToggleNotificationCenter();
+namespace macdesk { void Start(); void Stop(); void ApplySettings(); void Relayout(); }
 
 static void CornerTick() {
     POINT p;
@@ -373,6 +374,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
     else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
     else if (key == L"glassLive") capture.setLive(v != 0);
+    else if (key == L"macDesktop" || key == L"deskStacks") macdesk::ApplySettings();
     else if (key == L"batteryPercent" || key == L"powerSave") { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"corner.", 0) == 0) LoadCorners();
     else if (key == L"menuExtras") {
@@ -464,6 +466,7 @@ bool StartShell() {
     SetTimer(g.mainWnd, kAiSetupTimer, 12 * 1000, nullptr);  // first start of a new version: set up Quasar Intelligence
     PumpPending();
     TitlebarsStart();
+    macdesk::Start();   // QuasarOS 2.2: the Mac desktop (Explorer's icons are hidden meanwhile)
     IslandStart();   // QuasarOS 2.0: Dynamic Island (after the menu bar, so it stays above it)
     g_started = true;
     g.shellRunning = true;
@@ -481,6 +484,7 @@ void StopShell(bool endingSession) {
     Log(L"shell stopping");
     CloseSettings();
     TitlebarsStop();
+    macdesk::Stop();
     keys::Stop();
     IslandStop();
     for (HWINEVENTHOOK* h : {&g_hookFg, &g_hookObj, &g_hookMin, &g_hookCloak, &g_hookLoc})

@@ -64,6 +64,8 @@ void StrokeSquircle(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius, 
 // ---- Icons --------------------------------------------------------------
 // Returns a D2D bitmap for a file/shortcut/folder icon (cached by path+size).
 ID2D1Bitmap* IconFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx);
+// A picture of the file's content (photos, videos, PDFs); nullptr while loading or if there is none.
+ID2D1Bitmap* ThumbFor(ID2D1DeviceContext* dc, const std::wstring& path, int sizePx);
 // Draws an app icon in macOS 27 style: icons that are not full squircles are placed on a plate.
 void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity = 1.0f);
 void ClearIconCache();

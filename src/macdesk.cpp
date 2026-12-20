@@ -1,0 +1,1036 @@
+// QuasarOS - the macOS desktop: QuasarOS draws the files and folders of the desktop itself
+// (Explorer's own desktop icons cannot be restyled without loading code into Explorer, which
+// QuasarOS never does). The window sits right above Explorer's desktop window and below every
+// app window. Mac folders, document pages and thumbnails, the grid starts at the top right,
+// selection box and label pill, drag and drop (also with other apps), rename in place, Stacks,
+// glass menus. Explorer's icons are hidden while it runs and come back when QuasarOS quits.
+// Setting macDesktop=0: Explorer's icons as before.
+#include "shell.h"
+#include "popup.h"
+#include "apps.h"
+#include "textfield.h"
+#include "windowfx.h"
+#include "ai.h"
+#include "system.h"
+#include <shlobj.h>
+#include <shellapi.h>
+#include <thread>
+#include <atomic>
+#include <set>
+
+namespace q {
+
+void ShowDesktopWidgetsGallery();                 // widgets.cpp
+void DrawDesktopWidgets(ID2D1DeviceContext* dc, float ox, float oy);
+bool DesktopWidgetsMouse(int kind, float sx, float sy, int button);   // screen coordinates
+bool DesktopWidgetsEditing();
+bool DesktopWidgetsKey(UINT vk);
+bool DesktopWidgetsChar(wchar_t c);
+void CloseWidgetsGallery();
+
+namespace macdesk {
+
+namespace {
+
+const UINT WM_Q_DESKSCAN = WM_APP + 140;
+
+struct Item {
+    std::wstring path, name, ext;
+    bool dir = false;
+    uint64_t mtime = 0;
+    int kind = 0;           // stack kind (see KindOf)
+    int col = -1, row = -1;
+    bool isStack = false;   // a stack tile (Stacks on)
+    int stackKind = 0;
+    int stackCount = 0;
+};
+
+enum Kind { kFolder, kImage, kScreenshot, kMovie, kPdf, kDocument, kSheet, kPresentation, kArchive, kApp, kOther, kKinds };
+
+std::wstring KindName(int k) {
+    switch (k) {
+    case kFolder: return T(L"Ordner", L"Folders");
+    case kImage: return T(L"Bilder", L"Images");
+    case kScreenshot: return T(L"Bildschirmfotos", L"Screenshots");
+    case kMovie: return T(L"Filme", L"Movies");
+    case kPdf: return L"PDF";
+    case kDocument: return T(L"Dokumente", L"Documents");
+    case kSheet: return T(L"Tabellen", L"Spreadsheets");
+    case kPresentation: return T(L"Präsentationen", L"Presentations");
+    case kArchive: return T(L"Archive", L"Archives");
+    case kApp: return T(L"Programme", L"Applications");
+    default: return T(L"Andere", L"Other");
+    }
+}
+
+bool In(const std::wstring& e, std::initializer_list<const wchar_t*> l) {
+    for (auto* x : l) if (e == x) return true;
+    return false;
+}
+
+int KindOf(const std::wstring& name, const std::wstring& ext, bool dir) {
+    if (dir) return kFolder;
+    std::wstring low = ToLower(name);
+    if (In(ext, {L"png", L"jpg", L"jpeg", L"gif", L"bmp", L"webp", L"heic", L"tif", L"tiff", L"ico", L"svg"})) {
+        if (low.rfind(L"bildschirmfoto", 0) == 0 || low.rfind(L"screenshot", 0) == 0) return kScreenshot;
+        return kImage;
+    }
+    if (In(ext, {L"mp4", L"mov", L"mkv", L"avi", L"wmv", L"webm", L"m4v"})) return kMovie;
+    if (ext == L"pdf") return kPdf;
+    if (In(ext, {L"doc", L"docx", L"txt", L"rtf", L"md", L"odt", L"pages"})) return kDocument;
+    if (In(ext, {L"xls", L"xlsx", L"csv", L"ods", L"numbers"})) return kSheet;
+    if (In(ext, {L"ppt", L"pptx", L"odp", L"key"})) return kPresentation;
+    if (In(ext, {L"zip", L"rar", L"7z", L"tar", L"gz", L"iso"})) return kArchive;
+    if (In(ext, {L"lnk", L"exe", L"url", L"appref-ms", L"msi"})) return kApp;
+    return kOther;
+}
+
+bool Thumbable(const std::wstring& ext) {
+    return In(ext, {L"png", L"jpg", L"jpeg", L"gif", L"bmp", L"webp", L"heic", L"tif", L"tiff", L"mp4", L"mov", L"mkv", L"avi",
+                    L"wmv", L"webm", L"m4v", L"pdf"});
+}
+
+std::wstring KnownFolder(REFKNOWNFOLDERID id) {
+    PWSTR p = nullptr;
+    std::wstring r;
+    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p))) r = p;
+    CoTaskMemFree(p);
+    return r;
+}
+
+// A macOS-style folder (own artwork): blue back with a tab, lighter front.
+void DrawMacFolder(ID2D1DeviceContext* dc, const D2D1_RECT_F& box) {
+    float w = box.right - box.left, h = (box.bottom - box.top) * 0.80f;
+    float l = box.left, t = box.top + (box.bottom - box.top - h) / 2 + S(2), r = box.right, b = t + h;
+    float rad = w * 0.07f;
+    // back and tab
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t, l + w * 0.42f, t + h * 0.3f), rad, rad), Brush(dc, Hex(0x3E95DE)));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t + h * 0.10f, r - w * 0.02f, b), rad, rad), Brush(dc, Hex(0x3E95DE)));
+    // front with a soft gradient
+    D2D1_RECT_F fr = D2D1::RectF(l, t + h * 0.22f, r, b);
+    ComPtr<ID2D1GradientStopCollection> gs;
+    D2D1_GRADIENT_STOP st[2] = {{0, Hex(0x92CFF7)}, {1, Hex(0x5FB0EE)}};
+    dc->CreateGradientStopCollection(st, 2, &gs);
+    ComPtr<ID2D1LinearGradientBrush> gb;
+    if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, fr.top), D2D1::Point2F(0, fr.bottom)), gs.Get(), &gb);
+    if (gb) dc->FillRoundedRectangle(D2D1::RoundedRect(fr, rad, rad), gb.Get());
+    dc->DrawLine(D2D1::Point2F(fr.left + rad, fr.top + S(0.8f)), D2D1::Point2F(fr.right - rad, fr.top + S(0.8f)), Brush(dc, Rgba(1, 1, 1, 0.55f)), S(1));
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(fr, rad, rad), Brush(dc, Rgba(0.1f, 0.35f, 0.6f, 0.25f)), S(0.6f));
+}
+
+// Document page with a folded corner and the file type on a coloured label (own artwork).
+void DrawPage(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const std::wstring& ext, const std::wstring& path) {
+    float w = (r.right - r.left) * 0.74f, h = r.bottom - r.top;
+    float l = (r.left + r.right) / 2 - w / 2, t = r.top, fold = w * 0.26f;
+    ComPtr<ID2D1PathGeometry> g;
+    gfx.d2d->CreatePathGeometry(&g);
+    ComPtr<ID2D1GeometrySink> k;
+    g->Open(&k);
+    k->BeginFigure(D2D1::Point2F(l, t), D2D1_FIGURE_BEGIN_FILLED);
+    k->AddLine(D2D1::Point2F(l + w - fold, t));
+    k->AddLine(D2D1::Point2F(l + w, t + fold));
+    k->AddLine(D2D1::Point2F(l + w, t + h));
+    k->AddLine(D2D1::Point2F(l, t + h));
+    k->EndFigure(D2D1_FIGURE_END_CLOSED);
+    k->Close();
+    dc->FillGeometry(g.Get(), Brush(dc, Hex(0xFFFFFF)));
+    dc->DrawGeometry(g.Get(), Brush(dc, Rgba(0, 0, 0, 0.16f)), S(0.8f));
+    ComPtr<ID2D1PathGeometry> f;
+    gfx.d2d->CreatePathGeometry(&f);
+    ComPtr<ID2D1GeometrySink> fk;
+    f->Open(&fk);
+    fk->BeginFigure(D2D1::Point2F(l + w - fold, t), D2D1_FIGURE_BEGIN_FILLED);
+    fk->AddLine(D2D1::Point2F(l + w - fold, t + fold));
+    fk->AddLine(D2D1::Point2F(l + w, t + fold));
+    fk->EndFigure(D2D1_FIGURE_END_CLOSED);
+    fk->Close();
+    dc->FillGeometry(f.Get(), Brush(dc, Hex(0xE3E3E6)));
+    dc->DrawGeometry(f.Get(), Brush(dc, Rgba(0, 0, 0, 0.14f)), S(0.8f));
+    // the app that opens it, small in the middle
+    float ai = w * 0.46f;
+    if (ID2D1Bitmap* b = IconFor(dc, path, (int)ai)) {
+        D2D1_RECT_F ir = D2D1::RectF((l + l + w) / 2 - ai / 2, t + h * 0.30f, (l + l + w) / 2 + ai / 2, t + h * 0.30f + ai);
+        dc->DrawBitmap(b, ir, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    if (!ext.empty()) {
+        std::wstring e = ext.size() > 4 ? ext.substr(0, 4) : ext;
+        for (auto& c : e) c = (wchar_t)towupper(c);
+        uint32_t col = In(ext, {L"pdf"}) ? 0xE5483D : In(ext, {L"doc", L"docx", L"rtf", L"odt", L"pages"}) ? 0x2B6CDE
+                     : In(ext, {L"xls", L"xlsx", L"csv", L"ods", L"numbers"}) ? 0x2E9E4F : In(ext, {L"ppt", L"pptx", L"odp", L"key"}) ? 0xE07A2E
+                     : In(ext, {L"zip", L"rar", L"7z", L"tar", L"gz", L"iso"}) ? 0x8E8E93 : 0x7A5AF0;
+        auto* fnt = Font(w * 0.17f, Weight::Bold, true);
+        float tw = MeasureText(e, fnt).width + w * 0.14f;
+        D2D1_RECT_F lr = D2D1::RectF((l + l + w) / 2 - tw / 2, t + h * 0.74f, (l + l + w) / 2 + tw / 2, t + h * 0.74f + w * 0.24f);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(lr, S(2.5f), S(2.5f)), Brush(dc, Hex(col)));
+        DrawText(dc, e, fnt, lr, Hex(0xFFFFFF));
+    }
+}
+
+class Desk : public Layer {
+public:
+    std::wstring userDir, publicDir;
+    std::vector<Item> files;           // everything on the desktop
+    std::vector<Item> shown;           // tiles (files or stacks) with grid cells
+    std::set<std::wstring> sel;        // selected paths (stacks: "stack:<kind>")
+    std::set<int> openStacks;
+    bool stacks = false;
+    float cw = 0, ch = 0, top = 0, right = 0;
+    int rows = 1;
+    // pointer
+    bool pressing = false, marquee = false, dragStarted = false;
+    POINT pressPt{};
+    D2D1_POINT_2F mq0{}, mq1{};
+    std::wstring pressPath;
+    std::set<std::wstring> marqueeBase;
+    // rename
+    std::wstring renaming;
+    TextField edit;
+    // drag and drop
+    IDropTarget* dropTarget = nullptr;
+    bool selfDrag = false;
+    std::wstring dropHover;
+    // folder watch
+    HANDLE stopWatch = nullptr;
+    KeyFile pos;
+    std::map<std::wstring, std::pair<int, int>> pendingDrop;   // name -> cell for files dropped from other apps
+
+    std::wstring posPath() const { return g.dataDir + L"\\desk-positions.ini"; }
+    static std::wstring PosKey(const std::wstring& name) {
+        std::wstring k;
+        for (wchar_t c : name) { if (c == L'=') k += L"%3D"; else if (c == L'%') k += L"%25"; else k += c; }
+        return k;
+    }
+
+    void init() {
+        create(L"QuasarOS Desktop", true, false, false);
+        userDir = KnownFolder(FOLDERID_Desktop);
+        publicDir = KnownFolder(FOLDERID_PublicDesktop);
+        pos.load(posPath());
+        shell.add(this);
+    }
+
+    // ---- geometry ----
+    void place() {
+        RECT wa{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        RECT m = g.monitor;
+        // the work area of the primary monitor (the bars are reserved there)
+        if (wa.right - wa.left < 200) wa = m;
+        setBounds(wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top);
+        cw = S(100); ch = S(104); top = S(10); right = S(14);
+        rows = std::max(1, (int)((h - top) / ch));
+    }
+    D2D1_RECT_F cellRect(int c, int r) const {
+        float l = w - right - (c + 1) * cw, t = top + r * ch;
+        return D2D1::RectF(l, t, l + cw, t + ch);
+    }
+    D2D1_RECT_F iconRect(const D2D1_RECT_F& c) const {
+        float s = S(64), cx = (c.left + c.right) / 2;
+        return D2D1::RectF(cx - s / 2, c.top + S(6), cx + s / 2, c.top + S(6) + s);
+    }
+    D2D1_RECT_F labelRect(const D2D1_RECT_F& c) const { return D2D1::RectF(c.left + S(4), c.top + S(74), c.right - S(4), c.bottom); }
+    bool cellFromPoint(float x, float y, int& c, int& r) const {
+        c = (int)std::floor((w - right - x) / cw);
+        r = (int)std::floor((y - top) / ch);
+        int cols = std::max(1, (int)((w - right) / cw));
+        c = std::clamp(c, 0, cols - 1);
+        r = std::clamp(r, 0, rows - 1);
+        return true;
+    }
+
+    // ---- content ----
+    void scan() {
+        std::vector<Item> v;
+        for (const std::wstring& dir : {userDir, publicDir}) {
+            if (dir.empty()) continue;
+            WIN32_FIND_DATAW fd{};
+            HANDLE hf = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+            if (hf == INVALID_HANDLE_VALUE) continue;
+            do {
+                std::wstring n = fd.cFileName;
+                if (n == L"." || n == L"..") continue;
+                if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+                if (ToLower(n) == L"desktop.ini") continue;
+                Item it;
+                it.path = dir + L"\\" + n;
+                it.dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                size_t dot = n.rfind(L'.');
+                if (!it.dir && dot != std::wstring::npos && dot > 0) it.ext = ToLower(n.substr(dot + 1));
+                // Shortcuts and links show without their extension, like in Explorer.
+                it.name = (!it.dir && In(it.ext, {L"lnk", L"url", L"appref-ms"})) ? n.substr(0, dot) : n;
+                it.mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                it.kind = KindOf(n, it.ext, it.dir);
+                v.push_back(std::move(it));
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        }
+        files = std::move(v);
+        // forget the selection of files that are gone
+        for (auto it = sel.begin(); it != sel.end();) {
+            bool there = it->rfind(L"stack:", 0) == 0 || std::any_of(files.begin(), files.end(), [&](const Item& f) { return f.path == *it; });
+            it = there ? std::next(it) : sel.erase(it);
+        }
+        layout();
+    }
+
+    void layout() {
+        shown.clear();
+        std::set<std::pair<int, int>> used;
+        auto nextFree = [&](int& c, int& r) {
+            for (int cc = 0; cc < 200; ++cc)
+                for (int rr = 0; rr < rows; ++rr)
+                    if (!used.count({cc, rr})) { c = cc; r = rr; return; }
+            c = 0; r = 0;
+        };
+        if (stacks) {
+            // Stacks: one tile per kind (folders stay single), sorted by kind, auto-arranged;
+            // an open stack shows its files right after it.
+            std::vector<const Item*> byKind[kKinds];
+            for (auto& f : files) byKind[f.kind].push_back(&f);
+            for (int k = 0; k < kKinds; ++k) {
+                auto& list = byKind[k];
+                std::sort(list.begin(), list.end(), [](const Item* a, const Item* b) { return a->mtime > b->mtime; });
+                auto addTile = [&](Item t) { int c, r; nextFree(c, r); t.col = c; t.row = r; used.insert({c, r}); shown.push_back(std::move(t)); };
+                if (k == kFolder || list.size() < 2) { for (auto* f : list) addTile(*f); continue; }
+                Item s;
+                s.isStack = true;
+                s.stackKind = k;
+                s.stackCount = (int)list.size();
+                s.name = KindName(k);
+                s.path = L"stack:" + std::to_wstring(k);
+                s.kind = k;
+                addTile(s);
+                if (openStacks.count(k))
+                    for (auto* f : list) addTile(*f);
+            }
+            return;
+        }
+        // Saved places first (by name), then the rest from the top right, newest last.
+        std::vector<const Item*> rest;
+        for (auto& f : files) {
+            std::wstring v = pos.get(PosKey(f.name), L"");
+            int c = -1, r = -1;
+            auto pd = pendingDrop.find(f.name);
+            if (pd != pendingDrop.end()) { c = pd->second.first; r = pd->second.second; pendingDrop.erase(pd); pos.set(PosKey(f.name), std::to_wstring(c) + L"," + std::to_wstring(r)); }
+            else if (swscanf_s(v.c_str(), L"%d,%d", &c, &r) != 2) c = -1;
+            if (c >= 0 && r >= 0 && r < rows && !used.count({c, r})) {
+                Item t = f;
+                t.col = c; t.row = r;
+                used.insert({c, r});
+                shown.push_back(std::move(t));
+            } else {
+                rest.push_back(&f);
+            }
+        }
+        std::sort(rest.begin(), rest.end(), [](const Item* a, const Item* b) {
+            if (a->dir != b->dir) return a->dir;
+            return a->mtime < b->mtime;
+        });
+        for (auto* f : rest) {
+            Item t = *f;
+            nextFree(t.col, t.row);
+            used.insert({t.col, t.row});
+            pos.set(PosKey(t.name), std::to_wstring(t.col) + L"," + std::to_wstring(t.row));
+            shown.push_back(std::move(t));
+        }
+        pos.save(posPath());
+        invalidate();
+    }
+
+    // Clean up: everything back into the grid from the top right, sorted by name, kind or date.
+    void cleanUp(int by) {
+        std::vector<Item*> v;
+        for (auto& f : files) v.push_back(&f);
+        std::sort(v.begin(), v.end(), [by](const Item* a, const Item* b) {
+            if (by == 1 && a->kind != b->kind) return a->kind < b->kind;
+            if (by == 2) return a->mtime > b->mtime;
+            return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS, a->name.c_str(), -1, b->name.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+        });
+        pos = KeyFile();
+        int i = 0;
+        for (auto* f : v) { pos.set(PosKey(f->name), std::to_wstring(i / rows) + L"," + std::to_wstring(i % rows)); ++i; }
+        pos.save(posPath());
+        layout();
+    }
+
+    const Item* tileAt(float x, float y) const {
+        for (auto& t : shown) {
+            D2D1_RECT_F c = cellRect(t.col, t.row), ir = iconRect(c), lr = labelRect(c);
+            ir.left -= S(6); ir.right += S(6); ir.top -= S(4); ir.bottom += S(4);
+            bool inIcon = x >= ir.left && x < ir.right && y >= ir.top && y < ir.bottom;
+            bool inLabel = x >= lr.left && x < lr.right && y >= lr.top && y < lr.top + S(30);
+            if (inIcon || inLabel) return &t;
+        }
+        return nullptr;
+    }
+    std::vector<std::wstring> selectedFiles() const {
+        std::vector<std::wstring> v;
+        for (auto& f : files)
+            if (sel.count(f.path)) v.push_back(f.path);
+        // a selected stack stands for all its files
+        for (auto& s : sel)
+            if (s.rfind(L"stack:", 0) == 0) {
+                int k = _wtoi(s.c_str() + 6);
+                for (auto& f : files) if (f.kind == k && std::find(v.begin(), v.end(), f.path) == v.end()) v.push_back(f.path);
+            }
+        return v;
+    }
+
+    // ---- drawing ----
+    void drawIcon(ID2D1DeviceContext* dc, const Item& t, const D2D1_RECT_F& ir, float alpha) {
+        if (t.isStack) {
+            // three files of the stack, fanned slightly
+            int n = 0;
+            std::vector<const Item*> list;
+            for (auto& f : files) if (f.kind == t.stackKind) list.push_back(&f);
+            std::sort(list.begin(), list.end(), [](const Item* a, const Item* b) { return a->mtime > b->mtime; });
+            for (int i = std::min(2, (int)list.size() - 1); i >= 0; --i, ++n) {
+                float o = S(5) * i;
+                D2D1_RECT_F r = D2D1::RectF(ir.left + S(4) + o, ir.top + S(4) - o * 0.6f, ir.right - S(8) + o, ir.bottom - S(8) - o * 0.6f);
+                drawIcon(dc, *list[i], r, alpha);
+            }
+            return;
+        }
+        if (t.dir) { DrawMacFolder(dc, ir); return; }
+        if (Thumbable(t.ext)) {
+            if (ID2D1Bitmap* b = ThumbFor(dc, t.path, 128)) {
+                D2D1_SIZE_F bs = b->GetSize();
+                float k = std::min((ir.right - ir.left) / bs.width, (ir.bottom - ir.top) / bs.height);
+                float iw = bs.width * k, ih = bs.height * k, cx = (ir.left + ir.right) / 2, cy = (ir.top + ir.bottom) / 2;
+                D2D1_RECT_F r = D2D1::RectF(cx - iw / 2, cy - ih / 2, cx + iw / 2, cy + ih / 2);
+                dc->FillRectangle(D2D1::RectF(r.left - S(2), r.top - S(2), r.right + S(2), r.bottom + S(2)), Brush(dc, Rgba(1, 1, 1, 0.95f)));
+                dc->DrawBitmap(b, r, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                dc->DrawRectangle(D2D1::RectF(r.left - S(2), r.top - S(2), r.right + S(2), r.bottom + S(2)), Brush(dc, Rgba(0, 0, 0, 0.18f)), S(0.8f));
+                return;
+            }
+        }
+        if (In(t.ext, {L"lnk", L"exe", L"url", L"appref-ms", L"msi"})) { DrawAppIcon(dc, t.path, ir, alpha); return; }
+        DrawPage(dc, ir, t.ext, t.path);
+    }
+
+    void draw(ID2D1DeviceContext* dc) override {
+        DrawDesktopWidgets(dc, (float)x, (float)y);
+        IDWriteTextFormat* lf = AiWrapFont(S(12), false, Weight::Medium);
+        for (auto& t : shown) {
+            D2D1_RECT_F c = cellRect(t.col, t.row), ir = iconRect(c), lr = labelRect(c);
+            bool s = sel.count(t.path) != 0 || (dropHover == t.path && !dropHover.empty());
+            if (s) {
+                D2D1_RECT_F b = D2D1::RectF(ir.left - S(6), ir.top - S(4), ir.right + S(6), ir.bottom + S(4));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(b, S(6), S(6)), Brush(dc, Rgba(0, 0, 0, 0.28f)));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(b, S(6), S(6)), Brush(dc, Rgba(1, 1, 1, 0.35f)), S(1));
+            }
+            drawIcon(dc, t, ir, 1.0f);
+            if (t.isStack) {
+                // count badge like a folder stack
+                std::wstring n = std::to_wstring(t.stackCount);
+                auto* bf = Font(S(10), Weight::Bold, true);
+                float bw = std::max(S(18), MeasureText(n, bf).width + S(10));
+                D2D1_RECT_F br = D2D1::RectF(ir.right - bw + S(4), ir.top - S(2), ir.right + S(4), ir.top + S(16));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(br, S(9), S(9)), Brush(dc, Hex(0x8E8E93)));
+                DrawText(dc, n, bf, br, Hex(0xFFFFFF));
+            }
+            if (renaming == t.path) {
+                D2D1_RECT_F er = D2D1::RectF(lr.left - S(6), lr.top, lr.right + S(6), lr.top + S(20));
+                dc->FillRectangle(er, Brush(dc, Hex(0xFFFFFF)));
+                dc->DrawRectangle(er, Brush(dc, Accent()), S(1.5f));
+                auto* ef = Font(S(12));
+                std::wstring txt = edit.text;
+                float tw = MeasureText(txt, ef).width;
+                float off = std::max(0.0f, tw - (er.right - er.left - S(8)));
+                dc->PushAxisAlignedClip(er, D2D1_ANTIALIAS_MODE_ALIASED);
+                DrawText(dc, txt, ef, D2D1::RectF(er.left + S(4) - off, er.top, er.right + S(400), er.bottom), Hex(0x000000));
+                float cx = er.left + S(4) - off + tw + S(1);
+                if (edit.caretOn) dc->FillRectangle(D2D1::RectF(cx, er.top + S(3), cx + S(1.3f), er.bottom - S(3)), Brush(dc, Hex(0x000000)));
+                dc->PopAxisAlignedClip();
+                continue;
+            }
+            // name: up to two lines, white with a soft shadow; selected on an accent pill
+            float th = std::min(AiTextHeight(t.name, lf, lr.right - lr.left), S(32));
+            float tw = std::min(MeasureText(t.name, Font(S(12), Weight::Medium)).width, lr.right - lr.left);
+            if (s) {
+                D2D1_RECT_F pr = D2D1::RectF((lr.left + lr.right) / 2 - tw / 2 - S(5), lr.top - S(1), (lr.left + lr.right) / 2 + tw / 2 + S(5), lr.top + th + S(1));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pr, S(4), S(4)), Brush(dc, Accent()));
+            } else {
+                D2D1_RECT_F sr = D2D1::RectF(lr.left, lr.top + S(1), lr.right, lr.top + S(1) + th);
+                dc->PushAxisAlignedClip(D2D1::RectF(sr.left - S(2), sr.top, sr.right + S(2), sr.bottom + S(2)), D2D1_ANTIALIAS_MODE_ALIASED);
+                AiDrawWrapped(dc, t.name, lf, D2D1::RectF(sr.left, sr.top, sr.right, sr.top + S(40)), Rgba(0, 0, 0, 0.55f));
+                dc->PopAxisAlignedClip();
+            }
+            dc->PushAxisAlignedClip(D2D1::RectF(lr.left - S(2), lr.top, lr.right + S(2), lr.top + th + S(1)), D2D1_ANTIALIAS_MODE_ALIASED);
+            AiDrawWrapped(dc, t.name, lf, D2D1::RectF(lr.left, lr.top, lr.right, lr.top + S(40)), Rgba(1, 1, 1, 1));
+            dc->PopAxisAlignedClip();
+        }
+        if (marquee) {
+            D2D1_RECT_F r = D2D1::RectF(std::min(mq0.x, mq1.x), std::min(mq0.y, mq1.y), std::max(mq0.x, mq1.x), std::max(mq0.y, mq1.y));
+            dc->FillRectangle(r, Brush(dc, Rgba(1, 1, 1, 0.16f)));
+            dc->DrawRectangle(r, Brush(dc, Rgba(1, 1, 1, 0.55f)), S(1));
+        }
+    }
+    bool usesGlass() const override { return false; }
+
+    // ---- actions ----
+    void openItem(const Item& t) {
+        if (t.isStack) {
+            if (openStacks.count(t.stackKind)) openStacks.erase(t.stackKind); else openStacks.insert(t.stackKind);
+            layout();
+            return;
+        }
+        if (t.dir && apps::FilesEnabled()) apps::OpenInFiles(t.path);
+        else apps::Open(t.path);
+    }
+    void openSelected() {
+        for (auto& t : shown) if (sel.count(t.path)) openItem(t);
+    }
+    void fileOp(std::function<void(IFileOperation*)> f) {
+        ComPtr<IFileOperation> op;
+        if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op)))) return;
+        op->SetOwnerWindow(hwnd);
+        op->SetOperationFlags(FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOFX_NOMINIMIZEBOX);
+        f(op.Get());
+        op->PerformOperations();
+    }
+    static ComPtr<IShellItem> ShellItem(const std::wstring& p) {
+        ComPtr<IShellItem> si;
+        SHCreateItemFromParsingName(p.c_str(), nullptr, IID_PPV_ARGS(&si));
+        return si;
+    }
+    void trashSelected() {
+        auto v = selectedFiles();
+        if (v.empty()) return;
+        fileOp([&](IFileOperation* op) { for (auto& p : v) if (auto si = ShellItem(p)) op->DeleteItem(si.Get(), nullptr); });
+    }
+    void startRename() {
+        if (sel.size() != 1 || sel.begin()->rfind(L"stack:", 0) == 0) return;
+        auto it = std::find_if(files.begin(), files.end(), [&](const Item& f) { return f.path == *sel.begin(); });
+        if (it == files.end()) return;
+        renaming = it->path;
+        size_t slash = it->path.rfind(L'\\');
+        edit.text = it->path.substr(slash + 1);
+        SetTimer(hwnd, 1, 530, nullptr);
+        SetForegroundWindow(hwnd);
+        invalidate();
+    }
+    void commitRename(bool ok) {
+        if (renaming.empty()) return;
+        std::wstring from = renaming, to = edit.text;
+        renaming.clear();
+        KillTimer(hwnd, 1);
+        size_t slash = from.rfind(L'\\');
+        std::wstring oldName = from.substr(slash + 1);
+        if (ok && !to.empty() && to != oldName && to.find_first_of(L"\\/:*?\"<>|") == std::wstring::npos) {
+            // keep the place of the icon
+            auto it = std::find_if(files.begin(), files.end(), [&](const Item& f) { return f.path == from; });
+            if (it != files.end()) {
+                std::wstring v = pos.get(PosKey(it->name), L"");
+                bool link = In(it->ext, {L"lnk", L"url", L"appref-ms"});
+                std::wstring newShown = link ? to.substr(0, to.rfind(L'.')) : to;
+                if (!v.empty()) { pos.set(PosKey(newShown), v); pos.save(posPath()); }
+            }
+            fileOp([&](IFileOperation* op) { if (auto si = ShellItem(from)) op->RenameItem(si.Get(), to.c_str(), nullptr); });
+            sel.clear();
+            sel.insert(from.substr(0, slash + 1) + to);
+        }
+        invalidate();
+    }
+    void newFolder(int c, int r) {
+        std::wstring base = T(L"Neuer Ordner", L"untitled folder"), name = base;
+        for (int i = 2; GetFileAttributesW((userDir + L"\\" + name).c_str()) != INVALID_FILE_ATTRIBUTES; ++i) name = base + L" " + std::to_wstring(i);
+        if (!CreateDirectoryW((userDir + L"\\" + name).c_str(), nullptr)) return;
+        if (c >= 0) pendingDrop[name] = {c, r};
+        scan();
+        sel.clear();
+        sel.insert(userDir + L"\\" + name);
+        startRename();
+    }
+    void copySelected(bool cut) {
+        auto v = selectedFiles();
+        if (v.empty()) return;
+        std::vector<PIDLIST_ABSOLUTE> ids;
+        for (auto& p : v) { PIDLIST_ABSOLUTE id = nullptr; if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, &id, 0, nullptr))) ids.push_back(id); }
+        ComPtr<IShellItemArray> arr;
+        if (!ids.empty() && SUCCEEDED(SHCreateShellItemArrayFromIDLists((UINT)ids.size(), (PCIDLIST_ABSOLUTE_ARRAY)ids.data(), &arr))) {
+            ComPtr<IDataObject> d;
+            if (SUCCEEDED(arr->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&d)))) {
+                if (cut) {
+                    FORMATETC fe{(CLIPFORMAT)RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+                    STGMEDIUM sm{TYMED_HGLOBAL};
+                    sm.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+                    if (DWORD* pe = (DWORD*)GlobalLock(sm.hGlobal)) { *pe = DROPEFFECT_MOVE; GlobalUnlock(sm.hGlobal); }
+                    d->SetData(&fe, &sm, TRUE);
+                }
+                OleSetClipboard(d.Get());
+                OleFlushClipboard();
+            }
+        }
+        for (auto id : ids) CoTaskMemFree(id);
+    }
+    void paste() {
+        ComPtr<IDataObject> d;
+        if (FAILED(OleGetClipboard(&d))) return;
+        dropData(d.Get(), userDir, DROPEFFECT_COPY, -1, -1);
+    }
+    // Files from the clipboard or another app into a folder (the desktop or a folder on it).
+    void dropData(IDataObject* d, const std::wstring& into, DWORD effect, int c, int r) {
+        ComPtr<IShellItemArray> arr;
+        if (FAILED(SHCreateShellItemArrayFromDataObject(d, IID_PPV_ARGS(&arr)))) return;
+        ComPtr<IShellItem> dest = ShellItem(into);
+        if (!dest) return;
+        DWORD n = 0;
+        arr->GetCount(&n);
+        if (c >= 0 && into == userDir) {
+            int k = 0;
+            for (DWORD i = 0; i < n; ++i) {
+                ComPtr<IShellItem> it;
+                PWSTR nm = nullptr;
+                if (SUCCEEDED(arr->GetItemAt(i, &it)) && SUCCEEDED(it->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &nm))) {
+                    std::wstring s = nm;
+                    size_t dot = s.rfind(L'.');
+                    std::wstring ext = dot == std::wstring::npos ? L"" : ToLower(s.substr(dot + 1));
+                    if (In(ext, {L"lnk", L"url", L"appref-ms"})) s = s.substr(0, dot);
+                    int rr = r + k, cc = c;
+                    while (rr >= rows) { rr -= rows; ++cc; }
+                    pendingDrop[s] = {cc, rr};
+                    ++k;
+                }
+                CoTaskMemFree(nm);
+            }
+        }
+        fileOp([&](IFileOperation* op) {
+            if (effect & DROPEFFECT_MOVE) op->MoveItems(arr.Get(), dest.Get());
+            else op->CopyItems(arr.Get(), dest.Get());
+        });
+        scan();
+    }
+    void getInfo() {
+        for (auto& p : selectedFiles()) SHObjectProperties(hwnd, SHOP_FILEPATH, p.c_str(), nullptr);
+    }
+    // The Windows context menu of the selection ("More options").
+    void windowsMenu(POINT sp) {
+        auto v = selectedFiles();
+        if (v.empty()) return;
+        PIDLIST_ABSOLUTE abs = nullptr;
+        if (FAILED(SHParseDisplayName(v[0].c_str(), nullptr, &abs, 0, nullptr))) return;
+        ComPtr<IShellFolder> parent;
+        PCUITEMID_CHILD child = nullptr;
+        ComPtr<IContextMenu> cm;
+        if (SUCCEEDED(SHBindToParent(abs, IID_PPV_ARGS(&parent), &child)) &&
+            SUCCEEDED(parent->GetUIObjectOf(hwnd, 1, &child, IID_IContextMenu, nullptr, (void**)cm.GetAddressOf()))) {
+            HMENU m = CreatePopupMenu();
+            if (SUCCEEDED(cm->QueryContextMenu(m, 0, 1, 0x7FFF, CMF_NORMAL))) {
+                SetForegroundWindow(hwnd);
+                int cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, sp.x, sp.y, hwnd, nullptr);
+                if (cmd > 0) {
+                    CMINVOKECOMMANDINFOEX ci{sizeof(ci)};
+                    ci.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+                    ci.hwnd = hwnd;
+                    ci.lpVerb = MAKEINTRESOURCEA(cmd - 1);
+                    ci.lpVerbW = MAKEINTRESOURCEW(cmd - 1);
+                    ci.nShow = SW_SHOWNORMAL;
+                    ci.ptInvoke = sp;
+                    cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ci);
+                }
+            }
+            DestroyMenu(m);
+        }
+        CoTaskMemFree(abs);
+    }
+
+    PopupMenu menu;
+    void contextMenu(float mx, float my) {
+        POINT sp{x + (LONG)mx, y + (LONG)my};
+        const Item* t = tileAt(mx, my);
+        std::vector<MenuItem> m;
+        auto act = [](const std::wstring& s, std::function<void()> f, bool off = false) { MenuItem i; i.text = s; i.action = std::move(f); i.disabled = off; return i; };
+        if (t) {
+            if (!sel.count(t->path)) { sel.clear(); sel.insert(t->path); }
+            invalidate();
+            bool one = sel.size() == 1;
+            m.push_back(act(T(L"Öffnen", L"Open"), [this] { openSelected(); }));
+            if (one && !t->dir && !t->isStack)
+                m.push_back(act(T(L"Öffnen mit …", L"Open With…"), [p = t->path] {
+                    OPENASINFO oi{p.c_str(), nullptr, OAIF_EXEC | OAIF_ALLOW_REGISTRATION};
+                    SHOpenWithDialog(nullptr, &oi);
+                }));
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"In den Papierkorb legen", L"Move to Trash"), [this] { trashSelected(); }));
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"Informationen", L"Get Info"), [this] { getInfo(); }));
+            m.push_back(act(T(L"Umbenennen", L"Rename"), [this] { startRename(); }, !one || t->isStack));
+            m.push_back(act(T(L"Kopieren", L"Copy"), [this] { copySelected(false); }));
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"Weitere Optionen …", L"More Options…"), [this, sp] { windowsMenu(sp); }, t->isStack));
+        } else {
+            sel.clear();
+            invalidate();
+            int c, r;
+            cellFromPoint(mx, my, c, r);
+            m.push_back(act(T(L"Neuer Ordner", L"New Folder"), [this, c, r] { newFolder(c, r); }));
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"Einsetzen", L"Paste"), [this] { paste(); }, !IsClipboardFormatAvailable(CF_HDROP)));
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"Hintergrundbild ändern …", L"Change Wallpaper…"), [] { OpenSettings(L"wallpaper"); }));
+            m.push_back(act(T(L"Widgets bearbeiten …", L"Edit Widgets…"), [] { ShowDesktopWidgetsGallery(); }));
+            m.push_back(MenuItem::Sep());
+            MenuItem st = act(T(L"Stapel verwenden", L"Use Stacks"), [this] { setStacks(!stacks); });
+            st.checked = stacks;
+            m.push_back(st);
+            MenuItem cu;
+            cu.text = T(L"Aufräumen nach", L"Clean Up By");
+            cu.disabled = stacks;
+            cu.sub.push_back(act(T(L"Name", L"Name"), [this] { cleanUp(0); }));
+            cu.sub.push_back(act(T(L"Art", L"Kind"), [this] { cleanUp(1); }));
+            cu.sub.push_back(act(T(L"Änderungsdatum", L"Date Modified"), [this] { cleanUp(2); }));
+            m.push_back(cu);
+            m.push_back(MenuItem::Sep());
+            m.push_back(act(T(L"Schreibtisch im Explorer öffnen", L"Show Desktop in Explorer"), [this] { apps::Open(userDir); }));
+        }
+        menu.open(std::move(m), sp.x, sp.y);
+    }
+    void setStacks(bool on) {
+        stacks = on;
+        SetSettingI(L"deskStacks", on ? 1 : 0);
+        openStacks.clear();
+        layout();
+    }
+
+    // ---- input ----
+    void onMouseDown(float mx, float my, int button) override {
+        if (DesktopWidgetsMouse(0, x + mx, y + my, button)) { SetForegroundWindow(hwnd); if (button == 0) SetCapture(hwnd); invalidate(); return; }
+        if (!renaming.empty()) commitRename(true);
+        CloseAllPopups();
+        if (button == 1) { contextMenu(mx, my); return; }
+        if (button != 0) return;
+        SetForegroundWindow(hwnd);
+        const Item* t = tileAt(mx, my);
+        bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        GetCursorPos(&pressPt);
+        pressing = true;
+        dragStarted = false;
+        if (t) {
+            pressPath = t->path;
+            if (ctrl) { if (sel.count(t->path)) sel.erase(t->path); else sel.insert(t->path); }
+            else if (shift) sel.insert(t->path);
+            else if (!sel.count(t->path)) { sel.clear(); sel.insert(t->path); }
+        } else {
+            pressPath.clear();
+            if (!ctrl && !shift) sel.clear();
+            marquee = true;
+            mq0 = mq1 = D2D1::Point2F(mx, my);
+            marqueeBase = sel;
+            SetCapture(hwnd);
+        }
+        invalidate();
+    }
+    void onMouseMove(float mx, float my) override {
+        if (DesktopWidgetsMouse(1, x + mx, y + my, 0)) { invalidate(); return; }
+        if (!pressing) return;
+        if (marquee) {
+            mq1 = D2D1::Point2F(mx, my);
+            D2D1_RECT_F r = D2D1::RectF(std::min(mq0.x, mq1.x), std::min(mq0.y, mq1.y), std::max(mq0.x, mq1.x), std::max(mq0.y, mq1.y));
+            sel = marqueeBase;
+            for (auto& t : shown) {
+                D2D1_RECT_F ir = iconRect(cellRect(t.col, t.row));
+                if (ir.right > r.left && ir.left < r.right && ir.bottom > r.top && ir.top < r.bottom) sel.insert(t.path);
+            }
+            invalidate();
+            return;
+        }
+        POINT p;
+        GetCursorPos(&p);
+        if (!dragStarted && !pressPath.empty() && (std::abs(p.x - pressPt.x) > Si(4) || std::abs(p.y - pressPt.y) > Si(4))) {
+            dragStarted = true;
+            pressing = false;
+            startDrag();
+        }
+    }
+    void onMouseUp(float mx, float my, int button) override {
+        if (DesktopWidgetsMouse(2, x + mx, y + my, button)) { invalidate(); return; }
+        if (marquee) { marquee = false; ReleaseCapture(); }
+        if (pressing && !dragStarted && !pressPath.empty() && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+            sel.clear();
+            sel.insert(pressPath);
+        }
+        pressing = false;
+        invalidate();
+    }
+    void onDoubleClick(float mx, float my) override {
+        if (const Item* t = tileAt(mx, my)) openItem(*t);
+    }
+    bool onKey(UINT vk, bool down) override {
+        if (!down) return true;
+        if (DesktopWidgetsKey(vk)) { invalidate(); return true; }
+        bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (!renaming.empty()) {
+            if (vk == VK_RETURN) commitRename(true);
+            else if (vk == VK_ESCAPE) commitRename(false);
+            else if (edit.onKey(vk)) invalidate();
+            return true;
+        }
+        if (vk == VK_RETURN || vk == VK_F2) startRename();               // like the Finder: Return renames
+        else if (ctrl && vk == 'O') openSelected();
+        else if (vk == VK_DELETE || (ctrl && vk == VK_BACK)) trashSelected();
+        else if (ctrl && vk == 'A') { sel.clear(); for (auto& t : shown) sel.insert(t.path); invalidate(); }
+        else if (ctrl && vk == 'C') copySelected(false);
+        else if (ctrl && vk == 'X') copySelected(true);
+        else if (ctrl && vk == 'V') paste();
+        else if (ctrl && GetKeyState(VK_SHIFT) < 0 && vk == 'N') newFolder(-1, -1);
+        else if (vk == VK_ESCAPE) { sel.clear(); invalidate(); }
+        return true;
+    }
+    void onChar(wchar_t c) override {
+        if (DesktopWidgetsChar(c)) { invalidate(); return; }
+        if (!renaming.empty() && edit.onChar(c)) invalidate();
+    }
+    LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM lp, bool& handled) override {
+        if (msg == WM_WINDOWPOSCHANGING) {
+            // Stay directly above Explorer's desktop, below every app window.
+            auto* p = (WINDOWPOS*)lp;
+            if (!(p->flags & SWP_NOZORDER)) {
+                HWND anchor = bottomAnchor();
+                if (anchor == hwnd) p->flags |= SWP_NOZORDER;   // already right above the desktop
+                else if (anchor) p->hwndInsertAfter = anchor;
+            }
+            return 0;
+        }
+        if (msg == WM_TIMER && wp == 1) { edit.caretOn = !edit.caretOn; invalidate(); handled = true; }
+        if (msg == WM_TIMER && wp == 2) { keepAtBottom(); handled = true; }
+        if (msg == WM_Q_DESKSCAN) { scan(); handled = true; }
+        if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) { place(); layout(); }
+        return 0;
+    }
+    void onActivate(bool active) override {
+        if (!active && !renaming.empty()) commitRename(true);
+        invalidate();
+    }
+
+    // The window that should be directly above us: the one right above Explorer's desktop
+    // (Progman and the WorkerW windows next to it).
+    HWND bottomAnchor() {
+        HWND pm = FindWindowW(L"Progman", nullptr);
+        if (!pm) return nullptr;
+        HWND a = pm;
+        for (HWND p = GetWindow(pm, GW_HWNDPREV); p; p = GetWindow(p, GW_HWNDPREV)) {
+            wchar_t cls[32] = L"";
+            GetClassNameW(p, cls, 32);
+            if (wcscmp(cls, L"WorkerW") != 0) break;
+            a = p;
+        }
+        HWND above = GetWindow(a, GW_HWNDPREV);
+        return above ? above : HWND_TOP;
+    }
+    void keepAtBottom() {
+        if (!visible()) return;
+        HWND above = bottomAnchor();
+        if (!above || above == hwnd) return;
+        SetWindowPos(hwnd, above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    // ---- drag and drop ----
+    void startDrag();
+    void watch() {
+        stopWatch = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE stop = stopWatch;
+        HWND target = hwnd;
+        std::wstring a = userDir, b = publicDir;
+        std::thread([stop, target, a, b] {
+            HANDLE hs[3] = {stop, INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+            DWORD flags = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE;
+            hs[1] = FindFirstChangeNotificationW(a.c_str(), FALSE, flags);
+            if (!b.empty()) hs[2] = FindFirstChangeNotificationW(b.c_str(), FALSE, flags);
+            DWORD n = hs[2] != INVALID_HANDLE_VALUE ? 3 : 2;
+            for (;;) {
+                DWORD r = WaitForMultipleObjects(n, hs, FALSE, INFINITE);
+                if (r == WAIT_OBJECT_0 || r == WAIT_FAILED) break;
+                FindNextChangeNotification(hs[r - WAIT_OBJECT_0]);
+                Sleep(150);   // a copy changes the folder many times: one rescan
+                PostMessageW(target, WM_Q_DESKSCAN, 0, 0);
+            }
+            for (DWORD i = 1; i < n; ++i) FindCloseChangeNotification(hs[i]);
+            CloseHandle(stop);
+        }).detach();
+    }
+};
+
+Desk* g_desk = nullptr;
+
+// Drop target of the desktop: files from other apps (copy or move into the desktop or a folder
+// on it), and our own icons being moved to another place.
+class DropTarget : public IDropTarget {
+    LONG ref_ = 1;
+    ComPtr<IDropTargetHelper> helper_;
+    DWORD allowed_ = 0;
+public:
+    DropTarget() { CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper_)); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        if (id == IID_IUnknown || id == IID_IDropTarget) { *p = this; AddRef(); return S_OK; }
+        *p = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&ref_); if (!r) delete this; return r; }
+    DWORD effectFor(DWORD keys, DWORD allowed, const std::wstring& target) {
+        if (g_desk->selfDrag && target.empty()) return DROPEFFECT_MOVE;   // moving icons on the desktop
+        if (keys & MK_CONTROL) return allowed & DROPEFFECT_COPY;
+        if (keys & MK_SHIFT) return allowed & DROPEFFECT_MOVE;
+        if (keys & MK_ALT) return allowed & DROPEFFECT_LINK;
+        if (g_desk->selfDrag) return allowed & DROPEFFECT_MOVE;
+        // same drive: move, like Explorer; else copy
+        return (allowed & DROPEFFECT_MOVE) && !(allowed & DROPEFFECT_COPY) ? DROPEFFECT_MOVE : allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE) ? (allowed & DROPEFFECT_MOVE ? DROPEFFECT_MOVE : DROPEFFECT_COPY) : DROPEFFECT_NONE;
+    }
+    std::wstring folderAt(POINTL pt) {
+        const Item* t = g_desk->tileAt((float)(pt.x - g_desk->x), (float)(pt.y - g_desk->y));
+        if (t && t->dir && !t->isStack && !g_desk->sel.count(t->path)) return t->path;
+        return L"";
+    }
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD keys, POINTL pt, DWORD* eff) override {
+        allowed_ = *eff;
+        POINT p{pt.x, pt.y};
+        if (helper_) helper_->DragEnter(g_desk->hwnd, d, &p, *eff);
+        return DragOver(keys, pt, eff);
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD keys, POINTL pt, DWORD* eff) override {
+        std::wstring f = folderAt(pt);
+        if (f != g_desk->dropHover) { g_desk->dropHover = f; g_desk->invalidate(); }
+        *eff = effectFor(keys, allowed_, f);
+        POINT p{pt.x, pt.y};
+        if (helper_) helper_->DragOver(&p, *eff);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        g_desk->dropHover.clear();
+        g_desk->invalidate();
+        if (helper_) helper_->DragLeave();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* d, DWORD keys, POINTL pt, DWORD* eff) override {
+        POINT p{pt.x, pt.y};
+        if (helper_) helper_->Drop(d, &p, *eff);
+        std::wstring folder = folderAt(pt);
+        g_desk->dropHover.clear();
+        DWORD e = effectFor(keys, allowed_, folder);
+        int c, r;
+        g_desk->cellFromPoint((float)(pt.x - g_desk->x), (float)(pt.y - g_desk->y), c, r);
+        if (g_desk->selfDrag && folder.empty()) {
+            // Our own icons: move them to the new place, keeping their arrangement.
+            const Item* lead = nullptr;
+            for (auto& t : g_desk->shown) if (t.path == g_desk->pressPath) lead = &t;
+            if (lead && !g_desk->stacks) {
+                int dc = c - lead->col, dr = r - lead->row;
+                std::set<std::pair<int, int>> taken;
+                for (auto& t : g_desk->shown) if (!g_desk->sel.count(t.path)) taken.insert({t.col, t.row});
+                for (auto& t : g_desk->shown) {
+                    if (!g_desk->sel.count(t.path)) continue;
+                    int nc = std::max(0, t.col + dc), nr = std::clamp(t.row + dr, 0, g_desk->rows - 1);
+                    while (taken.count({nc, nr})) { if (++nr >= g_desk->rows) { nr = 0; ++nc; } }
+                    taken.insert({nc, nr});
+                    g_desk->pos.set(Desk::PosKey(t.name), std::to_wstring(nc) + L"," + std::to_wstring(nr));
+                }
+                g_desk->pos.save(g_desk->posPath());
+                g_desk->layout();
+            }
+            *eff = DROPEFFECT_NONE;   // nothing moves on disk
+            return S_OK;
+        }
+        g_desk->dropData(d, folder.empty() ? g_desk->userDir : folder, e, folder.empty() ? c : -1, r);
+        *eff = e;
+        return S_OK;
+    }
+};
+
+class DropSource : public IDropSource {
+    LONG ref_ = 1;
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        if (id == IID_IUnknown || id == IID_IDropSource) { *p = this; AddRef(); return S_OK; }
+        *p = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&ref_); if (!r) delete this; return r; }
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD keys) override {
+        if (esc) return DRAGDROP_S_CANCEL;
+        if (!(keys & (MK_LBUTTON | MK_RBUTTON))) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+};
+
+void Desk::startDrag() {
+    auto v = selectedFiles();
+    if (v.empty()) return;
+    std::vector<PIDLIST_ABSOLUTE> ids;
+    for (auto& p : v) { PIDLIST_ABSOLUTE id = nullptr; if (SUCCEEDED(SHParseDisplayName(p.c_str(), nullptr, &id, 0, nullptr))) ids.push_back(id); }
+    ComPtr<IShellItemArray> arr;
+    ComPtr<IDataObject> d;
+    if (!ids.empty() && SUCCEEDED(SHCreateShellItemArrayFromIDLists((UINT)ids.size(), (PCIDLIST_ABSOLUTE_ARRAY)ids.data(), &arr)) &&
+        SUCCEEDED(arr->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&d)))) {
+        selfDrag = true;
+        auto* src = new DropSource();
+        DWORD eff = 0;
+        SHDoDragDrop(hwnd, d.Get(), src, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &eff);
+        src->Release();
+        selfDrag = false;
+        scan();
+    }
+    for (auto id : ids) CoTaskMemFree(id);
+}
+
+bool g_explorerHidden = false;
+
+} // namespace
+
+bool Active() { return g_desk && g_desk->visible(); }
+
+void Start() {
+    if (g.testMode && !g.headless) return;
+    if (!SettingI(L"macDesktop", 1)) return;
+    if (!g_desk) {
+        OleInitialize(nullptr);
+        g_desk = new Desk();
+        g_desk->init();
+        if (!g.headless) {
+            g_desk->dropTarget = new DropTarget();
+            RegisterDragDrop(g_desk->hwnd, g_desk->dropTarget);
+        }
+    }
+    g_desk->stacks = SettingI(L"deskStacks", 0) != 0;
+    g_desk->place();
+    g_desk->scan();
+    if (!g.headless) {
+        desk::SetIconsVisible(false);   // Explorer's own icons; they come back in Stop()
+        sys::NoteDesktopIconsHidden(true);
+        g_explorerHidden = true;
+        g_desk->watch();
+        SetTimer(g_desk->hwnd, 2, 1000, nullptr);
+    }
+    g_desk->show(true, false);
+    g_desk->keepAtBottom();
+    Log(L"mac desktop: %d items", (int)g_desk->files.size());
+}
+
+void Stop() {
+    if (!g_desk) return;
+    if (g_desk->stopWatch) { SetEvent(g_desk->stopWatch); g_desk->stopWatch = nullptr; }
+    KillTimer(g_desk->hwnd, 2);
+    g_desk->show(false);
+    CloseWidgetsGallery();
+    if (g_explorerHidden) {
+        sys::ShowExplorerDesktopIcons();   // at once: QuasarOS may be about to exit
+        sys::NoteDesktopIconsHidden(false);
+        g_explorerHidden = false;
+    }
+}
+
+void ApplySettings() {
+    bool on = SettingI(L"macDesktop", 1) != 0;
+    if (on && !Active()) Start();
+    else if (!on && Active()) Stop();
+    else if (on && g_desk) { g_desk->stacks = SettingI(L"deskStacks", 0) != 0; g_desk->layout(); }
+}
+
+void Refresh() { if (Active()) g_desk->invalidate(); }
+
+void Relayout() { if (Active()) { g_desk->place(); g_desk->layout(); } }
+
+} // namespace macdesk
+} // namespace q

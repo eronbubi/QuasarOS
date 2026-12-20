@@ -3,6 +3,9 @@
 #include "gfx.h"
 #include "tray.h"
 #include <shobjidl.h>
+#include <shlobj.h>
+#include <exdisp.h>
+#include <shlguid.h>
 #include <thread>
 
 namespace q { void HangBeat(); }
@@ -646,6 +649,40 @@ void SetSystemLockScreen(bool on) {
     Log(L"system lock screen %d: %s", on, ok ? L"started (UAC)" : L"cancelled");
 }
 
+// ---- Explorer's desktop icons (hidden while the Mac desktop runs) ------------
+void NoteDesktopIconsHidden(bool on) {
+    BackupGuard bg(BackupMutex());
+    KeyFile k = LoadBackup();
+    if (on) k.seti(L"deskicons.hidden", 1);
+    else k.erase(L"deskicons.hidden");
+    SaveBackup(k);
+}
+
+void ShowExplorerDesktopIcons() {
+    HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    {
+        ComPtr<IShellWindows> sw;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&sw)))) {
+            VARIANT loc{}, empty{};
+            loc.vt = VT_I4;
+            loc.lVal = CSIDL_DESKTOP;
+            long hw = 0;
+            ComPtr<IDispatch> disp;
+            ComPtr<IServiceProvider> sp;
+            ComPtr<IShellBrowser> sb;
+            ComPtr<IShellView> sv;
+            ComPtr<IFolderView2> fv;
+            if (sw->FindWindowSW(&loc, &empty, SWC_DESKTOP, &hw, SWFO_NEEDDISPATCH, &disp) == S_OK && disp &&
+                SUCCEEDED(disp.As(&sp)) && SUCCEEDED(sp->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&sb))) &&
+                SUCCEEDED(sb->QueryActiveShellView(&sv)) && SUCCEEDED(sv.As(&fv))) {
+                HRESULT hr = fv->SetCurrentFolderFlags(FWF_NOICONS, 0);
+                Log(L"explorer desktop icons shown again: 0x%08X", hr);
+            }
+        }
+    }
+    if (SUCCEEDED(ci)) CoUninitialize();
+}
+
 // ---- Backup orchestration -------------------------------------------------
 void PrepareBackup() {
     RestoreLock rl(15000);   // a watchdog may still be restoring after a crash
@@ -676,6 +713,7 @@ void KeepLookForNextSession() {
     // The taskbar stays on auto-hide (taskbar.state keeps the original for a real quit), so no
     // Windows taskbar shows up at sign-in before the Dock is there.
     if (k.has(L"cursors")) { RestoreCursors(); k.erase(L"cursors"); }
+    if (k.has(L"deskicons.hidden")) { ShowExplorerDesktopIcons(); k.erase(L"deskicons.hidden"); }
     if (k.has(L"minanim")) {
         ANIMATIONINFO ai{sizeof(ai)};
         ai.iMinAnimate = k.geti(L"minanim", 1);
@@ -705,6 +743,7 @@ void RestoreAll() {
     ShowTaskbar();
     if (k.has(L"cursors")) RestoreCursors();
     if (k.has(L"minanim")) RestoreMinAnimate();
+    if (k.has(L"deskicons.hidden")) ShowExplorerDesktopIcons();
     RestoreWallpaper();
     RestoreLockScreen();
     DeleteFileW(BackupPath().c_str());

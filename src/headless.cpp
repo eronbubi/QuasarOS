@@ -35,7 +35,7 @@
 #include "aisetup.h"
 #include "winarrange.h"
 #include "switcher.h"
-namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); }
+namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); namespace macdesk { void Start(); } }
 #include <sstream>
 
 namespace q {
@@ -183,6 +183,8 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
             SaveUiSoundWav(UiSound::Shutter, outDir + L"\\shutter.wav");
             SaveUiSoundWav(UiSound::Poof, outDir + L"\\poof.wav");
         }
+        else if (op == L"macdesk") macdesk::Start();
+        else if (op == L"widgets") ShowDesktopWidgetsGallery();
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);
         else if (op == L"nc") {   // Notification Center with three made-up notifications
             IslandNotify(L"Mail", L"Lisa Weber", L"Hast du die Unterlagen für morgen schon angeschaut?", L"C:\\Windows\\explorer.exe");
