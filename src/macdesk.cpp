@@ -16,6 +16,7 @@
 #include "ai.h"
 #include "system.h"
 #include "iconstyle.h"
+#include "quicklook.h"
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -1095,6 +1096,17 @@ public:
             if (vk == VK_RETURN) commitRename(true);
             else if (vk == VK_ESCAPE) commitRename(false);
             else if (edit.onKey(vk)) invalidate();
+            return true;
+        }
+        if (vk == VK_SPACE && !ctrl) {                                     // Quick Look, like the Finder
+            std::vector<std::wstring> paths;
+            int idx = -1;
+            for (auto& t : shown) {
+                if (t.isStack) continue;
+                if (idx < 0 && sel.count(t.path)) idx = (int)paths.size();
+                paths.push_back(t.path);
+            }
+            if (idx >= 0) quicklook::Show(paths, idx);
             return true;
         }
         if (vk == VK_RETURN || vk == VK_F2) startRename();               // like the Finder: Return renames

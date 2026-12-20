@@ -63,6 +63,9 @@ enum KeyAction : int {
     KA_SWITCH_CANCEL = 33,
     KA_SWITCH_QUIT = 34,
     KA_CYCLE_WINDOWS = 35,
+    // QuasarOS 3.0
+    KA_QUICKLOOK = 40,            // space bar in an Explorer file list
+    KA_EMOJI = 41,                // Ctrl+Win+Space: emoji picker
 };
 
 namespace q {

@@ -16,6 +16,9 @@
 #include "voice.h"
 #include "aisetup.h"
 #include "qapps.h"
+#include "quicklook.h"
+#include "emoji.h"
+#include "stage.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -255,9 +258,9 @@ void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
 
 static void CALLBACK WinEventProc(HWINEVENTHOOK, DWORD ev, HWND h, LONG idObject, LONG idChild, DWORD, DWORD) {
     if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || !h) return;
-    if (ev == EVENT_SYSTEM_FOREGROUND) { UpdateFocus(h); RefreshDock(); return; }
+    if (ev == EVENT_SYSTEM_FOREGROUND) { UpdateFocus(h); RefreshDock(); stage::OnForeground(h); return; }
     if (ev == EVENT_OBJECT_LOCATIONCHANGE) { TitlebarsOnEvent(ev, h); return; }
-    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); fx::OnWindowDestroyed(h); return; }
+    if (ev == EVENT_OBJECT_DESTROY) { RefreshDock(); TitlebarsOnEvent(ev, h); ExplorerRedirectOnDestroy(h); fx::OnWindowDestroyed(h); stage::OnDestroyed(h); return; }
     if (IsOwnWindow(h)) return;
     if (GetAncestor(h, GA_ROOT) != h) return;
     if (ev == EVENT_OBJECT_SHOW) { ExplorerRedirectOnShow(h); fx::OnWindowShown(h); }
@@ -378,6 +381,9 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
     else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
+    else if (key == L"quickLook") keys::SetQuickLook(v != 0);
+    else if (key == L"stageManager") stage::Apply();
+    else if (key == L"emojiKey") keys::SetEmojiKey(v != 0);
     else if (key == L"glassLive") capture.setLive(v != 0);
     else if (key == L"macDesktop" || key == L"deskStacks" || key == L"deskAppy") macdesk::ApplySettings();
     else if (key == L"appyDock") RefreshDock();
@@ -466,7 +472,10 @@ bool StartShell() {
         keys::SetDesktopMenu(st.geti(L"deskmenu", 1) != 0);
         keys::SetAiKeys(st.geti(L"aiEnabled", 1) != 0);
         keys::SetMacSwitcher(st.geti(L"macAltTab", 1) != 0);
+        keys::SetQuickLook(st.geti(L"quickLook", 1) != 0);
+        keys::SetEmojiKey(st.geti(L"emojiKey", 1) != 0);
     }
+    stage::Apply();   // 3.0: Stage Manager, when it was on
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
     if (g_systemApplied) StartTray();
@@ -493,6 +502,7 @@ void StopShell(bool endingSession) {
     g_stopped = true;
     VoiceShutdown();   // QuasarOS 2.0: the assistant's voice worker
     qapps::Shutdown();   // 3.0: Screen Time and the built-in apps save what is pending
+    stage::Shutdown();   // 3.0: windows waiting at the side come back
     g.shellRunning = false;
     Log(L"shell stopping");
     CloseSettings();
@@ -615,6 +625,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
     }
     switch (msg) {
     case WM_TIMER:
+        if (wp == 0x4E30) { KillTimer(h, 0x4E30); emoji::SendPending(); return true; }   // emoji picker (emoji.cpp)
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
             style::AutoTick();
@@ -706,6 +717,8 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         case KA_SWITCH_CANCEL: switcher::Cancel(); break;
         case KA_SWITCH_QUIT: switcher::QuitSelected(); break;
         case KA_CYCLE_WINDOWS: switcher::CycleWindows(); break;
+        case KA_QUICKLOOK: quicklook::ShowExplorerSelection(); break;
+        case KA_EMOJI: emoji::Toggle(); break;
         }
         return true;
     case WM_Q_MOUSEDOWN: {

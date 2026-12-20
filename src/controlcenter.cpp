@@ -5,6 +5,8 @@
 #include "shell.h"
 #include "island.h"
 #include "windowfx.h"
+#include "qapps.h"
+#include "emoji.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <physicalmonitorenumerationapi.h>
@@ -109,7 +111,7 @@ public:
     struct Mod { D2D1_RECT_F r; int id; };
     std::vector<Mod> mods, chips;       // chips: controls that can be added (while editing)
     enum { mNet, mFocus, mAppearance, mDisplay, mSound, mMedia,
-           mShot, mLock, mSaver, mGlass, mSounds, mAppy, mMic, mCalc, mDesk, mStandby, mCount };
+           mShot, mLock, mSaver, mGlass, mSounds, mAppy, mMic, mCalc, mDesk, mStandby, mStage, mEmoji, mCount };
     std::vector<int> items;             // the controls shown, in order
     bool editing = false, micMuted = false;
     D2D1_RECT_F editBtn{};
@@ -151,6 +153,8 @@ public:
         case mMic: return T(L"Mikrofon", L"Microphone");
         case mCalc: return T(L"Rechner", L"Calculator");
         case mDesk: return T(L"Schreibtisch", L"Desktop");
+        case mStage: return L"Stage Manager";
+        case mEmoji: return L"Emoji";
         default: return L"StandBy";
         }
     }
@@ -160,6 +164,7 @@ public:
         case mGlass: return SettingI(L"glassLive", 1) != 0;
         case mSounds: return SettingI(L"uiSounds", 1) != 0;
         case mMic: return !micMuted;
+        case mStage: return SettingI(L"stageManager", 0) != 0;
         default: return false;
         }
     }
@@ -204,6 +209,17 @@ public:
             dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 7 * k, cy - 6 * k, cx + 7 * k, cy + 6 * k), 1.5f * k, 1.5f * k), b, 1.6f * k);
             dc->FillRectangle(D2D1::RectF(cx - 7 * k, cy + 2.5f * k, cx + 7 * k, cy + 6 * k), b);
             break;
+        case mStage:   // a big window and three small ones on the left
+            for (int i = 0; i < 3; ++i) dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 8 * k, cy - 6 * k + i * 4.5f * k, cx - 4.5f * k, cy - 3.2f * k + i * 4.5f * k), 0.8f * k, 0.8f * k), b, 1.2f * k);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 2 * k, cy - 6 * k, cx + 8 * k, cy + 6 * k), 1.5f * k, 1.5f * k), b, 1.6f * k);
+            break;
+        case mEmoji:   // a smiling face
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7 * k, 7 * k), b, 1.6f * k);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 2.5f * k, cy - 2 * k), 1.1f * k, 1.1f * k), b);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + 2.5f * k, cy - 2 * k), 1.1f * k, 1.1f * k), b);
+            dc->DrawLine(D2D1::Point2F(cx - 3 * k, cy + 2 * k), D2D1::Point2F(cx, cy + 3.8f * k), b, 1.4f * k);
+            dc->DrawLine(D2D1::Point2F(cx, cy + 3.8f * k), D2D1::Point2F(cx + 3 * k, cy + 2 * k), b, 1.4f * k);
+            break;
         default:   // StandBy: a clock
             dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7 * k, 7 * k), b, 1.6f * k);
             dc->DrawLine(D2D1::Point2F(cx, cy), D2D1::Point2F(cx, cy - 4.5f * k), b, 1.6f * k);
@@ -222,9 +238,11 @@ public:
         case mMic:
             if (auto c = Endpoint(eCapture)) { BOOL m = FALSE; c->GetMute(&m); c->SetMute(!m, nullptr); micMuted = !m; }
             break;
-        case mCalc: close(); ShellExecuteW(nullptr, L"open", L"calc.exe", nullptr, nullptr, SW_SHOWNORMAL); break;
+        case mCalc: close(); qapps::Open(L"calculator"); break;
         case mDesk: close(); fx::ToggleShowDesktop(); break;
         case mStandby: close(); standby::ShowNow(); break;
+        case mStage: SetSettingI(L"stageManager", SettingI(L"stageManager", 0) ? 0 : 1); ApplySettingChange(L"stageManager"); break;
+        case mEmoji: close(); emoji::Toggle(); break;
         default: break;
         }
         invalidate();

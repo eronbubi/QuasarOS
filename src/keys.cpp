@@ -29,6 +29,20 @@ static bool g_rightSwallowed = false;
 static bool g_winDown = false, g_winUsed = false, g_winSwallowed = false;
 static bool g_altSpace = false;      // Alt+Space handled; mask the Alt release
 static bool g_spaceSwallowed = false;
+static bool g_quickLook = true, g_qlSwallowed = false, g_emojiKey = true;
+
+// The space bar goes to Quick Look when an Explorer window's file list has the focus (not while
+// renaming, typing in the address bar or the search box).
+static bool ExplorerListFocused() {
+    HWND fg = GetForegroundWindow();
+    wchar_t cls[64] = L"";
+    if (!fg || !GetClassNameW(fg, cls, 64) || wcscmp(cls, L"CabinetWClass") != 0) return false;
+    GUITHREADINFO gi{sizeof(gi)};
+    if (!GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gi) || !gi.hwndFocus) return false;
+    if (gi.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)) return false;
+    if (!GetClassNameW(gi.hwndFocus, cls, 64)) return false;
+    return wcscmp(cls, L"DirectUIHWND") == 0;
+}
 static const WORD kMaskKey = 0xE8;   // unassigned virtual key used to mask lone Win/Alt releases
 // Quasar Intelligence
 static std::atomic<bool> g_aiKeys{true};
@@ -185,6 +199,23 @@ static LRESULT CALLBACK KbProc(int code, WPARAM wp, LPARAM lp) {
         g_winSwallowed = true;
         return 1;
     }
+    // QuasarOS 3.0: Ctrl+Win+Space -> emoji picker
+    if (vk == VK_SPACE && down && g_winDown && Down(VK_CONTROL) && g_emojiKey) {
+        PostMessageW(g_notify, WM_Q_KEY, KA_EMOJI, 0);
+        g_winSwallowed = true;
+        g_winUsed = true;
+        g_qlSwallowed = true;
+        return 1;
+    }
+    // QuasarOS 3.0: space in an Explorer file list -> Quick Look
+    if (vk == VK_SPACE && g_quickLook) {
+        if (down && !Down(VK_MENU) && !Down(VK_CONTROL) && !Down(VK_SHIFT) && !g_winDown && ExplorerListFocused()) {
+            if (!g_qlSwallowed) PostMessageW(g_notify, WM_Q_KEY, KA_QUICKLOOK, 0);
+            g_qlSwallowed = true;
+            return 1;
+        }
+        if (up && g_qlSwallowed) { g_qlSwallowed = false; return 1; }
+    }
     // Alt+Space -> Spotlight
     if (vk == VK_SPACE) {
         if (down && Down(VK_MENU) && !Down(VK_CONTROL) && !g_winDown) {
@@ -315,6 +346,8 @@ void Stop() {
 void SetWinKeyOpensApps(bool on) { g_winKeyApps = on; }
 void SetDesktopMenu(bool on) { g_deskMenu = on; }
 void SetMacSwitcher(bool on) { g_macSwitcher = on; }
+void SetQuickLook(bool on) { g_quickLook = on; }
+void SetEmojiKey(bool on) { g_emojiKey = on; }
 void SetAiKeys(bool on) { g_aiKeys = on; }
 
 } // namespace q::keys

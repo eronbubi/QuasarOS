@@ -49,7 +49,7 @@ bool SaveIconPositions(int waitMs);
 bool RestoreIconPositions(int waitMs);
 int IconTool(const std::wstring& mode, const std::wstring& file);
 }
-namespace keys { void SetWinKeyOpensApps(bool on); void SetDesktopMenu(bool on); void SetMacSwitcher(bool on); }
+namespace keys { void SetWinKeyOpensApps(bool on); void SetDesktopMenu(bool on); void SetMacSwitcher(bool on); void SetQuickLook(bool on); void SetEmojiKey(bool on); }
 
 // Sends a key chord to the foreground app (keys are pressed in order and released in reverse).
 void SendChord(std::initializer_list<WORD> vks);
