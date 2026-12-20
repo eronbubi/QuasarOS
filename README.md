@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.6.1-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-3.0.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -22,7 +22,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
 </p>
 
-<a href="#neu-in-22">Neu in 2.2</a> ·
+<a href="#neu-in-30">Neu in 3.0</a> ·
 <a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
@@ -39,6 +39,43 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 3.0
+
+Das größte Update bisher: sieben eigene Apps, Stage Manager, Quick Look und ein QuasarOS-Account, der alles
+Ende-zu-Ende verschlüsselt auf alle PCs bringt. Die Apps liegen in „Apps“, in Spotlight und im Dock, sobald
+sie offen sind.
+
+| | |
+|---|---|
+| **Notizen** | Ordner, angeheftete Notizen, Checklisten, Suche, „Zuletzt gelöscht“ (30 Tage). Die erste Zeile ist der Titel. |
+| **Erinnerungen** | Listen mit Farben, intelligente Listen (Heute, Geplant, Alle, Markiert, Erledigt), Datum und Uhrzeit, Priorität, Markierung. Fällige Erinnerungen melden sich in der Dynamic Island. Die Einträge des alten Erinnerungen-Widgets ziehen einmal in die App um. |
+| **Kalender** | Monat, Woche und Tag, eigene Kalender und Termine mit Wiederholung und Hinweis. Kalender aus Outlook, Google oder iCloud per ICS-Link abonnieren (alle 30 Minuten neu, nur lesen). |
+| **Rechner** | Einfach und wissenschaftlich, Verlauf, Speicher, Grad und Bogenmaß. Rechnen geht auch über die Tastatur, zum Beispiel `2(3+4)^2`. |
+| **Aktivitätsanzeige** | Prozesse mit CPU, Speicher, GPU, Datenträger und Netzwerk, Verläufe, Prozesse beenden (mit Rückfrage). |
+| **Bildschirmzeit** | Wie lange welche App vorne war, pro Tag und Woche, Limits mit Hinweis. Die Daten bleiben auf dem PC; aufzeichnen lässt sich ausschalten. |
+| **QuasarOS-Account** | Einstellungen, Dock, Glas, Widgets, Notizen, Erinnerungen und Kalender auf allen PCs. Siehe unten. |
+| **Stage Manager** | Kontrollzentrum → Stage Manager: Die App vorne bleibt, die anderen warten links als kleine Vorschau. Klick wechselt, Shift-Klick holt eine App dazu. |
+| **Quick Look** | Leertaste auf eine Datei im Explorer, auf dem Schreibtisch oder in DesktopAppy: Bilder, Videos, Musik, Text und Code, PDF- und Office-Vorschau, Ordner. Pfeiltasten blättern, „Öffnen mit …“ startet die passende App. |
+| **Emojis** | Strg+Win+Leertaste öffnet die Emoji-Auswahl am Textcursor, mit Suche auf Deutsch und Englisch und zuletzt benutzten. |
+| **Einrichtungsassistent** | Beim ersten Start: Sprache, Erscheinungsbild, Hintergrundbild, Schreibtisch, Quasar Intelligence und Account. Wer schon QuasarOS hatte, sieht einmal „Neu in 3.0“. Jederzeit unter Einstellungen → Allgemein. |
+| **Dynamische Hintergrundbilder** | Das gewählte QuasarOS-Bild folgt der Tageszeit: Morgendämmerung, Morgen, Tag, Abend, Nacht. Einstellungen → Hintergrundbild → Dynamisch. |
+| **Sichern und übertragen** | Einstellungen → Allgemein: eine Datei (`.quasarbackup`) mit Einstellungen, Dock, Widgets, Notizen, Erinnerungen und Kalendern, zum Wiederherstellen auf einem anderen PC. |
+| **Spotlight und Widgets** | Spotlight findet Notizen, Erinnerungen und Termine. Neue Widgets: Nächste Termine, Notizen, Bildschirmzeit; das Erinnerungen-Widget zeigt die App. |
+
+### QuasarOS-Account
+
+* Anmelden oder Account erstellen in der App „QuasarOS-Account“ (auch Einstellungen → Allgemein). Verwalten,
+  Geräte abmelden, Notizen im Browser lesen und den Account löschen geht auf
+  [quasaros-account.vercel.app](https://quasaros-account.vercel.app).
+* **Ende-zu-Ende verschlüsselt**: Aus dem Passwort leitet der PC zwei Schlüssel ab (PBKDF2-SHA256, 600 000
+  Runden). Einer meldet an, der andere öffnet den Datenschlüssel. Jede Datei wird auf dem PC mit AES-256-GCM
+  verschlüsselt; der Server sieht weder Passwort noch Inhalte.
+* **Wiederherstellungsschlüssel**: Beim Erstellen einmal angezeigt. Wer Passwort und Schlüssel verliert, kommt
+  nicht mehr an die Daten im Account; auf den PCs bleibt alles.
+* **Was synchronisiert wird**: pro PC wählbar. KI, Stimme und was nur zu einem PC gehört, bleibt dort. Ändern
+  zwei PCs gleichzeitig, wird pro Einstellung und pro Eintrag zusammengeführt.
+* Die Anmeldung liegt mit Windows-DPAPI geschützt in `account.dat` im Datenordner.
 
 ## Neu in 2.6
 
@@ -343,6 +380,8 @@ stattdessen den Ordner `data` neben der exe.
 | Strg+Alt+Shift+Q | QuasarOS sofort beenden (Notausgang, funktioniert immer) |
 | Win+D | Schreibtisch zeigen (Fenster fliegen zum Rand) |
 | Maus schütteln | Zeiger kurz vergrößern |
+| Leertaste (Explorer, Schreibtisch) | Quick Look |
+| Strg+Win+Leertaste | Emoji-Auswahl |
 | Strg+Alt+W | Quasar Intelligence: Schreibwerkzeuge für den markierten Text |
 | Strg zweimal drücken | Quasar-Assistent (nicht in Vollbild-Apps und Spielen) |
 | Strg zweimal drücken und halten | Mit Quasar sprechen (loslassen schickt die Frage ab) |
@@ -378,14 +417,14 @@ Tray-Symbol oder `QuasarOS.exe --settings`. Die App erscheint im Dock und in Alt
 
 | Seite | Inhalt |
 |---|---|
-| Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, Updates, Toneffekte der Oberfläche, QuasarOS beenden |
+| Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, Updates, Toneffekte der Oberfläche, QuasarOS-Account, Sichern und Wiederherstellen, Einrichtungsassistent, QuasarOS beenden |
 | Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, grüner Knopf als Vollbild, Mac-App-Umschalter, Mac-Mauszeiger, in Bildschirmfotos und Aufnahmen zeigen |
 | Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Fenster hinter dem Glas zeigen; Standard wiederherstellen |
 | Schreibtisch & Dock | Mac-Schreibtisch, Stapel verwenden, Widgets bearbeiten, Mac-Rechtsklickmenü, Symbolgröße und Symbole ein/aus (nur mit den Windows-Symbolen), Hüpfen beim Öffnen, Punkte unter offenen Apps, Downloads als Stapel, Aktive Ecken |
 | Menüleiste | Uhr mit Wochentag, Datum, Sekunden; Symbole von Apps; Batterie in Prozent; Stromsparmodus |
-| Hintergrundbild | QuasarOS-Bild oder eigenes Windows-Bild |
+| Hintergrundbild | Eines der sieben QuasarOS-Bilder (auch dynamisch nach Tageszeit) oder eigenes Windows-Bild |
 | Sperrbildschirm | QuasarOS-Bild auf dem Sperrbildschirm (aus, wenn vorher Windows-Blickpunkt lief). Danach einmal mit Win+L sperren: Windows legt seine Kopie für den Bildschirm vor der Anmeldung erst an, wenn der Sperrbildschirm einmal angezeigt wurde. |
-| Tastatur | Übersicht aller Kurzbefehle |
+| Tastatur | Übersicht aller Kurzbefehle, Quick Look im Explorer, Emojis mit Strg+Win+Leertaste |
 | Quasar Intelligence | Ein/aus, Modell (installierte Ollama-Modelle zur Auswahl), Ollama-Status, „Modell laden“ mit Fortschritt, Stimme (vorlesen ein/aus, Art: natürlich oder schnell, Sprecher, Status), Spracheingabe (Status, einrichten), Strg zweimal für den Assistenten |
 
 Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten beim nächsten Start.
@@ -489,6 +528,12 @@ sich in `settings.ini` mit `whisperDir=` eintragen.
   Entwicklern gezeichnet wie bei iOS; Apps mit hellem Symbol auf eigener Platte wirken darum flacher.
 * **Widget-Daten**: Erinnerungen, Zähler, Gewohnheiten, Wasser und Countdown liegen in `widgets-data.ini` im
   Datenordner. Die Zitate des Tages sind kurze Sätze gemeinfreier Autoren und nur auf Deutsch und Englisch.
+* **QuasarOS-Account**: Synchronisiert wird dateiweise etwa jede Minute und wenige Sekunden nach einer Änderung,
+  höchstens 25 MB pro Account. Die Reihenfolge von Listen und Ordnern bleibt pro PC; abonnierte Kalender
+  lädt jeder PC selbst. Ein vergessenes Passwort lässt sich nur mit dem Wiederherstellungsschlüssel ersetzen.
+* **Stage Manager** legt die wartenden Apps als minimierte Fenster ab; beim Ausschalten kommen alle zurück.
+* **Quick Look in Explorer** braucht die Leertaste in der Dateiliste; beim Umbenennen und in Suchfeldern bleibt
+  die Leertaste normal.
 * Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
   Compositor.
 

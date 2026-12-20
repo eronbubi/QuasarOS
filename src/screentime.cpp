@@ -245,8 +245,9 @@ public:
             if (it != g_days.end()) for (auto& a : it->second) prev += a.second.secs;
             if (prev > 60 && total > 0) {
                 int pct = (int)std::lround((total - prev) / prev * 100);
-                std::wstring t = pct >= 0 ? TF(L"%s % mehr als am Vortag", L"%s% more than the day before", std::to_wstring(pct))
-                                          : TF(L"%s % weniger als am Vortag", L"%s% less than the day before", std::to_wstring(-pct));
+                std::wstring pc = std::to_wstring(pct >= 0 ? pct : -pct) + (g.lang == Lang::de ? L" %" : L"%");
+                std::wstring t = pct >= 0 ? TF(L"%s mehr als am Vortag", L"%s more than the day before", pc)
+                                          : TF(L"%s weniger als am Vortag", L"%s less than the day before", pc);
                 DrawText(dc, t, Font(S(12.5f)), D2D1::RectF(x, y, x + w, y + S(18)), p.sub, true);
             }
             y += S(20);

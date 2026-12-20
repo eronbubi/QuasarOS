@@ -201,9 +201,12 @@ void DrawIcon(ID2D1DeviceContext* dc, const std::wstring& idIn, const D2D1_RECT_
         s = b.right - b.left;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        static const wchar_t* dDe[] = {L"SO", L"MO", L"DI", L"MI", L"DO", L"FR", L"SA"};
-        static const wchar_t* dEn[] = {L"SUN", L"MON", L"TUE", L"WED", L"THU", L"FRI", L"SAT"};
-        DrawText(dc, T(dDe[st.wDayOfWeek], dEn[st.wDayOfWeek]), Font(s * 0.16f, Weight::Semibold, true),
+        wchar_t wd[32] = L"";
+        GetDateFormatEx(LocaleName(), 0, &st, L"ddd", wd, 32, nullptr);
+        std::wstring day;
+        for (wchar_t* c = wd; *c; ++c) if (*c != L'.') day += *c;
+        CharUpperBuffW(day.data(), (DWORD)day.size());
+        DrawText(dc, day, Font(s * 0.16f, Weight::Semibold, true),
                  D2D1::RectF(b.left, b.top + s * 0.07f, b.right, b.top + s * 0.3f), Hex(0xFF3B30));
         DrawText(dc, std::to_wstring(st.wDay), Font(s * 0.5f, Weight::Regular, true), D2D1::RectF(b.left, b.top + s * 0.26f, b.right, b.bottom - s * 0.06f), Hex(0x1D1D1F));
     } else if (id == L"screentime") {

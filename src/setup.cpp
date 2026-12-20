@@ -213,6 +213,7 @@ public:
         }
         case sWall: {
             title(dc, c, T(L"Hintergrundbild", L"Wallpaper"), T(L"Sieben Bilder von QuasarOS, oder dein bisheriges Bild von Windows.", L"Seven QuasarOS pictures, or your current picture from Windows."));
+            // i18n-table: {de, en} pairs below are translated with T()
             const wchar_t* names[8][2] = {{L"Kugeln", L"Spheres"}, {L"Blau", L"Blue"}, {L"Silber", L"Silver"}, {L"Blüte", L"Blossom"}, {L"Brücke", L"Bridge"}, {L"Prisma", L"Prism"}, {L"Azur", L"Azure"}, {L"Windows", L"Windows"}};
             int sel = SettingI(L"wallpaper", 1) ? std::clamp(SettingI(L"wallpaperPick", 0), 0, 6) : 7;
             float tw = S(140), th = S(80), gap = S(22);
@@ -253,6 +254,7 @@ public:
                                                     L"Writing tools, an assistant and a voice that run on your PC, without the cloud."));
             float y = c.top + S(160);
             struct F { const wchar_t* de; const wchar_t* en; };
+            // i18n-table: {de, en} pairs below are translated with T()
             const F feats[] = {{L"Texte umschreiben, kürzen, korrigieren: Strg + Alt + W", L"Rewrite, shorten, proofread text: Ctrl + Alt + W"},
                                {L"Fragen stellen: Strg zweimal drücken", L"Ask anything: press Ctrl twice"},
                                {L"Läuft lokal mit Ollama; der Download ist einige GB groß.", L"Runs locally with Ollama; the download is a few GB."}};
@@ -281,18 +283,18 @@ public:
         }
         case sNew: {
             title(dc, c, T(L"Neu in QuasarOS 3.0", L"New in QuasarOS 3.0"), L"");
-            struct N { const wchar_t* icon; const wchar_t* de; const wchar_t* en; const wchar_t* sde; const wchar_t* sen; };
+            struct N { const wchar_t* icon; std::wstring title, sub; };
             const N items[] = {
-                {L"notes", L"Sieben neue Apps", L"Seven new apps", L"Notizen, Erinnerungen, Kalender, Rechner, Aktivitätsanzeige, Bildschirmzeit, Account", L"Notes, Reminders, Calendar, Calculator, Activity Monitor, Screen Time, Account"},
-                {L"calendar", L"Kalender mit echten Terminen", L"Calendar with real events", L"Outlook, Google oder iCloud per Link abonnieren, Hinweise in der Dynamic Island", L"Subscribe to Outlook, Google or iCloud by link, alerts in the Dynamic Island"},
-                {L"activity", L"Stage Manager und Quick Look", L"Stage Manager and Quick Look", L"Fenster aufgeräumt nach Apps; die Leertaste zeigt jede Datei", L"Windows tidied by app; the space bar shows any file"},
-                {L"account", L"QuasarOS-Account", L"QuasarOS Account", L"Alles auf allen PCs, Ende-zu-Ende verschlüsselt", L"Everything on all PCs, end-to-end encrypted"},
+                {L"notes", T(L"Sieben neue Apps", L"Seven new apps"), T(L"Notizen, Erinnerungen, Kalender, Rechner, Aktivitätsanzeige, Bildschirmzeit, Account", L"Notes, Reminders, Calendar, Calculator, Activity Monitor, Screen Time, Account")},
+                {L"calendar", T(L"Kalender mit echten Terminen", L"Calendar with real events"), T(L"Outlook, Google oder iCloud per Link abonnieren, Hinweise in der Dynamic Island", L"Subscribe to Outlook, Google or iCloud by link, alerts in the Dynamic Island")},
+                {L"activity", T(L"Stage Manager und Quick Look", L"Stage Manager and Quick Look"), T(L"Fenster aufgeräumt nach Apps; die Leertaste zeigt jede Datei", L"Windows tidied by app; the space bar shows any file")},
+                {L"account", T(L"QuasarOS-Account", L"QuasarOS Account"), T(L"Alles auf allen PCs, Ende-zu-Ende verschlüsselt", L"Everything on all PCs, end-to-end encrypted")},
             };
             float y = c.top + S(108), x = cx - S(290);
             for (auto& it : items) {
                 qapps::DrawIcon(dc, it.icon, RectF(x, y, S(50), S(50)));
-                DrawText(dc, T(it.de, it.en), Font(S(15), Weight::Semibold), D2D1::RectF(x + S(66), y + S(4), x + S(600), y + S(26)), p.text, true);
-                DrawText(dc, T(it.sde, it.sen), Font(S(12.5f)), D2D1::RectF(x + S(66), y + S(27), x + S(600), y + S(48)), p.sub, true);
+                DrawText(dc, it.title, Font(S(15), Weight::Semibold), D2D1::RectF(x + S(66), y + S(4), x + S(600), y + S(26)), p.text, true);
+                DrawText(dc, it.sub, Font(S(12.5f)), D2D1::RectF(x + S(66), y + S(27), x + S(600), y + S(48)), p.sub, true);
                 y += S(72);
             }
             DrawText(dc, T(L"Dazu: dynamische Hintergrundbilder, Emojis mit Strg + Win + Leertaste, Sichern und Übertragen.",

@@ -1104,6 +1104,7 @@ public:
         };
         m.push_back(ren);
         MenuItem col; col.text = T(L"Farbe", L"Colour");
+        // i18n-table: {de, en} pairs below are translated with T()
         const wchar_t* cn[8][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"}, {L"Blau", L"Blue"}, {L"Indigo", L"Indigo"}, {L"Lila", L"Purple"}, {L"Braun", L"Brown"}};
         for (int i = 0; i < 8; ++i) {
             MenuItem ci; ci.text = T(cn[i][0], cn[i][1]); ci.checked = c->color == kColors[i];

@@ -736,7 +736,7 @@ public:
     AccountApp() {
         key = L"quasaros.account";
         contentW = 540;
-        contentH = 620;
+        contentH = 645;
         fEmail.multiline = fPw.multiline = fPw2.multiline = false;
         fPw.password = fPw2.password = true;
     }
@@ -810,6 +810,7 @@ public:
             D2D1_RECT_F card = RectF(cx - S(220), y, S(440), S(36) + 5 * S(38));
             dc->FillRoundedRectangle(D2D1::RoundedRect(card, S(10), S(10)), Brush(dc, p.card));
             DrawText(dc, T(L"Auf diesem PC synchronisieren", L"Sync on this PC"), Font(S(12), Weight::Semibold), D2D1::RectF(card.left + S(16), card.top + S(10), card.right - S(16), card.top + S(28)), p.sub, true);
+            // i18n-table: {de, en} pairs below are translated with T()
             const wchar_t* names[5][2] = {{L"Einstellungen, Dock und Glas", L"Settings, Dock and Glass"}, {L"Widgets", L"Widgets"}, {L"Notizen", L"Notes"},
                                           {L"Erinnerungen", L"Reminders"}, {L"Kalender", L"Calendars"}};
             for (int i = 0; i < 5; ++i) {
@@ -821,14 +822,27 @@ public:
                 DrawSwitch(dc, RectF(card.right - S(58), ry + S(9), S(40), S(22)), CatOn(i), true);
             }
             y = card.bottom + S(18);
-            float bw = S(140), gap = S(10);
-            float bx = cx - (3 * bw + 2 * gap) / 2;
-            syncBtn = RectF(bx, y, bw, S(30));
-            webBtn = RectF(bx + bw + gap, y, bw, S(30));
-            outBtn = RectF(bx + 2 * (bw + gap), y, bw, S(30));
-            DrawPushButton(dc, syncBtn, T(L"Jetzt synchronisieren", L"Sync Now"), false, hot(syncBtn), !g_busy);
-            DrawPushButton(dc, webBtn, T(L"Im Web verwalten …", L"Manage on the Web…"), false, hot(webBtn));
-            DrawPushButton(dc, outBtn, T(L"Abmelden …", L"Sign Out…"), false, hot(outBtn));
+            // three buttons in a row, or one under the other when the language needs more room
+            std::wstring t1 = T(L"Jetzt synchronisieren", L"Sync Now"), t2 = T(L"Im Web verwalten …", L"Manage on the Web…"), t3 = T(L"Abmelden …", L"Sign Out…");
+            float wd[3], sum = 0, need = 0;
+            const std::wstring* ts[3] = {&t1, &t2, &t3};
+            for (int i = 0; i < 3; ++i) { wd[i] = MeasureText(*ts[i], Font(S(13))).width + S(28); sum += wd[i]; need = std::max(need, wd[i]); }
+            float gap = S(10);
+            if (sum + 2 * gap <= S(440)) {
+                float extra = (S(440) - sum - 2 * gap) / 3, bx = cx - S(220);
+                syncBtn = RectF(bx, y, wd[0] + extra, S(30));
+                webBtn = RectF(syncBtn.right + gap, y, wd[1] + extra, S(30));
+                outBtn = RectF(webBtn.right + gap, y, wd[2] + extra, S(30));
+            } else {
+                float bw = std::min(S(440), need), bx = cx - bw / 2;
+                syncBtn = RectF(bx, y, bw, S(30));
+                webBtn = RectF(bx, y + S(38), bw, S(30));
+                outBtn = RectF(bx, y + S(76), bw, S(30));
+                y += S(76);
+            }
+            DrawPushButton(dc, syncBtn, t1, false, hot(syncBtn), !g_busy);
+            DrawPushButton(dc, webBtn, t2, false, hot(webBtn));
+            DrawPushButton(dc, outBtn, t3, false, hot(outBtn));
             y += S(46);
             Wrapped(dc, T(L"Ende-zu-Ende verschlüsselt. Der Server sieht nur verschlüsselte Daten. KI, Stimme und was nur zu diesem PC gehört, bleibt hier.",
                           L"End-to-end encrypted. The server only sees encrypted data. AI, voice and what belongs only to this PC stay here."),

@@ -354,10 +354,11 @@ public:
     void drawSidebar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
         AppPal p = Pal();
         sideHits.clear();
-        struct T5 { const wchar_t* id; const wchar_t* de; const wchar_t* en; uint32_t c; };
-        const T5 tiles[] = {{L"*today", L"Heute", L"Today", 0x0A84FF}, {L"*scheduled", L"Geplant", L"Scheduled", 0xFF3B30},
-                            {L"*all", L"Alle", L"All", g.dark ? 0x8E8E93u : 0x3A3A3Cu}, {L"*flagged", L"Markiert", L"Flagged", 0xFF9F0A},
-                            {L"*done", L"Erledigt", L"Completed", 0x8E8E93}};
+        struct T5 { const wchar_t* de; const wchar_t* en; const wchar_t* id; uint32_t c; };
+        // i18n-table: {de, en} pairs below are translated with T()
+        const T5 tiles[] = {{L"Heute", L"Today", L"*today", 0x0A84FF}, {L"Geplant", L"Scheduled", L"*scheduled", 0xFF3B30},
+                            {L"Alle", L"All", L"*all", g.dark ? 0x8E8E93u : 0x3A3A3Cu}, {L"Markiert", L"Flagged", L"*flagged", 0xFF9F0A},
+                            {L"Erledigt", L"Completed", L"*done", 0x8E8E93}};
         float tw = (r.right - r.left - S(30)) / 2, th = S(62);
         for (int i = 0; i < 5; ++i) {
             float tx = r.left + S(10) + (i % 2) * (tw + S(10)), ty = r.top + S(2) + (i / 2) * (th + S(10));
@@ -495,9 +496,9 @@ public:
                 };
                 chip(r->due > 0 ? DueText(*r) : T(L"Datum hinzufügen", L"Add Date"), r->due > 0, Overdue(*r) ? Hex(0xFF3B30) : Accent(), 3);
                 chip(T(L"Markiert", L"Flagged"), r->flag, Hex(0xFF9F0A), 2);
-                const wchar_t* pn[4] = {L"Keine Priorität", L"Niedrig", L"Mittel", L"Hoch"};
-                const wchar_t* pe[4] = {L"No Priority", L"Low", L"Medium", L"High"};
-                chip(T(pn[r->prio], pe[r->prio]), r->prio > 0, Hex(0xFF3B30), 4);
+                // i18n-table: {de, en} pairs below are translated with T()
+                const wchar_t* pr[4][2] = {{L"Keine Priorität", L"No Priority"}, {L"Niedrig", L"Low"}, {L"Mittel", L"Medium"}, {L"Hoch", L"High"}};
+                chip(T(pr[r->prio][0], pr[r->prio][1]), r->prio > 0, Hex(0xFF3B30), 4);
             } else {
                 D2D1_COLOR_F tc = doneNow ? p.sub : p.text;
                 float px = tx;
@@ -576,11 +577,11 @@ public:
 
     void prioMenu(const std::wstring& id, float px, float py) {
         std::vector<MenuItem> m;
-        const wchar_t* pn[4] = {L"Keine", L"Niedrig", L"Mittel", L"Hoch"};
-        const wchar_t* pe[4] = {L"None", L"Low", L"Medium", L"High"};
+        // i18n-table: {de, en} pairs below are translated with T()
+        const wchar_t* pr[4][2] = {{L"Keine", L"None"}, {L"Niedrig", L"Low"}, {L"Mittel", L"Medium"}, {L"Hoch", L"High"}};
         Rem* r = FindRem(id);
         for (int i = 0; i < 4; ++i) {
-            MenuItem it; it.text = T(pn[i], pe[i]); it.checked = r && r->prio == i;
+            MenuItem it; it.text = T(pr[i][0], pr[i][1]); it.checked = r && r->prio == i;
             it.action = [this, id, i] { if (Rem* x = FindRem(id)) { x->prio = i; x->modified = store::Now(); Save(); invalidate(); } };
             m.push_back(it);
         }
@@ -616,6 +617,7 @@ public:
         ren.action = [this, id] { renameList = id; if (List* l = FindList(id)) listName.set(l->name); focus(&listName); listName.anchor = 0; invalidate(); };
         m.push_back(ren);
         MenuItem col; col.text = T(L"Farbe", L"Colour");
+        // i18n-table: {de, en} pairs below are translated with T()
         const wchar_t* cn[8][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"}, {L"Blau", L"Blue"}, {L"Indigo", L"Indigo"}, {L"Lila", L"Purple"}, {L"Braun", L"Brown"}};
         for (int i = 0; i < 8; ++i) {
             MenuItem c; c.text = T(cn[i][0], cn[i][1]);

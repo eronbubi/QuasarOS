@@ -279,10 +279,15 @@ public:
     struct Col { const wchar_t* de; const wchar_t* en; float w; bool right; };
     std::vector<Col> cols() const {
         switch (tab) {
+        // i18n-table: {de, en} pairs below are translated with T()
         case 0: return {{L"Prozessname", L"Process Name", 0, false}, {L"% CPU", L"% CPU", 90, true}, {L"CPU-Zeit", L"CPU Time", 110, true}, {L"Threads", L"Threads", 80, true}, {L"PID", L"PID", 80, true}};
+        // i18n-table: {de, en} pairs below are translated with T()
         case 1: return {{L"Prozessname", L"Process Name", 0, false}, {L"Speicher", L"Memory", 120, true}, {L"Threads", L"Threads", 80, true}, {L"PID", L"PID", 80, true}};
+        // i18n-table: {de, en} pairs below are translated with T()
         case 2: return {{L"Prozessname", L"Process Name", 0, false}, {L"% GPU", L"% GPU", 90, true}, {L"% CPU", L"% CPU", 90, true}, {L"PID", L"PID", 80, true}};
+        // i18n-table: {de, en} pairs below are translated with T()
         case 3: return {{L"Prozessname", L"Process Name", 0, false}, {L"Gelesen/s", L"Read/s", 110, true}, {L"Geschrieben/s", L"Written/s", 120, true}, {L"Gelesen", L"Read", 100, true}, {L"Geschrieben", L"Written", 110, true}, {L"PID", L"PID", 70, true}};
+        // i18n-table: {de, en} pairs below are translated with T()
         default: return {{L"Prozessname", L"Process Name", 0, false}, {L"% CPU", L"% CPU", 90, true}, {L"Speicher", L"Memory", 120, true}, {L"PID", L"PID", 80, true}};
         }
     }
@@ -468,7 +473,7 @@ public:
             stat(dc, px0, y, T(L"Benutzer:", L"User:"), Pct(s.userCpu) + L" %", cBlue);
             stat(dc, px0, y, T(L"Inaktiv:", L"Idle:"), Pct(std::max(0.0f, 100 - s.sysCpu - s.userCpu)) + L" %");
             drawGraph(dc, graph, hc, hu, cRed, cBlue, 100, true);
-            stat(dc, rx, ry, L"Threads:", std::to_wstring(s.threads));
+            stat(dc, rx, ry, T(L"Threads:", L"Threads:"), std::to_wstring(s.threads));
             stat(dc, rx, ry, T(L"Prozesse:", L"Processes:"), std::to_wstring(s.procCount));
             break;
         case 1:
