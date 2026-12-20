@@ -35,6 +35,7 @@
 #include "aisetup.h"
 #include "winarrange.h"
 #include "switcher.h"
+namespace q { void ToggleNotificationCenter(); }
 #include <sstream>
 
 namespace q {
@@ -177,6 +178,12 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"batterymenu") menubar->testOpenBattery();
         else if (op == L"switcher") { int n = 1; ws >> n; for (int i = 0; i < n; ++i) switcher::Next(); switcher::ShowNow(); }
         else if (op == L"switcher-close") switcher::Cancel();
+        else if (op == L"nc") {   // Notification Center with three made-up notifications
+            IslandNotify(L"Mail", L"Lisa Weber", L"Hast du die Unterlagen für morgen schon angeschaut?", L"C:\\Windows\\explorer.exe");
+            IslandNotify(L"Kalender", L"Team-Meeting", L"Beginnt in 15 Minuten", L"C:\\Windows\\explorer.exe");
+            IslandNotify(L"QuasarOS", L"Update bereit", L"QuasarOS 2.1 ist da.", L"");
+            ToggleNotificationCenter();
+        }
         else if (op == L"greenmenu") { int px = 400, py = 300; ws >> px >> py; arrange::ShowMenu(g.mainWnd, POINT{px, py}); }
         else if (op == L"spotlight") ToggleSpotlight();
         else if (op == L"type") { std::wstring t = rest(); if (Layer* l = Newest()) for (wchar_t c : t) l->onChar(c); }

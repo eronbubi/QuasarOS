@@ -38,6 +38,14 @@ struct IslandShotScope { IslandShotScope() { IslandShotBegin(); } ~IslandShotSco
 // icon: exe/lnk path, "shell:AppsFolder\<AUMID>" or a picture file; may be empty.
 void IslandNotify(const std::wstring& app, const std::wstring& title, const std::wstring& text,
                   const std::wstring& icon = L"", std::function<void()> onClick = nullptr);
+// Notification Center (notifcenter.cpp): the notifications of this session, newest first.
+struct NotifyEntry {
+    std::wstring app, title, text, icon;
+    double at = 0;                       // NowSeconds()
+    std::function<void()> onClick;
+};
+std::vector<NotifyEntry> IslandNotifyHistory();
+void IslandNotifyClear();
 
 // ---- Quasar assistant (assistant.cpp) ------------------------------------------------------
 // The assistant grows out of the island: IslandShape gives the island's black shape now (screen

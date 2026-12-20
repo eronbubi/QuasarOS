@@ -1087,7 +1087,14 @@ void OnPrivacy(const std::vector<std::wstring>& mic, const std::vector<std::wstr
     if (g_island) g_island->refresh();
 }
 
+std::deque<NotifyEntry> g_history;   // Notification Center (see IslandNotifyHistory)
+
 void OnNotification(const NotifyItem& n, bool popup) {
+    g_history.erase(std::remove_if(g_history.begin(), g_history.end(), [&](const NotifyEntry& r) {
+        return r.app == n.app && r.title == n.title && r.text == n.text;
+    }), g_history.end());
+    g_history.push_front(NotifyEntry{n.app, n.title, n.text, n.icon, n.at > 0 ? n.at : NowSeconds(), n.onClick});
+    while (g_history.size() > 50) g_history.pop_back();
     // Apps that replace a toast (same text again) show up once, not every time.
     static std::map<std::wstring, double> lastPopup;
     std::wstring key = n.aumid + L"|" + n.app + L"|" + n.title + L"|" + n.text;
@@ -1144,6 +1151,11 @@ static void ApplyKeyFlags() {
 }
 
 } // namespace q::isl
+
+namespace q {
+std::vector<NotifyEntry> IslandNotifyHistory() { return std::vector<NotifyEntry>(isl::g_history.begin(), isl::g_history.end()); }
+void IslandNotifyClear() { isl::g_history.clear(); }
+} // namespace q
 
 // =============================================================================================
 namespace q {

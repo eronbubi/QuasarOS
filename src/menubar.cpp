@@ -17,6 +17,7 @@
 
 namespace q {
 
+void ToggleNotificationCenter();
 MenuBar* menubar = nullptr;
 
 // ---- helpers ------------------------------------------------------------
@@ -720,7 +721,7 @@ void MenuBar::openItem(int i) {
         if (it.id == sSearch) ToggleSpotlight();
         else if (it.id == sQuasar) AiAssistantToggleFromMenu();
         else if (it.id == sControl) ToggleControlCenter(x + (int)it.r.right);
-        else if (it.id == sClock) ToggleControlCenter(x + (int)it.r.right);
+        else if (it.id == sClock) ToggleNotificationCenter();   // like macOS: notifications and widgets
         invalidate();
         return;
     }

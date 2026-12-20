@@ -33,6 +33,7 @@ void TitlebarsFocusChanged();
 void TitlebarsTick();
 void SpotlightOnGlobalClick(POINT p);
 void ControlCenterOnGlobalClick(POINT p);
+void NotificationCenterOnGlobalClick(POINT p);
 void AreaShotStart();
 void ExplorerRedirectOnShow(HWND h);
 void SaveBootCache();
@@ -41,7 +42,7 @@ void ExplorerRedirectOnDestroy(HWND h);
 FocusInfo focus;
 
 static const UINT_PTR kClockTimer = 1001, kRefreshTimer = 1002, kGuardTimer = 1003, kIconTimer1 = 1004, kIconTimer2 = 1005,
-                      kRevealTimer = 1006;
+                      kRevealTimer = 1006, kCornerTimer = 1007;
 static const UINT WM_Q_FULLSCREEN = WM_APP + 11, WM_Q_MOUSEDOWN = WM_APP + 12;
 static UINT g_taskbarCreated = 0;
 static HWINEVENTHOOK g_hookFg = nullptr, g_hookObj = nullptr, g_hookMin = nullptr, g_hookCloak = nullptr, g_hookLoc = nullptr;
@@ -118,6 +119,53 @@ static void RevealTick() {
     }
 }
 void ShellSuppressTaskbarCreated(bool on) { g_suppressTbc = on; }
+
+// ---- Hot corners (macOS): the pointer rests in a screen corner, an action runs. ----------
+// Settings corner.tl / corner.tr / corner.bl / corner.br: 0 none, 1 Mission Control, 2 Apps,
+// 3 desktop, 4 Spotlight, 5 Notification Center, 6 lock screen, 7 Quasar assistant.
+static int g_corner[4] = {0, 0, 0, 3};
+static int g_cornerAt = -1;
+static double g_cornerSince = 0;
+static bool g_cornerFired = false;
+
+static void LoadCorners() {
+    const wchar_t* keys[4] = {L"corner.tl", L"corner.tr", L"corner.bl", L"corner.br"};
+    int defs[4] = {0, 0, 0, 3};   // bottom right: show the desktop (like Windows' corner)
+    bool any = false;
+    for (int i = 0; i < 4; ++i) { g_corner[i] = std::clamp(SettingI(keys[i], defs[i]), 0, 7); any |= g_corner[i] != 0; }
+    if (any && !g.testMode) SetTimer(g.mainWnd, kCornerTimer, 80, nullptr);
+    else KillTimer(g.mainWnd, kCornerTimer);
+}
+
+void ToggleNotificationCenter();
+
+static void CornerTick() {
+    POINT p;
+    GetCursorPos(&p);
+    RECT m = g.monitor;
+    int at = -1;
+    if (p.x <= m.left && p.y <= m.top) at = 0;
+    else if (p.x >= m.right - 1 && p.y <= m.top) at = 1;
+    else if (p.x <= m.left && p.y >= m.bottom - 1) at = 2;
+    else if (p.x >= m.right - 1 && p.y >= m.bottom - 1) at = 3;
+    if (at != g_cornerAt) { g_cornerAt = at; g_cornerSince = NowSeconds(); g_cornerFired = false; return; }
+    if (at < 0 || g_cornerFired || NowSeconds() - g_cornerSince < 0.25) return;
+    // Not while a mouse button is down (dragging) and not over games or videos in full screen.
+    if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) return;
+    HWND fg = GetForegroundWindow();
+    if (fg && !IsOwnWindow(fg) && sys::IsFullscreenWindow(fg)) return;
+    g_cornerFired = true;
+    switch (g_corner[at]) {
+    case 1: ToggleMission(); break;
+    case 2: ToggleApps(); break;
+    case 3: fx::ToggleShowDesktop(); break;
+    case 4: ToggleSpotlight(); break;
+    case 5: ToggleNotificationCenter(); break;
+    case 6: LockWorkStation(); break;
+    case 7: AiToggleAssistant(); break;
+    default: break;
+    }
+}
 
 // Notification area icons of other apps in the menu bar (tray.h).
 static void StartTray() {
@@ -323,6 +371,7 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
     else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
+    else if (key.rfind(L"corner.", 0) == 0) LoadCorners();
     else if (key == L"menuExtras") {
         if (v && g_systemApplied) StartTray();
         else tray::Stop();
@@ -407,6 +456,7 @@ bool StartShell() {
     if (g_systemApplied) StartTray();
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
+    LoadCorners();
     SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 30 minutes
     SetTimer(g.mainWnd, kAiSetupTimer, 12 * 1000, nullptr);  // first start of a new version: set up Quasar Intelligence
     PumpPending();
@@ -435,6 +485,7 @@ void StopShell(bool endingSession) {
     KillTimer(g.mainWnd, kClockTimer);
     KillTimer(g.mainWnd, kGuardTimer);
     KillTimer(g.mainWnd, kRevealTimer);
+    KillTimer(g.mainWnd, kCornerTimer);
     Shell_NotifyIconW(NIM_DELETE, &g_tray);
     tray::Stop();   // Explorer already has every icon (each message was passed on)
     if (menubar) menubar->show(false);
@@ -590,6 +641,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         }
         if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
         if (wp == kRevealTimer) { RevealTick(); return true; }
+        if (wp == kCornerTimer) { CornerTick(); return true; }
         if (wp == 0x5A10) { switcher::ShowNow(); return true; }   // app switcher: Alt is still down
         if (wp == kAiSetupTimer) { KillTimer(h, kAiSetupTimer); AiSetupMaybeOffer(); return true; }
         if (wp == kUpdateTimer) {
@@ -635,6 +687,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         PopupsOnGlobalClick(p);
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
+        NotificationCenterOnGlobalClick(p);
         IslandOnGlobalClick(p);
         AiOnGlobalClick(p);
         return true;
@@ -644,6 +697,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         PopupsOnGlobalClick(p);
         SpotlightOnGlobalClick(p);
         ControlCenterOnGlobalClick(p);
+        NotificationCenterOnGlobalClick(p);
         DesktopMenuAt(p);
         return true;
     }
