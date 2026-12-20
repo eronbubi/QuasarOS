@@ -14,6 +14,7 @@ std::wstring CatName(int cat);
 
 // first type number of widgets2.cpp (0..6 are the widgets of 2.2)
 const int kFirstExtra = 7;
+const int kExtraCount = 51;   // widgets2.cpp: 50 of 2.3 and the hardware widget of 2.5
 
 void Ring(ID2D1DeviceContext* dc, float cx, float cy, float rad, float frac, D2D1_COLOR_F c, D2D1_COLOR_F track, float wdt);
 void Refresh();                              // redraw the desktop
@@ -36,7 +37,11 @@ void DrawWeatherGlyph(ID2D1DeviceContext* dc, float cx, float cy, float s, int c
 std::wstring WeatherText(int code);
 
 // the widgets of widgets2.cpp
-void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal& p);
+void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal& p, const std::wstring& opt = L"");
+// world clock: the cities to choose from and the ones in a widget's setting ("3,1,7")
+int WorldClockCityCount();
+std::wstring WorldClockCityName(int i);
+std::vector<int> WorldClockCities(const std::wstring& opt);
 bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r);   // lx/ly: inside r (0,0 = top left)
 bool KeyExtra(UINT vk);
 bool CharExtra(wchar_t c);

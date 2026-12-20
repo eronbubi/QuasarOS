@@ -4,6 +4,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "widgetkit.h"
+#include "hwmon.h"
 #include "iconstyle.h"
 #include "textfield.h"
 #include "apps.h"
@@ -40,7 +41,8 @@ enum X {
     xHourly, xDaily, xUv, xAir, xSun, xWind, xCpu, xRam, xDrives, xNet, xWifi, xIp, xUptime, xTop, xDisplay, xWinVer,
     xRecent, xDownloads, xShots, xTrash, xFolders, xStorage, xFavs, xRecentApps, xShortcuts, xSwitches, xAsk,
     xReminders, xPomodoro, xCounter, xWorld, xDigital, xStopwatch, xTimer, xCountdown, xWeekNo, xYear, xDay, xMoon,
-    xBigDay, xWeek, xHolidays, xHabits, xWater, xQuote, xVolume, xPhotos, xMusicBig, xAudioOut, xMic
+    xBigDay, xWeek, xHolidays, xHabits, xWater, xQuote, xVolume, xPhotos, xMusicBig, xAudioOut, xMic,
+    xHardware
 };
 
 KeyFile& Data() {
@@ -311,7 +313,15 @@ std::vector<Zone>& Zones() {
     static std::vector<Zone> z = {{L"Eastern Standard Time", L"New York", L"New York", {}, false},
                                   {L"GMT Standard Time", L"London", L"London", {}, false},
                                   {L"Tokyo Standard Time", L"Tokio", L"Tokyo", {}, false},
-                                  {L"AUS Eastern Standard Time", L"Sydney", L"Sydney", {}, false}};
+                                  {L"AUS Eastern Standard Time", L"Sydney", L"Sydney", {}, false},
+                                  {L"Pacific Standard Time", L"Los Angeles", L"Los Angeles", {}, false},
+                                  {L"W. Europe Standard Time", L"Zürich", L"Zurich", {}, false},
+                                  {L"Russian Standard Time", L"Moskau", L"Moscow", {}, false},
+                                  {L"Arabian Standard Time", L"Dubai", L"Dubai", {}, false},
+                                  {L"India Standard Time", L"Mumbai", L"Mumbai", {}, false},
+                                  {L"China Standard Time", L"Peking", L"Beijing", {}, false},
+                                  {L"Singapore Standard Time", L"Singapur", L"Singapore", {}, false},
+                                  {L"E. South America Standard Time", L"São Paulo", L"São Paulo", {}, false}};
     static bool init = false;
     if (!init) {
         init = true;
@@ -320,6 +330,19 @@ std::vector<Zone>& Zones() {
             for (auto& zz : z) if (!wcscmp(d.TimeZoneKeyName, zz.key)) { zz.tz = d; zz.ok = true; }
     }
     return z;
+}
+
+std::vector<int> CitiesOf(const std::wstring& opt) {
+    std::vector<int> v;
+    for (size_t a = 0; a < opt.size();) {
+        size_t e = opt.find(L',', a);
+        if (e == std::wstring::npos) e = opt.size();
+        int c = _wtoi(opt.substr(a, e - a).c_str());
+        if (e > a && c >= 0 && c < (int)Zones().size() && std::find(v.begin(), v.end(), c) == v.end()) v.push_back(c);
+        a = e + 1;
+    }
+    if (v.empty()) v = {0, 1, 2, 3};
+    return v;
 }
 
 int DayOfYear(const SYSTEMTIME& st) {
@@ -537,7 +560,11 @@ bool NeedCity(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, const 
 } // namespace
 
 // ---- drawing ----
-void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal& p) {
+int WorldClockCityCount() { return (int)Zones().size(); }
+std::wstring WorldClockCityName(int i) { auto& z = Zones(); return i >= 0 && i < (int)z.size() ? std::wstring(T(z[i].de, z[i].en)) : L""; }
+std::vector<int> WorldClockCities(const std::wstring& opt) { return CitiesOf(opt); }
+
+void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal& p, const std::wstring& opt) {
     int x = type - kFirstExtra;
     float W = r.right - r.left, H = r.bottom - r.top;
     SYSTEMTIME st;
@@ -866,13 +893,15 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
     case xWorld: {
         SYSTEMTIME utc;
         GetSystemTime(&utc);
-        auto& z = Zones();
-        for (size_t i = 0; i < z.size(); ++i) {
-            float cx = r.left + S(14) + (W - S(28)) * (i + 0.5f) / z.size();
+        auto& zones = Zones();
+        std::vector<int> pick = CitiesOf(opt);
+        for (size_t i = 0; i < pick.size(); ++i) {
+            const Zone& zz = zones[pick[i]];
+            float cx = r.left + S(14) + (W - S(28)) * (i + 0.5f) / pick.size();
             SYSTEMTIME lt = utc;
-            if (z[i].ok) SystemTimeToTzSpecificLocalTimeEx(&z[i].tz, &utc, &lt);
+            if (zz.ok) SystemTimeToTzSpecificLocalTimeEx(&zz.tz, &utc, &lt);
             bool day = lt.wHour >= 7 && lt.wHour < 19;
-            float rad = S(26);
+            float rad = std::min(S(26), (W - S(28)) / pick.size() / 2 - S(4));
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, r.top + S(52)), rad, rad), Brush(dc, day ? Rgba(1, 1, 1, p.dim ? 0.15f : 0.9f) : Rgba(0.1f, 0.1f, 0.12f, 0.9f)));
             double mins = lt.wMinute, hrs = (lt.wHour % 12) + mins / 60;
             D2D1_COLOR_F hc = day && !p.dim ? Rgba(0, 0, 0, 0.85f) : Rgba(1, 1, 1, 0.9f);
@@ -880,7 +909,7 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
             D2D1_POINT_2F c0 = D2D1::Point2F(cx, r.top + S(52));
             dc->DrawLine(c0, D2D1::Point2F(cx + sinf(a1) * rad * 0.5f, c0.y - cosf(a1) * rad * 0.5f), Brush(dc, hc), S(2.5f));
             dc->DrawLine(c0, D2D1::Point2F(cx + sinf(a2) * rad * 0.8f, c0.y - cosf(a2) * rad * 0.8f), Brush(dc, hc), S(1.8f));
-            Center(dc, T(z[i].de, z[i].en), S(11.5f), Weight::Semibold, D2D1::RectF(cx - S(40), r.top + S(88), cx + S(40), r.top + S(104)), p.fg);
+            Center(dc, T(zz.de, zz.en), S(11.5f), Weight::Semibold, D2D1::RectF(cx - S(40), r.top + S(88), cx + S(40), r.top + S(104)), p.fg);
             Center(dc, Two(lt.wHour) + L":" + Two(lt.wMinute), S(11), Weight::Regular, D2D1::RectF(cx - S(40), r.top + S(106), cx + S(40), r.top + S(122)), p.sub);
         }
         break;
@@ -1076,6 +1105,50 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         AiDrawWrapped(dc, g_outName.empty() ? std::wstring(L"–") : g_outName, AiWrapFont(S(12), false, Weight::Semibold), D2D1::RectF(r.left + S(16), r.top + S(88), r.right - S(12), r.bottom - S(8)), p.fg);
         break;
     }
+    case xHardware: {
+        hw::Poll();
+        hw::Stats h = hw::Get();
+        auto tempColor = [&](float t) { return p.dim ? p.fg : t < 60 ? Hex(0x34C759) : t < 80 ? Hex(0xFF9F0A) : Hex(0xFF3B30); };
+        auto tempText = [](float t) { return t > 0 ? std::to_wstring((int)std::lround(t)) + L" °C" : std::wstring(L"– °C"); };
+        auto gb = [](double b) { return Fmt(L"%.1f", b / 1073741824.0); };
+        float ram = h.ramTotal > 0 ? (float)(h.ramUsed / h.ramTotal) : 0;
+        if (W < S(200)) {
+            // small: three rows with bars
+            Title(dc, r, L"Hardware", p.fg);
+            struct Row { const wchar_t* name; float frac; std::wstring right; D2D1_COLOR_F c; };
+            Row rows[3] = {{L"CPU", h.cpu / 100, (h.cpu >= 0 ? Fmt(L"%.0f %%", h.cpu) : std::wstring(L"–")) + L" · " + tempText(h.cpuTemp), p.dim ? p.fg : Hex(0x0A84FF)},
+                           {L"GPU", h.gpu / 100, (h.gpu >= 0 ? Fmt(L"%.0f %%", h.gpu) : std::wstring(L"–")) + L" · " + tempText(h.gpuTemp), p.dim ? p.fg : Hex(0x30D158)},
+                           {L"RAM", ram, gb(h.ramUsed) + L" / " + gb(h.ramTotal) + L" GB", p.dim ? p.fg : Hex(0xFF9F0A)}};
+            for (int i = 0; i < 3; ++i) {
+                float y = S(36) + i * S(38);
+                DrawText(dc, rows[i].name, Font(S(11.5f), Weight::Semibold), Local(r, S(16), y, S(60), y + S(16)), p.fg);
+                DrawTextRight(dc, rows[i].right, Font(S(10.5f)), Local(r, S(46), y, W - S(14), y + S(16)), p.sub);
+                D2D1_RECT_F bar = Local(r, S(16), y + S(20), W - S(14), y + S(26));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(bar, S(3), S(3)), Brush(dc, p.line));
+                bar.right = bar.left + (bar.right - bar.left) * std::clamp(rows[i].frac, 0.0f, 1.0f);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(bar, S(3), S(3)), Brush(dc, rows[i].c));
+            }
+            break;
+        }
+        Title(dc, r, L"Hardware", p.fg);
+        if (!h.gpuName.empty()) DrawTextRight(dc, h.gpuName, Font(S(10.5f)), Local(r, W * 0.4f, S(13), W - S(16), S(28)), p.sub);
+        struct Col { const wchar_t* name; float frac; std::wstring big, line1, line2; D2D1_COLOR_F c, c1; };
+        Col cols[3] = {
+            {L"CPU", h.cpu / 100, h.cpu >= 0 ? Fmt(L"%.0f%%", h.cpu) : L"–", tempText(h.cpuTemp), h.cpuTemp > 0 ? h.cpuTempSource : std::wstring(T(L"Temp. mit HWiNFO", L"Temp. via HWiNFO")),
+             p.dim ? p.fg : Hex(0x0A84FF), h.cpuTemp > 0 ? tempColor(h.cpuTemp) : p.sub},
+            {L"GPU", h.gpu / 100, h.gpu >= 0 ? Fmt(L"%.0f%%", h.gpu) : L"–", tempText(h.gpuTemp), h.vramUsed >= 0 ? L"VRAM " + gb(h.vramUsed) + (h.vramTotal > 0 ? L" / " + gb(h.vramTotal) : L"") + L" GB" : L"",
+             p.dim ? p.fg : Hex(0x30D158), h.gpuTemp > 0 ? tempColor(h.gpuTemp) : p.sub},
+            {L"RAM", ram, Fmt(L"%.0f%%", ram * 100), gb(h.ramUsed) + L" / " + gb(h.ramTotal) + L" GB", L"", p.dim ? p.fg : Hex(0xFF9F0A), p.fg}};
+        for (int i = 0; i < 3; ++i) {
+            float cx = r.left + S(14) + (W - S(28)) * (i + 0.5f) / 3, cy = r.top + S(66);
+            Ring(dc, cx, cy, S(25), std::clamp(cols[i].frac, 0.01f, 1.0f), cols[i].c, p.line, S(5.5f));
+            Center(dc, cols[i].big, S(12.5f), Weight::Semibold, D2D1::RectF(cx - S(25), cy - S(9), cx + S(25), cy + S(9)), p.fg);
+            Center(dc, cols[i].name, S(11.5f), Weight::Bold, D2D1::RectF(cx - S(52), r.top + S(96), cx + S(52), r.top + S(112)), p.fg);
+            Center(dc, cols[i].line1, S(11), Weight::Semibold, D2D1::RectF(cx - S(56), r.top + S(112), cx + S(56), r.top + S(127)), cols[i].c1);
+            if (!cols[i].line2.empty()) Center(dc, cols[i].line2, S(9.5f), Weight::Regular, D2D1::RectF(cx - S(56), r.top + S(127), cx + S(56), r.top + S(141)), p.sub);
+        }
+        break;
+    }
     case xMic: {
         Title(dc, r, T(L"Mikrofon", L"Microphone"), p.fg);
         float cx = r.left + W / 2, cy = r.top + S(74);
@@ -1250,6 +1323,7 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         if (auto c = Endpoint(eCapture)) { BOOL m = FALSE; c->GetMute(&m); c->SetMute(!m, nullptr); }
         SampleAudio();
         break;
+    case xHardware: ShellExecuteW(nullptr, L"open", L"taskmgr.exe", nullptr, nullptr, SW_SHOWNORMAL); break;
     case xQuote: case xMoon: case xYear: case xDay: case xDigital: case xWorld: break;
     default: return false;
     }
@@ -1275,7 +1349,7 @@ bool LiveExtra(int type) {
     int x = type - kFirstExtra;
     switch (x) {
     case xCpu: case xRam: case xNet: case xTop: case xWorld: case xDigital: case xStopwatch: case xTimer: case xPomodoro: case xDay:
-    case xVolume: case xMic: case xMusicBig: case xPhotos: case xRecentApps: case xWifi: case xUptime:
+    case xVolume: case xMic: case xMusicBig: case xPhotos: case xRecentApps: case xWifi: case xUptime: case xHardware:
         return true;
     default: return g_remEditing;
     }

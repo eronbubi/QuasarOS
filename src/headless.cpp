@@ -37,7 +37,10 @@
 #include "switcher.h"
 #include "iconstyle.h"
 #include "widgetkit.h"
-namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
+#include "clipboard.h"
+namespace q::standby { void TestShow(int page); }
+namespace q { void ControlCenterTestEdit(); }
+namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); void WidgetsTestEdit(int, int, int, int, int); void WidgetsTestStack(int, int, int); void WidgetsTestArrange(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
 #include <sstream>
 
 namespace q {
@@ -196,6 +199,14 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"wtype") { for (wchar_t c : rest()) wk::CharExtra(c); }
         else if (op == L"appy") { int so = -1; ws >> so; macdesk::AppyTest(rest(), so); }
         else if (op == L"deskappy") { int on = 0; ws >> on; SetSettingI(L"deskAppy", on); macdesk::ApplySettings(); }
+        else if (op == L"wedit") { int i = 0, sc = 100, st = -1, hu = 210, op2 = 100; ws >> i >> sc >> st >> hu >> op2; WidgetsTestEdit(i, sc, st, hu, op2); }
+        else if (op == L"wstack") { int a = 0, b = 1, t = 0; ws >> a >> b >> t; WidgetsTestStack(a, b, t); }
+        else if (op == L"warrange") WidgetsTestArrange();
+        else if (op == L"clip-add") clip::TestAdd(rest(), false);
+        else if (op == L"clip-pic") clip::TestAdd(L"", true);
+        else if (op == L"standby") { int pg = 0; ws >> pg; standby::TestShow(pg); }
+        else if (op == L"cc") { int r = 0; ws >> r; ToggleControlCenter(g.monitor.right - 60); }
+        else if (op == L"cc-edit") ControlCenterTestEdit();
         else if (op == L"widgets-cat") { int c = 0; ws >> c; WidgetsTestCategory(c, false); }
         else if (op == L"widgets-place") { int c = 0; ws >> c; WidgetsTestCategory(c, true); }
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);

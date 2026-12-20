@@ -1,5 +1,6 @@
 // QuasarOS - Spotlight: search apps, files, settings, calculate, search the web.
 #include "shell.h"
+#include "clipboard.h"
 #include "textfield.h"
 #include "ai.h"
 #include <thread>
@@ -136,7 +137,9 @@ static void StartIndex() {
 // ---- Results --------------------------------------------------------------
 struct Result {
     std::wstring section, title, subtitle, icon;
-    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings, 4 Quasar
+    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings, 4 Quasar, 5 clipboard text, 6 clipboard picture
+    std::vector<uint32_t> thumb;      // clipboard picture preview (premultiplied BGRA)
+    int tw = 0, th = 0;
     std::function<void()> open;
     bool keepOpen = false;            // the action keeps Spotlight open (Ask Quasar)
 };
@@ -219,6 +222,7 @@ public:
         appear.snap(0); appear.target = 1;
         panelH.snap(0);
         StartIndex();
+        search();   // an empty field shows the clipboard history
         updateRegion();
         show(true, true);
         apps::ForceForeground(hwnd);
@@ -265,6 +269,14 @@ public:
         std::wstring q = ToLower(field.text);
         while (!q.empty() && q.back() == L' ') q.pop_back();
         while (!q.empty() && q.front() == L' ') q.erase(q.begin());
+        if (q.empty() && SettingI(L"clipHistory", 1)) {
+            // like macOS 26: what was copied lately, Return puts it back on the clipboard
+            int n = 0;
+            for (auto& e : clip::Items()) {
+                if (n++ >= 8) break;
+                results.push_back(ClipResult(e));
+            }
+        }
         if (!q.empty()) {
             std::wstring calc;
             if (TryCalc(field.text, calc)) {
@@ -335,6 +347,15 @@ public:
                     results.push_back(r);
                 }
             }
+            // Clipboard history
+            if (SettingI(L"clipHistory", 1)) {
+                int nc = 0;
+                for (auto& e : clip::Items()) {
+                    if (e.image || ToLower(e.text).find(q) == std::wstring::npos) continue;
+                    if (nc++ >= 3) break;
+                    results.push_back(ClipResult(e));
+                }
+            }
             // Web
             Result w;
             w.section = T(L"Web", L"Web");
@@ -378,6 +399,30 @@ public:
         panelH.target = std::min(contentHeight(), S(560));
         updateRegion();
         invalidate();
+    }
+
+    static Result ClipResult(const clip::Entry& e) {
+        Result r;
+        r.section = T(L"Zwischenablage", L"Clipboard");
+        wchar_t tm[16];
+        swprintf_s(tm, L"%02d:%02d", e.at.wHour, e.at.wMinute);
+        if (e.image) {
+            r.title = TF(L"Bild %s", L"Picture %s", std::to_wstring(e.w) + L" × " + std::to_wstring(e.h));
+            r.glyph = 6;
+            r.thumb = e.thumb; r.tw = e.tw; r.th = e.th;
+        } else {
+            std::wstring t = e.text;
+            for (auto& c : t) if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+            size_t a = t.find_first_not_of(L' ');
+            t = a == std::wstring::npos ? L"" : t.substr(a);
+            if (t.size() > 90) t = t.substr(0, 90) + L"…";
+            r.title = t;
+            r.glyph = 5;
+        }
+        r.subtitle = tm;
+        int id = e.id;
+        r.open = [id] { clip::Restore(id); };
+        return r;
     }
 
     bool animating() const override { return !appear.settled() || !panelH.settled() || ai.busy(); }
@@ -456,7 +501,24 @@ public:
             D2D1_COLOR_F sc = hot ? Rgba(1, 1, 1, 0.75f * a) : sub;
             D2D1_RECT_F ir = RectF(m + S(16), yy + S(5), S(32), S(32));
             if (r.glyph == 0 && !r.icon.empty()) DrawAppIcon(dc, r.icon, ir, a);
-            else {
+            else if (r.glyph == 6 && !r.thumb.empty()) {
+                // the copied picture itself
+                ComPtr<ID2D1Bitmap> bmp;
+                D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(r.tw, r.th), r.thumb.data(), r.tw * 4, bp, &bmp))) {
+                    float k = std::min(S(32) / r.tw, S(32) / r.th), iw = r.tw * k, ih = r.th * k;
+                    float cx = ir.left + S(16), cy = ir.top + S(16);
+                    dc->DrawBitmap(bmp.Get(), D2D1::RectF(cx - iw / 2, cy - ih / 2, cx + iw / 2, cy + ih / 2), a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                }
+            } else if (r.glyph == 5) {
+                // a text page
+                FillSquircle(dc, ir, S(8), g.dark ? Rgba(1, 1, 1, 0.16f * a) : Rgba(0, 0, 0, 0.08f * a));
+                D2D1_COLOR_F lc = hot ? Rgba(1, 1, 1, 0.9f * a) : sub;
+                for (int k = 0; k < 4; ++k) {
+                    float y = ir.top + S(9) + k * S(5);
+                    dc->DrawLine(D2D1::Point2F(ir.left + S(9), y), D2D1::Point2F(ir.right - S(k == 3 ? 15 : 9), y), Brush(dc, lc), S(1.6f));
+                }
+            } else {
                 FillSquircle(dc, ir, S(8), r.glyph == 1 ? Hex(0xFF9F0A, a) : r.glyph == 2 ? Hex(0x0A84FF, a) : r.glyph == 4 ? Hex(0x5E5CE6, a) : Hex(0x8E8E93, a));
                 float cx = ir.left + S(16), cy = ir.top + S(16);
                 if (r.glyph == 4) AiDrawSparkle(dc, cx, cy, S(20), Rgba(1, 1, 1, a));

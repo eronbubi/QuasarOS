@@ -32,6 +32,7 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button);   // screen 
 bool DesktopWidgetsEditing();
 bool DesktopWidgetsKey(UINT vk);
 bool DesktopWidgetsChar(wchar_t c);
+bool DesktopWidgetsWheel(float sx, float sy, float delta);   // Smart Stacks
 void CloseWidgetsGallery();
 
 namespace macdesk {
@@ -1059,7 +1060,12 @@ public:
         if (const Item* t = tileAt(mx, my)) openItem(*t);
     }
     void onWheel(float delta) override {
-        if (!appMode) return;
+        if (!appMode) {
+            POINT p;
+            GetCursorPos(&p);
+            if (DesktopWidgetsWheel((float)p.x, (float)p.y, delta)) invalidate();
+            return;
+        }
         scrollY -= delta * S(60);
         clampScroll();
         invalidate();

@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.4.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.5.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -39,6 +39,17 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.5
+
+| | |
+|---|---|
+| **Widgets bearbeiten** | Rechtsklick auf ein Widget: Größe (Klein oder Mittel, dazu 80 bis 150 %), „Farbe und Stil …“ mit eigenem Stil (Standard, Dunkel, Klar, Getönt), Farbe, Stärke und Deckkraft pro Widget, Städte der Weltuhr, „Widgets ausrichten“. Beim Ziehen rasten Widgets an den anderen und am Rand ein, Hilfslinien zeigen es. |
+| **Smart Stack** | Ein Widget auf ein anderes gleicher Form ziehen: Beide liegen übereinander, das Mausrad blättert, Punkte am Rand zeigen die Position. „Aus dem Stapel lösen“ holt eines wieder heraus. |
+| **Hardware-Widget** | Prozessor-Auslastung, Grafik-Auslastung, Grafik-Temperatur und Grafikspeicher, RAM in GB. Die Werte kommen von Windows selbst, ohne Treiber und ohne Adminrechte. Die Prozessor-Temperatur gibt Windows ohne Kernel-Treiber nicht heraus: Sie erscheint, wenn [HWiNFO](https://www.hwinfo.com) (mit „Shared Memory Support“) oder [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) läuft, sonst steht „–“ da. |
+| **Zwischenablage in Spotlight** | Spotlight zeigt beim Öffnen die zuletzt kopierten Texte und Bilder, Eingabe legt sie wieder in die Zwischenablage; beim Tippen werden passende Texte mitgesucht. Bis zu 50 Einträge, nur im Arbeitsspeicher, nie auf der Festplatte; Kopien aus Passwort-Managern werden übersprungen. Abschaltbar und löschbar unter Tastatur → Zwischenablage. |
+| **Kontrollzentrum anpassen** | „Steuerelemente bearbeiten …“: Steuerelemente entfernen, neue hinzufügen (Bildschirmfoto, Sperren, Stromsparmodus, Live-Glas, Töne, DesktopAppy, Mikrofon, Rechner, Schreibtisch, StandBy) und per Ziehen umsortieren. |
+| **StandBy** | Nach einer Pause (2 bis 30 Minuten) zeigt der Bildschirm eine große Uhr (Digital, Analog oder Schmal, in sieben Farben), zwei Widgets nach Wahl oder die Fotos aus „Bilder“. Pfeiltasten oder Mausrad wechseln die Seite, jede andere Taste, ein Klick oder die Maus beendet StandBy. Nachts gedämpft rot. Nicht über Vollbild-Apps, Spielen und Videos. Einstellungen → Sperrbildschirm → StandBy. |
 
 ## Neu in 2.4
 

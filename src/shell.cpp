@@ -1,5 +1,6 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
+#include "clipboard.h"
 #include "tray.h"
 #include "winarrange.h"
 #include "switcher.h"
@@ -141,6 +142,7 @@ static void LoadCorners() {
 
 void ToggleNotificationCenter();
 namespace macdesk { void Start(); void Stop(); void ApplySettings(); void Relayout(); void ToggleAppy(); }
+namespace standby { void Tick(); void Hide(); }
 
 static void CornerTick() {
     POINT p;
@@ -470,6 +472,7 @@ bool StartShell() {
     PumpPending();
     TitlebarsStart();
     macdesk::Start();   // QuasarOS 2.2: the Mac desktop (Explorer's icons are hidden meanwhile)
+    clip::Start(g.mainWnd);   // QuasarOS 2.5: clipboard history for Spotlight (memory only)
     IslandStart();   // QuasarOS 2.0: Dynamic Island (after the menu bar, so it stays above it)
     g_started = true;
     g.shellRunning = true;
@@ -487,6 +490,8 @@ void StopShell(bool endingSession) {
     Log(L"shell stopping");
     CloseSettings();
     TitlebarsStop();
+    clip::Stop();
+    standby::Hide();
     macdesk::Stop();
     keys::Stop();
     IslandStop();
@@ -606,6 +611,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
             style::AutoTick();
+            standby::Tick();
             CheckDisplayScale();
             if (capture.masked()) capture.loadWallpaper();   // reloads only when it changed
             // Live-reload the glass look when the settings window saves it.
@@ -717,6 +723,9 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         DesktopMenuAt(p);
         return true;
     }
+    case WM_CLIPBOARDUPDATE:
+        clip::OnUpdate();
+        return true;
     case WM_POWERBROADCAST:
         // After sleep the next check could be up to 30 minutes away: check a minute after waking
         // up (the network needs a moment).

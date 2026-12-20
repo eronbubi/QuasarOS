@@ -35,6 +35,12 @@ struct Widget {
     bool wide = false;
     float x = 0, y = 0;          // screen position (top left)
     std::wstring text;           // note text
+    float scale = 1.0f;          // size: 0.8 .. 1.5 of the normal widget
+    int style = -1;              // own look (style::Kind) or -1: like all widgets
+    float hue = 210, strength = 0.8f, opacity = 1.0f;
+    std::vector<int> stack;      // Smart Stack: the widget types in it (empty: one widget)
+    int stackIdx = 0;
+    std::wstring opt;            // own setting (world clock: city numbers)
 };
 
 std::vector<Widget> g_w;
@@ -44,6 +50,8 @@ int g_drag = -1, g_editNote = -1;
 POINT g_dragFrom{};
 float g_dragX0 = 0, g_dragY0 = 0;
 bool g_dragMoved = false;
+int g_stackTarget = -1;          // while dragging: the widget it would join as a Smart Stack
+float g_guideX = -1, g_guideY = -1;   // alignment guides while dragging (screen)
 TextField g_noteEdit;
 bool g_cityEdit = false;
 TextField g_cityField;
@@ -57,7 +65,9 @@ double g_cpu = 0;
 FILETIME g_idle0{}, g_kern0{}, g_user0{};
 
 float WS() { return S(158); }
-float WW(const Widget& w) { return w.wide ? S(338) : WS(); }
+float WW0(const Widget& w) { return w.wide ? S(338) : WS(); }   // unscaled width
+float WW(const Widget& w) { return WW0(w) * w.scale; }
+float WH(const Widget& w) { return WS() * w.scale; }
 
 std::wstring IniPath() { return g.dataDir + L"\\widgets.ini"; }
 
@@ -69,6 +79,14 @@ void Save() {
         wchar_t b[96];
         swprintf_s(b, L"%d,%d,%d,%d", w.type, w.wide ? 1 : 0, (int)w.x, (int)w.y);
         k.set(L"w" + std::to_wstring(i), b);
+        swprintf_s(b, L"%d,%d,%d,%d,%d", (int)std::lround(w.scale * 100), w.style, (int)std::lround(w.hue), (int)std::lround(w.strength * 100), (int)std::lround(w.opacity * 100));
+        k.set(L"s" + std::to_wstring(i), b);
+        if (!w.stack.empty()) {
+            std::wstring st;
+            for (int t : w.stack) st += (st.empty() ? L"" : L";") + std::to_wstring(t);
+            k.set(L"k" + std::to_wstring(i), st + L"|" + std::to_wstring(w.stackIdx));
+        }
+        if (!w.opt.empty()) k.set(L"o" + std::to_wstring(i), w.opt);
         if (w.type == wNote) {
             std::wstring t;
             for (wchar_t c : w.text) { if (c == L'\n') t += L"\\n"; else if (c == L'\\') t += L"\\\\"; else t += c; }
@@ -97,8 +115,31 @@ void Load() {
         Widget w;
         int t = 0, wide = 0, x = 0, y = 0;
         if (swscanf_s(k.get(L"w" + std::to_wstring(i), L"").c_str(), L"%d,%d,%d,%d", &t, &wide, &x, &y) != 4) continue;
-        if (t < 0 || t >= wk::kFirstExtra + 50) continue;
+        if (t < 0 || t >= wk::kFirstExtra + wk::kExtraCount) continue;
         w.type = t; w.wide = wide != 0; w.x = (float)x; w.y = (float)y;
+        int sc = 100, sty = -1, hu = 210, stg = 80, op = 100;
+        swscanf_s(k.get(L"s" + std::to_wstring(i), L"").c_str(), L"%d,%d,%d,%d,%d", &sc, &sty, &hu, &stg, &op);
+        w.scale = std::clamp(sc, 60, 200) / 100.0f;
+        w.style = std::clamp(sty, -1, 3);
+        w.hue = (float)std::clamp(hu, 0, 360);
+        w.strength = std::clamp(stg, 0, 100) / 100.0f;
+        w.opacity = std::clamp(op, 10, 100) / 100.0f;
+        std::wstring ks = k.get(L"k" + std::to_wstring(i), L"");
+        if (!ks.empty()) {
+            size_t bar = ks.find(L'|');
+            std::wstring list = ks.substr(0, bar);
+            for (size_t a = 0; a <= list.size();) {
+                size_t e = list.find(L';', a);
+                if (e == std::wstring::npos) e = list.size();
+                int v = _wtoi(list.substr(a, e - a).c_str());
+                if (e > a && v >= 0 && v < wk::kFirstExtra + wk::kExtraCount) w.stack.push_back(v);
+                a = e + 1;
+            }
+            if (bar != std::wstring::npos) w.stackIdx = _wtoi(ks.c_str() + bar + 1);
+            if (w.stack.size() < 2) w.stack.clear();
+            else { w.stackIdx = std::clamp(w.stackIdx, 0, (int)w.stack.size() - 1); w.type = w.stack[w.stackIdx]; }
+        }
+        w.opt = k.get(L"o" + std::to_wstring(i), L"");
         std::wstring s = k.get(L"note" + std::to_wstring(i), L"");
         for (size_t j = 0; j < s.size(); ++j) {
             if (s[j] == L'\\' && j + 1 < s.size()) { w.text += s[j + 1] == L'n' ? L'\n' : s[j + 1]; ++j; }
@@ -282,19 +323,23 @@ void SampleCpu() {
 // ---- drawing ----
 using Pal = wk::Pal;
 // Colours of a widget: light or dark like the system, or the style of Customize (iconstyle.h).
-Pal Palette(bool dim) {
+Pal Palette(bool dim, const Widget* w = nullptr) {
     Pal p;
     p.dim = dim;
-    int sk = style::Kind_();
+    bool own = w && w->style >= 0;
+    int sk = own ? w->style : style::Kind_();
+    float hue = own ? w->hue : style::Hue(), stg = own ? w->strength : style::Strength();
+    auto hueColor = [&](float sat, float val, float a) { return style::HsvColor(hue, sat, val, a); };
     bool dark = g.dark || sk == style::kDark;
     bool white = dim || sk == style::kClear || sk == style::kTinted;   // white text on glass
     p.bg = dark ? Rgba(0.11f, 0.11f, 0.12f, dim ? 0.42f : 0.80f) : Rgba(1, 1, 1, dim ? 0.38f : 0.80f);
     if (sk == style::kClear) p.bg = Rgba(1, 1, 1, dim ? 0.06f : 0.14f);
-    if (sk == style::kTinted) p.bg = style::HueColor(0.55f + 0.35f * style::Strength(), 0.30f + 0.15f * style::Strength(), dim ? 0.45f : 0.82f);
+    if (sk == style::kTinted) p.bg = hueColor(0.55f + 0.35f * stg, 0.30f + 0.15f * stg, dim ? 0.45f : 0.82f);
     p.fg = white || dark ? Rgba(1, 1, 1, 0.95f) : Rgba(0, 0, 0, 0.88f);
     p.sub = white || dark ? Rgba(1, 1, 1, 0.62f) : Rgba(0, 0, 0, 0.50f);
-    p.accent = dim ? Rgba(1, 1, 1, 0.92f) : sk == style::kTinted ? style::HueColor(0.45f, 1.0f) : sk == style::kClear ? Rgba(1, 1, 1, 0.95f) : Hex(0xFF3B30);
+    p.accent = dim ? Rgba(1, 1, 1, 0.92f) : sk == style::kTinted ? hueColor(0.45f, 1.0f, 1.0f) : sk == style::kClear ? Rgba(1, 1, 1, 0.95f) : Hex(0xFF3B30);
     p.line = white || dark ? Rgba(1, 1, 1, dim ? 0.40f : 0.20f) : Rgba(0, 0, 0, 0.12f);
+    if (w) p.bg.a *= w->opacity;
     return p;
 }
 
@@ -532,10 +577,10 @@ void DrawWeather(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, boo
     DrawText(dc, hl, Font(S(12), Weight::Semibold), D2D1::RectF(r.left + pad, r.bottom - S(30), r.right - pad, r.bottom - S(12)), fg, true);
 }
 
-D2D1_RECT_F RectOf(const Widget& w, float ox, float oy) { return D2D1::RectF(w.x - ox, w.y - oy, w.x - ox + WW(w), w.y - oy + WS()); }
+D2D1_RECT_F RectOf(const Widget& w, float ox, float oy) { return D2D1::RectF(w.x - ox, w.y - oy, w.x - ox + WW(w), w.y - oy + WH(w)); }
 
 void DrawWidget(ID2D1DeviceContext* dc, Widget& w, int idx, const D2D1_RECT_F& r, bool dim) {
-    Pal p = Palette(dim);
+    Pal p = Palette(dim, &w);
     Card(dc, r, p);
     switch (w.type) {
     case wClock: DrawClock(dc, r, p, dim); break;
@@ -545,7 +590,16 @@ void DrawWidget(ID2D1DeviceContext* dc, Widget& w, int idx, const D2D1_RECT_F& r
     case wMusic: DrawMusic(dc, r, p, dim); break;
     case wSystem: DrawSystem(dc, r, p, dim); break;
     case wWeather: DrawWeather(dc, r, p, dim); break;
-    default: if (w.type >= wk::kFirstExtra) wk::DrawExtra(dc, w.type, r, p); break;
+    default: if (w.type >= wk::kFirstExtra) wk::DrawExtra(dc, w.type, r, p, w.opt); break;
+    }
+    if (w.stack.size() > 1) {
+        // Smart Stack: where we are in the stack, dots on the right edge
+        int n = (int)w.stack.size();
+        float cy = (r.top + r.bottom) / 2, gap = S(9), x = r.right - S(7);
+        for (int i = 0; i < n; ++i) {
+            float y = cy + (i - (n - 1) / 2.0f) * gap;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), S(2.4f), S(2.4f)), Brush(dc, i == w.stackIdx ? p.fg : Rgba(p.fg.r, p.fg.g, p.fg.b, 0.3f)));
+        }
     }
 }
 
@@ -778,13 +832,90 @@ void DrawDesktopWidgets(ID2D1DeviceContext* dc, float ox, float oy) {
     for (size_t i = 0; i < g_w.size(); ++i) {
         auto& w = g_w[i];
         D2D1_RECT_F r = RectOf(w, ox, oy);
-        DrawWidget(dc, w, (int)i, r, dim);
+        // drawn at the normal size and scaled: every widget looks the same at every size
+        D2D1_MATRIX_3X2_F old;
+        dc->GetTransform(&old);
+        dc->SetTransform(D2D1::Matrix3x2F::Scale(w.scale, w.scale) * D2D1::Matrix3x2F::Translation(r.left, r.top) * old);
+        DrawWidget(dc, w, (int)i, D2D1::RectF(0, 0, WW0(w), WS()), dim);
+        dc->SetTransform(old);
+        if ((int)i == g_stackTarget) {
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left - S(3), r.top - S(3), r.right + S(3), r.bottom + S(3)), S(24) * w.scale, S(24) * w.scale), Brush(dc, Accent()), S(3));
+        }
         if (g_editing) {
             float cx = r.left + S(4), cy = r.top + S(4);
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), S(11), S(11)), Brush(dc, Hex(0x8E8E93)));
             dc->DrawLine(D2D1::Point2F(cx - S(5), cy), D2D1::Point2F(cx + S(5), cy), Brush(dc, Rgba(1, 1, 1, 1)), S(2.2f));
         }
     }
+    // alignment guides while a widget is dragged
+    if (g_drag >= 0 && g_dragMoved) {
+        RECT wa{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+        if (g_guideX >= 0) dc->DrawLine(D2D1::Point2F(g_guideX - ox, (float)wa.top - oy), D2D1::Point2F(g_guideX - ox, (float)wa.bottom - oy), Brush(dc, Accent(0.8f)), S(1));
+        if (g_guideY >= 0) dc->DrawLine(D2D1::Point2F((float)wa.left - ox, g_guideY - oy), D2D1::Point2F((float)wa.right - ox, g_guideY - oy), Brush(dc, Accent(0.8f)), S(1));
+    }
+}
+
+namespace {
+// Snaps a dragged widget to the edges of the others (with the usual gap) and to the margins of the
+// screen; sets the guides that show it.
+void Snap(int d, float& x, float& y) {
+    g_guideX = g_guideY = -1;
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    const Widget& me = g_w[d];
+    float w = WW(me), h = WH(me), gap = S(16), tol = S(10);
+    float bx = tol, by = tol, rx = x, ry = y;
+    auto tryX = [&](float cand, float guide) { float dd = std::fabs(cand - x); if (dd < bx) { bx = dd; rx = cand; g_guideX = guide; } };
+    auto tryY = [&](float cand, float guide) { float dd = std::fabs(cand - y); if (dd < by) { by = dd; ry = cand; g_guideY = guide; } };
+    tryX((float)wa.left + S(24), (float)wa.left + S(24));
+    tryY((float)wa.top + S(20), (float)wa.top + S(20));
+    for (int i = 0; i < (int)g_w.size(); ++i) {
+        if (i == d) continue;
+        D2D1_RECT_F o = RectOf(g_w[i], 0, 0);
+        tryX(o.left, o.left); tryX(o.right - w, o.right); tryX(o.right + gap, o.right + gap); tryX(o.left - gap - w, o.left - gap);
+        tryY(o.top, o.top); tryY(o.bottom - h, o.bottom); tryY(o.bottom + gap, o.bottom + gap); tryY(o.top - gap - h, o.top - gap);
+    }
+    x = rx;
+    y = ry;
+}
+
+// All widgets in rows from the top left (right-click: "Arrange Widgets").
+void Arrange() {
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    float x = (float)wa.left + S(24), y = (float)wa.top + S(20), rowH = 0, maxX = (float)wa.left + (wa.right - wa.left) * 0.55f;
+    for (auto& w : g_w) {
+        if (x > (float)wa.left + S(24) && x + WW(w) > maxX) { x = (float)wa.left + S(24); y += rowH + S(16); rowH = 0; }
+        w.x = x; w.y = y;
+        x += WW(w) + S(16);
+        rowH = std::max(rowH, WH(w));
+    }
+    Save();
+    macdesk::Refresh();
+}
+
+void SetStackIndex(Widget& w, int i) {
+    if (w.stack.size() < 2) return;
+    int n = (int)w.stack.size();
+    w.stackIdx = ((i % n) + n) % n;
+    w.type = w.stack[w.stackIdx];
+}
+} // namespace
+
+// Mouse wheel over a Smart Stack turns it to the next widget.
+bool DesktopWidgetsWheel(float sx, float sy, float delta) {
+    Load();
+    for (int i = (int)g_w.size() - 1; i >= 0; --i) {
+        D2D1_RECT_F r = RectOf(g_w[i], 0, 0);
+        if (sx < r.left || sx >= r.right || sy < r.top || sy >= r.bottom) continue;
+        if (g_w[i].stack.size() < 2) return false;
+        SetStackIndex(g_w[i], g_w[i].stackIdx + (delta < 0 ? 1 : -1));
+        Save();
+        macdesk::Refresh();
+        return true;
+    }
+    return false;
 }
 
 // kind 0 down, 1 move, 2 up; screen coordinates. True if a widget took it.
@@ -796,7 +927,22 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
         GetCursorPos(&p);
         float dx = (float)(p.x - g_dragFrom.x), dy = (float)(p.y - g_dragFrom.y);
         if (std::fabs(dx) > 3 || std::fabs(dy) > 3) g_dragMoved = true;
-        if (g_dragMoved) { g_w[g_drag].x = g_dragX0 + dx; g_w[g_drag].y = g_dragY0 + dy; }
+        if (g_dragMoved) {
+            float nx = g_dragX0 + dx, ny = g_dragY0 + dy;
+            // over another widget of the same shape: they would become a Smart Stack
+            g_stackTarget = -1;
+            const Widget& me = g_w[g_drag];
+            if (me.type != wNote)
+                for (int i = 0; i < (int)g_w.size(); ++i) {
+                    if (i == g_drag || g_w[i].wide != me.wide || g_w[i].type == wNote) continue;
+                    D2D1_RECT_F o = RectOf(g_w[i], 0, 0);
+                    if (p.x >= o.left && p.x < o.right && p.y >= o.top && p.y < o.bottom) g_stackTarget = i;
+                }
+            if (g_stackTarget < 0) Snap(g_drag, nx, ny);
+            else g_guideX = g_guideY = -1;
+            g_w[g_drag].x = nx;
+            g_w[g_drag].y = ny;
+        }
         return true;
     }
     if (kind == 2) {
@@ -804,6 +950,23 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
         int d = g_drag;
         g_drag = -1;
         ReleaseCapture();
+        g_guideX = g_guideY = -1;
+        if (g_dragMoved && g_stackTarget >= 0 && g_stackTarget < (int)g_w.size()) {
+            // dropped onto another widget: one Smart Stack
+            Widget& t = g_w[g_stackTarget];
+            Widget moved = g_w[d];
+            if (t.stack.empty()) t.stack.push_back(t.type);
+            int first = (int)t.stack.size();
+            if (moved.stack.empty()) t.stack.push_back(moved.type);
+            else for (int ty : moved.stack) t.stack.push_back(ty);
+            SetStackIndex(t, first);
+            g_w.erase(g_w.begin() + d);
+            g_stackTarget = -1;
+            Save();
+            macdesk::Refresh();
+            return true;
+        }
+        g_stackTarget = -1;
         if (g_dragMoved) { Save(); return true; }
         // a click without moving
         Widget& w = g_w[d];
@@ -815,12 +978,12 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
             g_cityField.text = SettingS(L"weatherCity", L"");
         } else if (w.type == wMusic) {
             D2D1_RECT_F r = RectOf(w, 0, 0);
-            if (sx > r.right - S(48) && sy < r.top + S(48)) media::Command(1);   // play/pause
+            if (sx > r.right - S(48) * w.scale && sy < r.top + S(48) * w.scale) media::Command(1);   // play/pause
         } else if (w.type == wCalendar) {
             ShellExecuteW(nullptr, L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL);
         } else if (w.type >= wk::kFirstExtra) {
             D2D1_RECT_F r = RectOf(w, 0, 0);
-            wk::ClickExtra(w.type, sx - r.left, sy - r.top, r);
+            wk::ClickExtra(w.type, (sx - r.left) / w.scale, (sy - r.top) / w.scale, D2D1::RectF(0, 0, WW0(w), WS()));
         }
         return true;
     }
@@ -844,21 +1007,67 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
         }
         if (sx >= r.left && sx < r.right && sy >= r.top && sy < r.bottom) {
             if (button == 1) {
-                // right click: size and remove
+                // right click: size, look, stack, remove
                 std::vector<MenuItem> m;
-                MenuItem wide;
-                wide.text = g_w[i].wide ? T(L"Klein", L"Small") : T(L"Mittel", L"Medium");
-                wide.action = [i] { if (i < (int)g_w.size()) { g_w[i].wide = !g_w[i].wide; Save(); macdesk::Refresh(); } };
-                MenuItem rm;
-                rm.text = T(L"Widget entfernen", L"Remove Widget");
-                rm.action = [i] { if (i < (int)g_w.size()) { g_w.erase(g_w.begin() + i); Save(); macdesk::Refresh(); } };
-                MenuItem ed;
-                ed.text = T(L"Widgets bearbeiten …", L"Edit Widgets…");
-                ed.action = [] { ShowDesktopWidgetsGallery(); };
-                m.push_back(wide);
-                m.push_back(rm);
+                auto act = [](const std::wstring& t, std::function<void()> f, bool checked = false) { MenuItem it; it.text = t; it.action = std::move(f); it.checked = checked; return it; };
+                auto change = [i](std::function<void(Widget&)> f) { return [i, f] { if (i < (int)g_w.size()) { f(g_w[i]); Save(); macdesk::Refresh(); } }; };
+                const Widget& cw = g_w[i];
+                MenuItem size;
+                size.text = T(L"Größe", L"Size");
+                size.sub.push_back(act(T(L"Klein", L"Small"), change([](Widget& w) { w.wide = false; }), !cw.wide));
+                size.sub.push_back(act(T(L"Mittel", L"Medium"), change([](Widget& w) { w.wide = true; }), cw.wide));
+                size.sub.push_back(MenuItem::Sep());
+                for (int pc : {80, 100, 125, 150})
+                    size.sub.push_back(act(std::to_wstring(pc) + L" %", change([pc](Widget& w) { w.scale = pc / 100.0f; }), std::lround(cw.scale * 100) == pc));
+                m.push_back(size);
+                m.push_back(act(T(L"Farbe und Stil …", L"Colour and Style…"), [i] {
+                    if (i >= (int)g_w.size()) return;
+                    const Widget& w = g_w[i];
+                    style::ShowWidgetStyle(w.style, w.hue, w.strength, w.opacity, [i](int k, float h, float st, float op) {
+                        if (i >= (int)g_w.size()) return;
+                        g_w[i].style = k; g_w[i].hue = h; g_w[i].strength = st; g_w[i].opacity = op;
+                        Save();
+                        macdesk::Refresh();
+                    });
+                }));
+                if (cw.type == wk::kFirstExtra + 30) {   // world clock: which cities
+                    MenuItem cities;
+                    cities.text = T(L"Städte", L"Cities");
+                    std::vector<int> sel = wk::WorldClockCities(cw.opt);
+                    for (int c = 0; c < wk::WorldClockCityCount(); ++c) {
+                        bool on = std::find(sel.begin(), sel.end(), c) != sel.end();
+                        cities.sub.push_back(act(wk::WorldClockCityName(c), change([c](Widget& w) {
+                            std::vector<int> v = wk::WorldClockCities(w.opt);
+                            auto f = std::find(v.begin(), v.end(), c);
+                            if (f != v.end()) { if (v.size() > 1) v.erase(f); }
+                            else { v.push_back(c); if (v.size() > 4) v.erase(v.begin()); }
+                            w.opt.clear();
+                            for (int x : v) w.opt += (w.opt.empty() ? L"" : L",") + std::to_wstring(x);
+                        }), on));
+                    }
+                    m.push_back(cities);
+                }
+                if (cw.stack.size() > 1) {
+                    m.push_back(MenuItem::Sep());
+                    m.push_back(act(T(L"Aus dem Stapel lösen", L"Remove from Stack"), [i] {
+                        if (i >= (int)g_w.size() || g_w[i].stack.size() < 2) return;
+                        Widget& w = g_w[i];
+                        Widget out = w;
+                        out.stack.clear();
+                        out.stackIdx = 0;
+                        out.y = w.y + WH(w) + S(16);
+                        w.stack.erase(w.stack.begin() + w.stackIdx);
+                        if (w.stack.size() < 2) { w.type = w.stack[0]; w.stack.clear(); w.stackIdx = 0; }
+                        else SetStackIndex(w, std::min(w.stackIdx, (int)w.stack.size() - 1));
+                        g_w.push_back(out);
+                        Save();
+                        macdesk::Refresh();
+                    }));
+                }
                 m.push_back(MenuItem::Sep());
-                m.push_back(ed);
+                m.push_back(act(T(L"Widget entfernen", L"Remove Widget"), [i] { if (i < (int)g_w.size()) { g_w.erase(g_w.begin() + i); Save(); macdesk::Refresh(); } }));
+                m.push_back(act(T(L"Widgets ausrichten", L"Arrange Widgets"), [] { Arrange(); }));
+                m.push_back(act(T(L"Widgets bearbeiten …", L"Edit Widgets…"), [] { ShowDesktopWidgetsGallery(); }));
                 static PopupMenu* pm = nullptr;
                 if (!pm) pm = new PopupMenu();
                 pm->open(std::move(m), (int)sx, (int)sy);
@@ -907,6 +1116,42 @@ bool DesktopWidgetsChar(wchar_t c) {
     return false;
 }
 
+// Tests (headless): one widget's size and look; two widgets into one Smart Stack; arrange.
+void WidgetsTestEdit(int idx, int scalePct, int sty, int hue, int opacityPct) {
+    Load();
+    if (idx < 0 || idx >= (int)g_w.size()) return;
+    Widget& w = g_w[idx];
+    w.scale = scalePct / 100.0f; w.style = sty; w.hue = (float)hue; w.opacity = opacityPct / 100.0f;
+    macdesk::Refresh();
+}
+void WidgetsTestStack(int a, int b, int turn) {
+    Load();
+    if (a < 0 || b < 0 || a >= (int)g_w.size() || b >= (int)g_w.size() || a == b) return;
+    Widget& t = g_w[a];
+    if (t.stack.empty()) t.stack.push_back(t.type);
+    t.stack.push_back(g_w[b].type);
+    SetStackIndex(t, turn);
+    g_w.erase(g_w.begin() + b);
+    macdesk::Refresh();
+}
+void WidgetsTestArrange() { Load(); Arrange(); }
+
+// One widget drawn into any rectangle, keeping its shape (StandBy uses it).
+void DrawWidgetInto(ID2D1DeviceContext* dc, int type, bool wide, const D2D1_RECT_F& box) {
+    Load();
+    Widget w{type, wide, 0, 0, L""};
+    float bw = WW0(w), bh = WS();
+    float k = std::min((box.right - box.left) / bw, (box.bottom - box.top) / bh);
+    float x0 = (box.left + box.right) / 2 - bw * k / 2, y0 = (box.top + box.bottom) / 2 - bh * k / 2;
+    D2D1_MATRIX_3X2_F old;
+    dc->GetTransform(&old);
+    dc->SetTransform(D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(x0, y0) * old);
+    DrawWidget(dc, w, -1, D2D1::RectF(0, 0, bw, bh), false);
+    dc->SetTransform(old);
+    std::vector<int> types{type};
+    wk::TickExtra(types);
+}
+
 void CloseWidgetsGallery() { if (g_gallery) g_gallery->close(); }
 
 
@@ -928,7 +1173,7 @@ const std::vector<Info>& Catalog() {
         {6 + 7, L"CPU-Verlauf", L"CPU History", cSystem, true}, {7 + 7, L"RAM-Verlauf", L"Memory History", cSystem, true},
         {8 + 7, L"Laufwerke", L"Drives", cSystem, false}, {9 + 7, L"Netzwerk", L"Network", cSystem, false}, {10 + 7, L"WLAN", L"Wi-Fi", cSystem, false},
         {11 + 7, L"IP-Adresse", L"IP Address", cSystem, false}, {12 + 7, L"Betriebszeit", L"Uptime", cSystem, false},
-        {13 + 7, L"Top-Apps", L"Top Apps", cSystem, false}, {14 + 7, L"Bildschirm", L"Display", cSystem, false}, {15 + 7, L"Windows", L"Windows", cSystem, false},
+        {13 + 7, L"Top-Apps", L"Top Apps", cSystem, false}, {14 + 7, L"Bildschirm", L"Display", cSystem, false}, {15 + 7, L"Windows", L"Windows", cSystem, false}, {50 + 7, L"Hardware", L"Hardware", cSystem, true},
         {16 + 7, L"Zuletzt geöffnet", L"Recent Files", cFiles, false}, {17 + 7, L"Neueste Downloads", L"Latest Downloads", cFiles, false},
         {18 + 7, L"Bildschirmfotos", L"Screenshots", cFiles, false}, {19 + 7, L"Papierkorb", L"Trash", cFiles, false},
         {20 + 7, L"Lieblingsordner", L"Favourite Folders", cFiles, false}, {21 + 7, L"Speicherplatz", L"Storage", cFiles, false},

@@ -16,7 +16,7 @@
 
 namespace q {
 
-const wchar_t* kQuasarVersion = L"2.4.0";
+const wchar_t* kQuasarVersion = L"2.5.0";
 
 namespace {
 
@@ -316,8 +316,8 @@ std::atomic<bool> g_checking{false};
 // Offscreen tests: the card for a made-up newer version.
 void HeadlessUpdateCard() {
     Release r;
-    r.tag = L"v2.4.1";
-    r.version = L"2.4.1";
+    r.tag = L"v2.5.1";
+    r.version = L"2.5.1";
     if (!g_card) g_card = new UpdateCard();
     g_card->open(r);
 }
