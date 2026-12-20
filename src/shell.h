@@ -60,7 +60,8 @@ void Logo(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COL
 void Search(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c);
 void ControlCenter(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c);
 void Wifi(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, int bars);
-void Battery(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level, bool charging);
+void Battery(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level, bool charging,
+             bool lowPower = false);
 void Speaker(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level);
 void Sun(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c);
 void Moon(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c);

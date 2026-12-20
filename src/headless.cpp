@@ -172,6 +172,8 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"dock-leave") dock->onMouseLeave();
         else if (op == L"menu") { int i = 0; ws >> i; menubar->testOpen(i); }
         else if (op == L"tray") { int n = 0; ws >> n; menubar->testTray(n); }
+        else if (op == L"battery") { int p = 50, c = 0, l = 0; ws >> p >> c >> l; menubar->testBattery(p, c != 0, l != 0); }
+        else if (op == L"batterymenu") menubar->testOpenBattery();
         else if (op == L"greenmenu") { int px = 400, py = 300; ws >> px >> py; arrange::ShowMenu(g.mainWnd, POINT{px, py}); }
         else if (op == L"spotlight") ToggleSpotlight();
         else if (op == L"type") { std::wstring t = rest(); if (Layer* l = Newest()) for (wchar_t c : t) l->onChar(c); }

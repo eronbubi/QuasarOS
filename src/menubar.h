@@ -20,6 +20,8 @@ public:
     void closeMenus() { popup_.close(); }
     void trayChanged();             // the notification area icons changed (tray.h)
     void testTray(int count);       // offscreen tests: made-up icons
+    void testBattery(int percent, bool charging, bool lowPower);   // offscreen tests: a made-up battery
+    void testOpenBattery();
     void testOpen(int index) { if (index >= 0 && index < (int)items_.size()) openItem(index); }   // self-test
 
     void update(float dt) override;
@@ -57,6 +59,9 @@ private:
     int wifiBars_ = 3;
     float batteryLevel_ = 1;
     bool charging_ = false;
+    bool onBattery_ = false;
+    int batterySecs_ = -1;          // time left on battery (-1: unknown)
+    std::vector<MenuItem> batteryMenu();
     // Notification area icons of other apps (tray.h); the ones without room sit behind "»".
     std::vector<tray::Icon> trayIcons_;
     std::vector<tray::Icon> trayMore_;

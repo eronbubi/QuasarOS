@@ -132,11 +132,20 @@ static std::wstring UserName() {
 
 // ---- MenuBar ------------------------------------------------------------
 static bool g_clockWeekday = true, g_clockDate = true, g_clockSeconds = false;
+static bool g_batteryPercent = true;
+static bool g_testBattery = false;   // offscreen tests: a made-up battery
+static int g_powerMode = 1;   // power saving: 0 off, 1 on battery or with the Windows energy saver, 2 always
 
-void MenuBar::applySettings() {
+static void LoadBarSettings() {
     g_clockWeekday = SettingI(L"clockWeekday", 1) != 0;
     g_clockDate = SettingI(L"clockDate", 1) != 0;
     g_clockSeconds = SettingI(L"clockSeconds", 0) != 0;
+    g_batteryPercent = SettingI(L"batteryPercent", 1) != 0;
+    g_powerMode = std::clamp(SettingI(L"powerSave", 1), 0, 2);
+}
+
+void MenuBar::applySettings() {
+    LoadBarSettings();
     tick();
     layout();
     invalidate();
@@ -144,9 +153,7 @@ void MenuBar::applySettings() {
 
 bool MenuBar::init() {
     if (!create(L"QuasarOS Menu Bar", false)) return false;
-    g_clockWeekday = SettingI(L"clockWeekday", 1) != 0;
-    g_clockDate = SettingI(L"clockDate", 1) != 0;
-    g_clockSeconds = SettingI(L"clockSeconds", 0) != 0;
+    LoadBarSettings();
     RECT m = g.monitor;
     setBounds(m.left, m.top, m.right - m.left, barHeight());
     clock_ = clockText();
@@ -197,6 +204,7 @@ static void PollWifi() {
 }
 
 void MenuBar::tick() {
+    if (g_testBattery) { std::wstring c = clockText(); if (c != clock_) { clock_ = c; layout(); invalidate(); } return; }
     static bool started = false;
     if (!started) {
         started = true;
@@ -211,9 +219,21 @@ void MenuBar::tick() {
     SYSTEM_POWER_STATUS ps{};
     bool bat = GetSystemPowerStatus(&ps) && ps.BatteryFlag != 128 && ps.BatteryFlag != 255;
     float lvl = ps.BatteryLifePercent <= 100 ? ps.BatteryLifePercent / 100.0f : 1.0f;
-    bool chg = ps.ACLineStatus == 1;
-    bool changed = c != clock_ || wifi != wifi_ || bat != battery_ || bars != wifiBars_ || std::fabs(lvl - batteryLevel_) > 0.005f || chg != charging_;
-    clock_ = c; wifi_ = wifi; battery_ = bat; wifiBars_ = bars; batteryLevel_ = lvl; charging_ = chg;
+    bool chg = bat && ps.ACLineStatus == 1 && ps.BatteryLifePercent < 100;
+    bool onBat = bat && ps.ACLineStatus == 0;
+    batterySecs_ = onBat && ps.BatteryLifeTime != (DWORD)-1 ? (int)ps.BatteryLifeTime : -1;
+    // Power saving mode (low power mode on a Mac): on battery or with the Windows energy saver,
+    // or always, as set.
+    bool saver = ps.SystemStatusFlag == 1;
+    bool low = g_powerMode == 2 || (g_powerMode == 1 && (onBat || saver));
+    bool lowChanged = low != g.powerSave;
+    if (lowChanged) {
+        g.powerSave = low;
+        Log(L"power saving %s", low ? L"on" : L"off");
+    }
+    bool changed = c != clock_ || wifi != wifi_ || bat != battery_ || bars != wifiBars_ || std::fabs(lvl - batteryLevel_) > 0.005f ||
+                   chg != charging_ || onBat != onBattery_ || lowChanged;
+    clock_ = c; wifi_ = wifi; battery_ = bat; wifiBars_ = bars; batteryLevel_ = lvl; charging_ = chg; onBattery_ = onBat;
     if (changed) { layout(); invalidate(); }
 }
 
@@ -278,7 +298,11 @@ void MenuBar::layout() {
     if (AiEnabled()) addR(sQuasar, L"", S(32));   // Quasar Intelligence, like Siri on the Mac
     addR(sControl, L"", S(36));
     addR(sSearch, L"", S(34));
-    if (battery_) addR(sBattery, L"", S(40));
+    if (battery_) {
+        // Like macOS: the percentage next to the battery (can be turned off).
+        std::wstring pct = g_batteryPercent ? std::to_wstring((int)std::lround(batteryLevel_ * 100)) + L" %" : L"";
+        addR(sBattery, pct, S(40) + (pct.empty() ? 0.0f : MeasureText(pct, Font(S(12))).width + S(4)));
+    }
     if (wifi_) addR(sWifi, L"", S(36));
     // Icons of other apps, left of the system ones (like menu bar extras on macOS). What does not
     // fit between the menus and the system items goes behind "»".
@@ -306,6 +330,23 @@ void MenuBar::layout() {
     for (auto& it : items_)
         if (it.kind == kTray && it.id < (int)trayIcons_.size())
             tray::SetIconRect(trayIcons_[it.id], RECT{x + (LONG)it.r.left, y + (LONG)it.r.top, x + (LONG)it.r.right, y + (LONG)it.r.bottom});
+}
+
+void MenuBar::testBattery(int percent, bool charging, bool lowPower) {
+    g_testBattery = true;
+    battery_ = true;
+    batteryLevel_ = percent / 100.0f;
+    charging_ = charging;
+    onBattery_ = !charging;
+    batterySecs_ = charging ? -1 : 3 * 3600 + 12 * 60;
+    g.powerSave = lowPower;
+    layout();
+    invalidate();
+}
+
+void MenuBar::testOpenBattery() {
+    for (int i = 0; i < (int)items_.size(); ++i)
+        if (items_[i].kind == kStatus && items_[i].id == sBattery) { openItem(i); return; }
 }
 
 void MenuBar::testTray(int count) {
@@ -422,7 +463,15 @@ void MenuBar::draw(ID2D1DeviceContext* dc) {
             case sSearch: glyph::Search(dc, cx, cy, S(15), fg); break;
             case sQuasar: AiDrawLogo(dc, cx, cy, S(8.5f), 1.4, AiAssistantActive() ? 0.6f : 0.0f, 1.0f); break;
             case sWifi: glyph::Wifi(dc, cx, cy, S(17), fg, wifiBars_); break;
-            case sBattery: glyph::Battery(dc, cx, cy, S(18), fg, batteryLevel_, charging_); break;
+            case sBattery:
+                if (!it.text.empty()) {
+                    D2D1_RECT_F tr = it.r;
+                    tr.right -= S(34);
+                    tr.left += S(6);
+                    DrawTextRight(dc, it.text, Font(S(12)), tr, fg);
+                    glyph::Battery(dc, it.r.right - S(19), cy, S(18), fg, batteryLevel_, charging_, g.powerSave);
+                } else glyph::Battery(dc, cx, cy, S(18), fg, batteryLevel_, charging_, g.powerSave);
+                break;
             }
             break;
         case kTray:
@@ -437,6 +486,50 @@ void MenuBar::draw(ID2D1DeviceContext* dc) {
             break;
         }
     }
+}
+
+// The battery menu, like on a Mac: charge, power source, time left and the power saving mode.
+std::vector<MenuItem> MenuBar::batteryMenu() {
+    std::vector<MenuItem> m;
+    int pct = (int)std::lround(batteryLevel_ * 100);
+    m.push_back(MenuItem::Header(std::wstring(T(L"Batterie", L"Battery")) + L"  " + std::to_wstring(pct) + L" %"));
+    m.push_back(Act(onBattery_ ? T(L"Stromquelle: Batterie", L"Power Source: Battery") : T(L"Stromquelle: Netzteil", L"Power Source: Power Adapter"),
+                    L"", nullptr, true));
+    if (batterySecs_ > 0) {
+        int hh = batterySecs_ / 3600, mm = (batterySecs_ % 3600) / 60;
+        std::wstring left = std::to_wstring(hh) + L":" + (mm < 10 ? L"0" : L"") + std::to_wstring(mm);
+        m.push_back(Act(TF(L"Restzeit: %s Std.", L"Time Remaining: %s h", left), L"", nullptr, true));
+    } else if (!onBattery_ && pct >= 100) {
+        m.push_back(Act(T(L"Vollständig geladen", L"Fully Charged"), L"", nullptr, true));
+    }
+    m.push_back(MenuItem::Sep());
+    MenuItem low = Act(T(L"Stromsparmodus", L"Low Power Mode"), L"", nullptr);
+    struct O { const wchar_t* de; const wchar_t* en; int v; };
+    // i18n-table: {de, en} pairs below are translated with T()
+    O os[] = {{L"Aus", L"Off", 0}, {L"Bei Batteriebetrieb", L"Only on Battery", 1}, {L"Immer", L"Always", 2}};
+    for (auto& o : os) {
+        int v = o.v;
+        MenuItem mi = Act(T(o.de, o.en), L"", [this, v] {
+            SetSettingI(L"powerSave", v);
+            g_powerMode = v;
+            tick();
+        });
+        mi.checked = g_powerMode == v;
+        low.sub.push_back(mi);
+    }
+    low.checked = g.powerSave;
+    m.push_back(low);
+    MenuItem pc = Act(T(L"Prozent anzeigen", L"Show Percentage"), L"", [this] {
+        SetSettingI(L"batteryPercent", g_batteryPercent ? 0 : 1);
+        g_batteryPercent = !g_batteryPercent;
+        layout();
+        invalidate();
+    });
+    pc.checked = g_batteryPercent;
+    m.push_back(pc);
+    m.push_back(MenuItem::Sep());
+    m.push_back(Act(T(L"Batterieeinstellungen …", L"Battery Settings…"), L"", [] { apps::Open(L"ms-settings:batterysaver"); }));
+    return m;
 }
 
 std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
@@ -615,6 +708,15 @@ void MenuBar::openItem(int i) {
     if (it.kind == kStatus) {
         popup_.close();
         open_ = -1;
+        if (it.id == sBattery) {
+            auto menu = batteryMenu();
+            open_ = i;
+            int idx = i;
+            popup_.open(std::move(menu), x + (int)it.r.right, y + h + Si(2), [this, idx] {
+                if (open_ == idx) { open_ = -1; invalidate(); }
+            }, true);
+            return;
+        }
         if (it.id == sSearch) ToggleSpotlight();
         else if (it.id == sQuasar) AiAssistantToggleFromMenu();
         else if (it.id == sControl) ToggleControlCenter(x + (int)it.r.right);

@@ -210,7 +210,7 @@ void Capture::threadMain() {
         ComPtr<IDXGIResource> res;
         HRESULT hr = dupl_->AcquireNextFrame(0, &fi, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
-            Sleep(idleSpins_ > 60 ? 8 : 2);
+            Sleep(g.powerSave ? 16 : idleSpins_ > 60 ? 8 : 2);
             ++idleSpins_;
             continue;
         }
@@ -280,6 +280,7 @@ void Capture::threadMain() {
         }
         dupl_->ReleaseFrame();
         if (dirty_ && !posted_.exchange(true)) PostMessageW(notify_, WM_Q_FRAME, 0, 0);
+        if (g.powerSave) Sleep(25);   // power saving: the glass follows at about 30 pictures a second
     }
     if (underlay_) underlay::Stop();
     underlay_ = false;

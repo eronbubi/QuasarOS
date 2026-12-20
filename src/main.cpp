@@ -346,6 +346,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     MSG msg;
     bool running = true;
+    double nextFrame = 0;
     while (running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { running = false; break; }
@@ -354,8 +355,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
         if (!running) break;
         HangBeat();
+        // Power saving mode: animations at about 30 frames a second instead of the display rate.
+        double now = NowSeconds();
+        if (g.powerSave && now < nextFrame) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD)std::max(1.0, (nextFrame - now) * 1000.0), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            continue;
+        }
         bool more = shell.frame();
-        if (more) DwmFlush();
+        nextFrame = NowSeconds() + 1.0 / 30.0;
+        if (more) { if (!g.powerSave) DwmFlush(); }
         else MsgWaitForMultipleObjectsEx(0, nullptr, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
     if (!args.lab) StopShell();

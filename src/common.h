@@ -82,6 +82,7 @@ struct Globals {
     bool autostart = false;        // QuasarOS starts at sign-in (cached for shutdown)
     bool restartRequested = false; // start a fresh QuasarOS after this one quit (GPU reset, new resolution)
     bool headless = false;         // --headless: layers render offscreen only, nothing is shown or focused
+    bool powerSave = false;        // power saving mode is on now (on battery, Windows energy saver, or always)
 };
 extern Globals g;
 

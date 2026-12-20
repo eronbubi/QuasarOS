@@ -73,7 +73,7 @@ void Wifi(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COL
     dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, by - size * 0.02f), size * 0.07f, size * 0.07f), Brush(dc, c));
 }
 
-void Battery(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level, bool charging) {
+void Battery(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level, bool charging, bool lowPower) {
     float w = size * 1.25f, h = size * 0.58f;
     D2D1_ROUNDED_RECT body{D2D1::RectF(cx - w / 2, cy - h / 2, cx + w / 2 - size * 0.1f, cy + h / 2), h * 0.3f, h * 0.3f};
     D2D1_COLOR_F oc = c; oc.a *= 0.5f;
@@ -82,9 +82,30 @@ void Battery(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_
     float fw = (body.rect.right - body.rect.left - 2 * inset) * std::clamp(level, 0.0f, 1.0f);
     D2D1_ROUNDED_RECT fill{D2D1::RectF(body.rect.left + inset, body.rect.top + inset, body.rect.left + inset + fw,
                                        body.rect.bottom - inset), h * 0.15f, h * 0.15f};
-    dc->FillRoundedRectangle(fill, Brush(dc, level < 0.2f && !charging ? Hex(0xFF3B30, c.a) : c));
+    // Low power mode: yellow like on a Mac; low and not charging: red.
+    D2D1_COLOR_F fc = lowPower ? Hex(0xFFD60A, c.a) : level < 0.2f && !charging ? Hex(0xFF3B30, c.a) : c;
+    dc->FillRoundedRectangle(fill, Brush(dc, fc));
     dc->FillRectangle(D2D1::RectF(body.rect.right + size * 0.04f, cy - h * 0.18f, body.rect.right + size * 0.11f, cy + h * 0.18f),
                       Brush(dc, oc));
+    if (charging) {
+        // A bolt in the middle, in the colour that stands out against the fill.
+        float l = 0.2126f * fc.r + 0.7152f * fc.g + 0.0722f * fc.b;
+        D2D1_COLOR_F bc = l > 0.55f ? Rgba(0, 0, 0, 0.75f * c.a) : Rgba(1, 1, 1, 0.95f * c.a);
+        float bx = (body.rect.left + body.rect.right) / 2, bh = h * 0.78f;
+        ComPtr<ID2D1PathGeometry> p;
+        gfx.d2d->CreatePathGeometry(&p);
+        ComPtr<ID2D1GeometrySink> s;
+        p->Open(&s);
+        s->BeginFigure(D2D1::Point2F(bx + bh * 0.10f, cy - bh / 2), D2D1_FIGURE_BEGIN_FILLED);
+        s->AddLine(D2D1::Point2F(bx - bh * 0.26f, cy + bh * 0.06f));
+        s->AddLine(D2D1::Point2F(bx - bh * 0.01f, cy + bh * 0.06f));
+        s->AddLine(D2D1::Point2F(bx - bh * 0.10f, cy + bh / 2));
+        s->AddLine(D2D1::Point2F(bx + bh * 0.26f, cy - bh * 0.06f));
+        s->AddLine(D2D1::Point2F(bx + bh * 0.01f, cy - bh * 0.06f));
+        s->EndFigure(D2D1_FIGURE_END_CLOSED);
+        s->Close();
+        dc->FillGeometry(p.Get(), Brush(dc, bc));
+    }
 }
 
 void Speaker(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c, float level) {
