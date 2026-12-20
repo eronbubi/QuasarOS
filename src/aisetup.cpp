@@ -4,6 +4,7 @@
 // done by Ollama (model download) and by voice\setup-ai.ps1 (Ollama install, Python environment).
 #include "aisetup.h"
 #include "ai.h"
+#include "ear.h"
 #include "voice.h"
 #include "shell.h"
 #include "update.h"
@@ -38,22 +39,23 @@ AiSetupPlan AiSetupMakePlan() {
     p.needModel = !st.running || !st.hasModel;
     p.needVoice = p.voiceOk && !VoiceNaturalAvailable();
     p.needPiper = !VoiceFastAvailable();
-    p.downloadMB = (p.needOllama ? 1100 : 0) + (p.needModel ? 800 : 0) + (p.needPiper ? 200 : 0) +
+    p.needWhisper = !ear::Available();
+    p.downloadMB = (p.needOllama ? 1100 : 0) + (p.needModel ? 800 : 0) + (p.needPiper ? 200 : 0) + (p.needWhisper ? 190 : 0) +
                    (p.needVoice ? 3300 + (p.bigVoice ? 4500 : 2500) : 0);
     return p;
 }
 
 std::wstring AiSetupPlanText(const AiSetupPlan& p) {
     wchar_t b[240];
-    swprintf_s(b, L"RAM %d MB, %s %d MB, voice %s%s, fast voice Piper%s", p.ramMB, p.nvidia ? L"NVIDIA" : L"no NVIDIA GPU", p.vramMB,
+    swprintf_s(b, L"RAM %d MB, %s %d MB, voice %s%s, fast voice Piper%s, speech input%s", p.ramMB, p.nvidia ? L"NVIDIA" : L"no NVIDIA GPU", p.vramMB,
               p.voiceOk ? p.ttsModel.c_str() : L"Piper only (no fitting graphics card)", p.voiceOk && !p.needVoice ? L" (already there)" : L"",
-              p.needPiper ? L"" : L" (already there)");
+              p.needPiper ? L"" : L" (already there)", p.needWhisper ? L"" : L" (already there)");
     return b;
 }
 
 // ---- Card ------------------------------------------------------------------------------------------
 namespace {
-enum class Step { Ask, Ollama, Model, Piper, Voice, Done, Failed };
+enum class Step { Ask, Ollama, Model, Piper, Whisper, Voice, Done, Failed };
 
 class SetupCard : public Layer {
 public:
@@ -93,7 +95,7 @@ public:
         show(false);
     }
 
-    bool running() const { return step == Step::Ollama || step == Step::Model || step == Step::Piper || step == Step::Voice; }
+    bool running() const { return step == Step::Ollama || step == Step::Model || step == Step::Piper || step == Step::Whisper || step == Step::Voice; }
 
     // ---- steps ----
     void start() {
@@ -112,7 +114,7 @@ public:
         statusFile = g.dataDir + L"\\aisetup-status.txt";
         DeleteFileW(statusFile.c_str());
         std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Part " + part +
-                           L" -EnvDir \"" + g.dataDir + L"\\voice-env\" -PiperDir \"" + g.dataDir + L"\\piper\" -TtsModel " + plan.ttsModel + L" -Torch " +
+                           L" -EnvDir \"" + g.dataDir + L"\\voice-env\" -PiperDir \"" + g.dataDir + L"\\piper\" -WhisperDir \"" + g.dataDir + L"\\whisper\" -TtsModel " + plan.ttsModel + L" -Torch " +
                            (plan.nvidia ? L"cu128" : L"cpu") + L" -Status \"" + statusFile + L"\"";
         STARTUPINFOW si{sizeof(si)};
         si.dwFlags = STARTF_USESHOWWINDOW;
@@ -180,6 +182,17 @@ public:
         invalidate();
     }
     void afterPiper() {
+        if (plan.needWhisper) runWhisper();
+        else afterWhisper();
+    }
+    void runWhisper() {
+        step = Step::Whisper;
+        status = T(L"Spracheingabe wird geladen …", L"Downloading speech input…");
+        progress = 0;
+        runScript(L"whisper");
+        invalidate();
+    }
+    void afterWhisper() {
         if (plan.needVoice) runVoice();
         else finish();
     }
@@ -221,7 +234,7 @@ public:
             invalidate();
             return;
         }
-        if ((step == Step::Ollama || step == Step::Piper || step == Step::Voice) && proc) {
+        if ((step == Step::Ollama || step == Step::Piper || step == Step::Whisper || step == Step::Voice) && proc) {
             std::wstring text;
             int pct = readStatus(text);
             if (pct >= 0) { progress = pct / 100.0f; if (!text.empty()) status = text; }
@@ -233,6 +246,7 @@ public:
                 if (code != 0 || pct < 0) { fail(pct == -1 && !text.empty() ? text : L"exit " + std::to_wstring(code)); return; }
                 if (step == Step::Ollama) afterOllama();
                 else if (step == Step::Piper) afterPiper();
+                else if (step == Step::Whisper) afterWhisper();
                 else finish();
             }
             invalidate();
@@ -266,7 +280,9 @@ public:
         if (step == Step::Ask) {
             wchar_t b[64];
             swprintf_s(b, L"%.1f GB", plan.downloadMB / 1024.0);
-            body = std::wstring(T(L"Assistent, Schreibwerkzeuge und Stimme einrichten? Lädt etwa ", L"Set up the assistant, Writing Tools and the voice? Downloads about ")) +
+            bool speechOnly = plan.needWhisper && !plan.needOllama && !plan.needModel && !plan.needPiper && !plan.needVoice;
+            body = std::wstring(speechOnly ? T(L"Neu: Mit Quasar sprechen. Spracheingabe einrichten? Lädt etwa ", L"New: talk to Quasar. Set up speech input? Downloads about ")
+                                           : T(L"Assistent, Schreibwerkzeuge und Stimme einrichten? Lädt etwa ", L"Set up the assistant, Writing Tools and the voice? Downloads about ")) +
                    b + T(L". Alles läuft auf diesem PC.", L". Everything runs on this PC.");
         }
         dc->PushAxisAlignedClip(D2D1::RectF(l, card.top + S(44), r, card.top + S(96)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -316,9 +332,9 @@ public:
         int b = btnAt(x, y);
         if (b == 0) {
             if (step == Step::Done) close();
-            else start();
+            else { SetSettingI(L"aiSpeechAsked", 1); start(); }
         } else if (b == 1) {
-            if (step == Step::Ask) SetSettingI(L"aiSetupLater", 1);   // asked once; Settings can start it later
+            if (step == Step::Ask) { SetSettingI(L"aiSetupLater", 1); SetSettingI(L"aiSpeechAsked", 1); }   // asked once; Settings can start it later
             close();
         }
         invalidate();
@@ -340,12 +356,26 @@ SetupCard* Card() {
 } // namespace
 
 void AiSetupMaybeOffer() {
-    if (g.testMode || !AiEnabled() || SettingI(L"aiSetupDone", 0) || SettingI(L"aiSetupLater", 0)) return;
+    if (g.testMode || !AiEnabled()) return;
+    // Set up before 2.1: speech input is new, so it is offered once on its own.
+    if (SettingI(L"aiSetupDone", 0) && !SettingI(L"aiSpeechAsked", 0) && !ear::Available()) {
+        AiRefreshStatus([] {
+            AiSetupPlan p = AiSetupMakePlan();
+            if (!p.needWhisper || p.needOllama || p.needModel) return;
+            auto* c = Card();
+            if (!c) return;
+            c->plan = p;
+            c->step = Step::Ask;
+            c->open();
+        });
+        return;
+    }
+    if (SettingI(L"aiSetupDone", 0) || SettingI(L"aiSetupLater", 0)) return;
     // Ask after Ollama was checked once (the plan depends on it).
     AiRefreshStatus([] {
         AiSetupPlan p = AiSetupMakePlan();
         Log(L"ai setup: %s", AiSetupPlanText(p).c_str());
-        if (!p.needOllama && !p.needModel && !p.needVoice && !p.needPiper) { SetSettingI(L"aiSetupDone", 1); return; }   // all there already
+        if (!p.needOllama && !p.needModel && !p.needVoice && !p.needPiper && !p.needWhisper) { SetSettingI(L"aiSetupDone", 1); return; }   // all there already
         auto* c = Card();
         if (!c) return;
         c->plan = p;

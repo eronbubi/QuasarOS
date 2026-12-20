@@ -12,6 +12,7 @@
 #include "island.h"
 #include "textfield.h"
 #include "voice.h"
+#include "ear.h"
 #include "menubar.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -489,6 +490,25 @@ static void DrawSpeaker(ID2D1DeviceContext* dc, float cx, float cy, float s, boo
     }
 }
 
+// The microphone of the field (speech input, ear.h): a capsule on a stand.
+static void DrawMic(ID2D1DeviceContext* dc, float cx, float cy, float s, const D2D1_COLOR_F& c, bool filled) {
+    float w = s * 0.34f, h = s * 0.56f, top = cy - s * 0.48f;
+    D2D1_ROUNDED_RECT cap{D2D1::RectF(cx - w / 2, top, cx + w / 2, top + h), w / 2, w / 2};
+    if (filled) dc->FillRoundedRectangle(cap, Brush(dc, c));
+    else dc->DrawRoundedRectangle(cap, Brush(dc, c), s * 0.085f);
+    ComPtr<ID2D1PathGeometry> p;
+    gfx.d2d->CreatePathGeometry(&p);
+    ComPtr<ID2D1GeometrySink> k;
+    p->Open(&k);
+    float r = s * 0.30f, ay = top + h * 0.55f;
+    k->BeginFigure(D2D1::Point2F(cx - r, ay), D2D1_FIGURE_BEGIN_HOLLOW);
+    k->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + r, ay), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    k->EndFigure(D2D1_FIGURE_END_OPEN);
+    k->Close();
+    dc->DrawGeometry(p.Get(), Brush(dc, c), s * 0.085f);
+    dc->DrawLine(D2D1::Point2F(cx, ay + r), D2D1::Point2F(cx, cy + s * 0.46f), Brush(dc, c), s * 0.085f);
+}
+
 // The small model likes Markdown; the bubble shows plain text (**bold** -> bold, no # headings).
 static std::wstring PlainText(const std::wstring& in) {
     std::wstring out;
@@ -518,6 +538,8 @@ public:
     int gen = 0;
     std::wstring lastQuestion, lang = L"English", spokenPrefix;
     size_t spoken = 0;
+    bool pushToTalk = false;          // listening while Ctrl is held (Ctrl twice and hold)
+    double heardNothingAt = 0;        // "Nothing heard" shows briefly in the field
     float scroll = 0;
     bool userScrolled = false;
 
@@ -658,6 +680,10 @@ public:
 
     void close() {
         if (!open || closing) return;
+        ear::Cancel();
+        pushToTalk = false;
+        KillTimer(hwnd, 2);
+        KillTimer(hwnd, 3);
         closing = true;
         closeAt = NowSeconds();
         lastUse = NowSeconds();
@@ -797,7 +823,7 @@ public:
 
     // ---- Layer ----
     bool animating() const override {
-        return visible() && (!bw.settled() || !bh.settled() || !br.settled() || !by.settled() || busy || VoiceSpeaking() || closing || open);
+        return visible() && (!bw.settled() || !bh.settled() || !br.settled() || !by.settled() || busy || VoiceSpeaking() || ear::Busy() || closing || open);
     }
     void update(float dt) override {
         if (!visible()) return;
@@ -816,7 +842,8 @@ public:
     }
     float energy() const {
         double t = NowSeconds();
-        if (busy) return 0.55f + 0.15f * (float)std::sin(t * 6.0);
+        if (ear::Listening()) return 0.30f + 0.70f * ear::Level();
+        if (ear::Busy() || busy) return 0.55f + 0.15f * (float)std::sin(t * 6.0);
         if (VoiceSpeaking()) return 0.35f + 0.65f * VoiceLevel();
         return 0.0f;
     }
@@ -825,6 +852,38 @@ public:
         D2D1_RECT_F f = fieldRect();
         float cy = (f.top + f.bottom) / 2;
         return D2D1::RectF(f.right - S(46), cy - S(16), f.right - S(12), cy + S(16));
+    }
+    // The microphone sits left of the speaker (or in its place without a voice).
+    D2D1_RECT_F micRect() const {
+        D2D1_RECT_F v = voiceRect();
+        if (!VoiceAvailable()) return v;
+        return D2D1::RectF(v.left - S(34), v.top, v.left - S(2), v.bottom);
+    }
+
+    // ---- speech input (ear.h) ----
+    void startListening(bool ptt) {
+        if (!ear::Available() || ear::Busy()) return;
+        cancelRequest();
+        VoiceStop();   // the voice must not end up in the recording
+        pushToTalk = ptt;
+        heardNothingAt = 0;
+        field.text.clear();
+        int myGen = gen;
+        ear::Start([this, myGen](const std::wstring& text) {
+            pushToTalk = false;
+            KillTimer(hwnd, 3);
+            if (!open || closing || myGen != gen) return;
+            if (text.empty()) { heardNothingAt = NowSeconds(); invalidate(); return; }
+            field.text = text;
+            submit(text);
+            invalidate();
+        });
+        if (ptt) SetTimer(hwnd, 3, 50, nullptr);   // watches the Ctrl key
+        invalidate();
+    }
+    void toggleListening() {
+        if (ear::Listening()) ear::Finish();
+        else startListening(false);
     }
 
     // The edge of the bubble is real Liquid Glass (the shader of the Dock); the black inside is
@@ -890,7 +949,7 @@ public:
         float lightTop = S(by.x) + (notchStyle ? S(4) : 0.0f);
         float lightCy = std::min(lightTop + S(kLightH) / 2 + S(2), (b.top + b.bottom) / 2);
         float len = S(kW) * 0.48f * (0.2f + 0.8f * lk) * (0.35f + 0.65f * k);
-        float thick = S(kLightH) * 0.36f * (1.0f + 0.9f * VoiceLevel()) * (0.5f + 0.5f * k);
+        float thick = S(kLightH) * 0.36f * (1.0f + 0.9f * std::max(VoiceLevel(), ear::Listening() ? ear::Level() : 0.0f)) * (0.5f + 0.5f * k);
         AiDrawStreak(dc, cx(), lightCy, len, thick, now, energy(), busy, la);
         float ca = contentAlpha();
         if (ca > 0.01f) {
@@ -903,14 +962,19 @@ public:
     void drawField(ID2D1DeviceContext* dc, float a) {
         D2D1_RECT_F f = fieldRect();
         float cy = (f.top + f.bottom) / 2;
-        D2D1_RECT_F tr = D2D1::RectF(f.left + S(22), f.top, f.right - S(52), f.bottom);
+        D2D1_RECT_F tr = D2D1::RectF(f.left + S(22), f.top, f.right - S(ear::Available() && VoiceAvailable() ? 88 : 52), f.bottom);
         auto* fnt = Font(S(18));
         float tw = field.text.empty() ? 0 : MeasureText(field.text, fnt).width;
         float off = std::max(0.0f, tw - (tr.right - tr.left) + S(4));   // long questions scroll left
         dc->PushAxisAlignedClip(D2D1::RectF(tr.left - S(12), f.top, tr.right, f.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        if (field.text.empty())
-            DrawText(dc, busy ? std::wstring(T(L"Denkt nach …", L"Thinking…")) : std::wstring(T(L"Quasar fragen", L"Ask Quasar")), fnt,
-                     D2D1::RectF(tr.left + S(3), tr.top, tr.right, tr.bottom), Rgba(1, 1, 1, 0.42f * a), true);
+        if (field.text.empty()) {
+            std::wstring ph = ear::Listening() ? T(L"Hört zu …", L"Listening…")
+                            : ear::Busy() ? T(L"Erkenne Sprache …", L"Recognizing…")
+                            : busy ? T(L"Denkt nach …", L"Thinking…")
+                            : NowSeconds() - heardNothingAt < 2.5 ? T(L"Nichts verstanden", L"Didn’t catch that")
+                            : T(L"Quasar fragen", L"Ask Quasar");
+            DrawText(dc, ph, fnt, D2D1::RectF(tr.left + S(3), tr.top, tr.right, tr.bottom), Rgba(1, 1, 1, 0.42f * a), true);
+        }
         else
             DrawText(dc, field.text, fnt, D2D1::RectF(tr.left - off, tr.top, tr.right + S(2000), tr.bottom), Rgba(1, 1, 1, 0.95f * a), true);
         // Caret with a soft wine red glow (iOS: a white line in a coloured glow).
@@ -926,6 +990,13 @@ public:
         if (VoiceAvailable()) {
             D2D1_RECT_F v = voiceRect();
             DrawSpeaker(dc, (v.left + v.right) / 2 - S(4), cy, S(19), VoiceWanted(), Rgba(1, 1, 1, (VoiceWanted() ? 0.6f : 0.35f) * a));
+        }
+        if (ear::Available()) {
+            D2D1_RECT_F m = micRect();
+            float mx = (m.left + m.right) / 2;
+            bool on = ear::Listening();
+            if (on) AiGlowAt(dc, mx, cy, S(16), S(16), 0xD8456A, (0.35f + 0.5f * ear::Level()) * a);
+            DrawMic(dc, mx, cy, S(20), on ? Rgba(1, 1, 1, 0.95f * a) : Rgba(1, 1, 1, 0.45f * a), on);
         }
     }
 
@@ -967,6 +1038,10 @@ public:
     }
     void onMouseUp(float mx, float my, int button) override {
         if (button != 0 || closing) return;
+        if (ear::Available() && PtIn(micRect(), mx, my)) {
+            toggleListening();
+            return;
+        }
         if (VoiceAvailable() && PtIn(voiceRect(), mx, my)) {
             bool on = !VoiceWanted();
             SetSettingI(L"aiVoice", on ? 1 : 0);
@@ -999,6 +1074,19 @@ public:
             invalidate();
             handled = true;
         }
+        if (msg == WM_TIMER && wp == 2) {   // Ctrl twice and still held: push to talk
+            KillTimer(hwnd, 2);
+            if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && open && !closing) startListening(true);
+            handled = true;
+        }
+        if (msg == WM_TIMER && wp == 3) {   // push to talk: Ctrl released ends the recording
+            if (!pushToTalk || !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+                KillTimer(hwnd, 3);
+                if (pushToTalk && ear::Listening()) ear::Finish();
+                pushToTalk = false;
+            }
+            handled = true;
+        }
         return 0;
     }
 };
@@ -1019,7 +1107,10 @@ void AiToggleAssistant() {
         HWND fg = GetForegroundWindow();
         if (fg && !IsOwnWindow(fg) && sys::IsFullscreenWindow(GetAncestor(fg, GA_ROOTOWNER) ? GetAncestor(fg, GA_ROOTOWNER) : fg)) return;
     }
+    bool opening = !g_asst || !g_asst->open || g_asst->closing;
     Asst()->toggle();
+    // Ctrl twice and keep holding it: talk while it is down (like holding the button for Siri).
+    if (opening && ear::Available() && g_asst->open && !g_asst->closing) SetTimer(g_asst->hwnd, 2, 280, nullptr);
 }
 
 // The logo in the menu bar: no Ctrl setting and no fullscreen check (it was clicked).

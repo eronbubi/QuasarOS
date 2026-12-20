@@ -6,12 +6,15 @@
 #                  from uv, nothing has to be installed before), then downloads the voice model
 #   -Part piper    the fast voice: Piper for Windows (MIT) and a German and an English voice (CC0 and
 #                  public domain) in -PiperDir, about 200 MB, runs on the processor
+#   -Part whisper  speech input: whisper.cpp for Windows (MIT) and the multilingual Whisper small
+#                  model (MIT, quantised) in -WhisperDir, about 190 MB, runs on the processor
 #
 # Status file: one line "<percent>|<text>"; percent -1 means failed, 100 means done.
 param(
-    [ValidateSet('ollama', 'voice', 'piper')][string]$Part = 'voice',
+    [ValidateSet('ollama', 'voice', 'piper', 'whisper')][string]$Part = 'voice',
     [string]$EnvDir = (Join-Path $env:LOCALAPPDATA 'QuasarOS\voice-env'),
     [string]$PiperDir = (Join-Path $env:LOCALAPPDATA 'QuasarOS\piper'),
+    [string]$WhisperDir = (Join-Path $env:LOCALAPPDATA 'QuasarOS\whisper'),
     [string]$TtsModel = 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice',
     [ValidateSet('cu128', 'cpu')][string]$Torch = 'cu128',
     [string]$Status = (Join-Path $env:TEMP 'quasaros-ai-setup.txt'),
@@ -108,6 +111,50 @@ try {
             Remove-Item $test -ErrorAction SilentlyContinue
         }
         Report 100 'Fast voice ready'
+        exit 0
+    }
+
+    if ($Part -eq 'whisper') {
+        # whisper.cpp build b5907 (CPU, x64) and ggml-small-q5_1.bin pinned to one revision of
+        # ggerganov/whisper.cpp; both are checked against their SHA-256.
+        $release = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip'
+        $zipHash = 'ECCA07B277D943E9B9F4712856A144B857271A6B333104E511E1988E80DB582B'
+        $modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin'
+        $modelHash = 'AE85E4A935D7A567BD102FE55AFC16BB595BDB618E11B2FC7591BC08120411BB'
+        New-Item -ItemType Directory -Force -Path $WhisperDir | Out-Null
+        $exe = Join-Path $WhisperDir 'whisper-cli.exe'
+        if (-not (Test-Path $exe)) {
+            Report 3 'Downloading whisper.cpp'
+            $zip = Join-Path $env:TEMP 'quasaros-whisper.zip'
+            $tmp = Join-Path $env:TEMP 'quasaros-whisper'
+            if (-not $DryRun) {
+                Invoke-WebRequest $release -OutFile $zip -UseBasicParsing
+                if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $zipHash) { throw 'whisper.cpp download is damaged (checksum)' }
+                Expand-Archive -Path $zip -DestinationPath $tmp -Force
+                $cli = Get-ChildItem $tmp -Recurse -Filter 'whisper-cli.exe' | Select-Object -First 1
+                if (-not $cli) { throw 'whisper-cli.exe not found in the download' }
+                Copy-Item (Join-Path $cli.DirectoryName '*') $WhisperDir -Recurse -Force
+                Remove-Item $zip, $tmp -Recurse -ErrorAction SilentlyContinue
+            }
+        }
+        $model = Join-Path $WhisperDir 'ggml-small-q5_1.bin'
+        if (-not (Test-Path $model)) {
+            Report 10 'Downloading the speech model'
+            if (-not $DryRun) {
+                Invoke-WebRequest $modelUrl -OutFile "$model.part" -UseBasicParsing
+                if ((Get-FileHash "$model.part" -Algorithm SHA256).Hash -ne $modelHash) {
+                    Remove-Item "$model.part" -ErrorAction SilentlyContinue
+                    throw 'Speech model download is damaged (checksum)'
+                }
+                Move-Item "$model.part" $model -Force
+            }
+        }
+        Report 95 'Checking speech input'
+        if (-not $DryRun) {
+            & $exe -h 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "whisper-cli does not start ($LASTEXITCODE)" }
+        }
+        Report 100 'Speech input ready'
         exit 0
     }
 

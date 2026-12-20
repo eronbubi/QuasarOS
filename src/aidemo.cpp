@@ -20,6 +20,7 @@
 //   voice-render <file.wav>|<language>|<text>   Qwen3-TTS into a file (nothing is played)
 //   voice-play <file.wav>                       plays a WAV through the normal voice playback
 // Spotlight: "spotlight; type <question>; key 9; ai-wait 30; shot s.png" (Tab asks Quasar).
+#include "ear.h"
 #include "ai.h"
 #include "shell.h"
 #include "voice.h"
@@ -205,7 +206,7 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
 // ---- Offscreen test script commands (--headless) -------------------------------------------------
 
 bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails) {
-    static const wchar_t* ops[] = {L"writing", L"writing-run", L"assistant", L"assistant-open", L"assistant-close", L"ai-wait", L"voice-render", L"voice-play"};
+    static const wchar_t* ops[] = {L"writing", L"writing-run", L"assistant", L"assistant-open", L"assistant-close", L"ai-wait", L"voice-render", L"voice-play", L"ear-fake", L"ear-file"};
     if (std::find_if(std::begin(ops), std::end(ops), [&](const wchar_t* o) { return op == o; }) == std::end(ops)) return false;
     g_aiDryRun = true;   // headless tests never open apps or change Windows settings
     RECT m = g.monitor;
@@ -218,6 +219,14 @@ bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fa
     else if (op == L"assistant") AiAssistantAsk(rest);
     else if (op == L"assistant-open") AiAssistantToggleFromMenu();
     else if (op == L"assistant-close") AiAssistantClose();
+    else if (op == L"ear-fake") ear::TestFake(_wtoi(rest.c_str()));
+    else if (op == L"ear-file") {   // ear-file <16 kHz wav>: speech to text with whisper.cpp
+        std::wstring text;
+        double secs = 0;
+        bool ok = ear::TranscribeFile(rest, text, secs);
+        Log(L"headless: ear-file %s in %.2f s: %s", ok ? L"ok" : L"FAILED", secs, text.c_str());
+        if (!ok) ++fails;
+    }
     else if (op == L"voice-render") {
         // voice-render <file.wav>|<language>|<text>: Qwen3-TTS into a file, nothing is played.
         size_t a = rest.find(L'|'), b = a == std::wstring::npos ? a : rest.find(L'|', a + 1);

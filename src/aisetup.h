@@ -12,6 +12,7 @@ struct AiSetupPlan {
     std::wstring ttsModel;
     bool needOllama = false, needModel = false, needVoice = false;   // needVoice: Qwen3-TTS
     bool needPiper = false;         // the fast voice, on every PC (small, runs on the processor)
+    bool needWhisper = false;       // speech input: whisper.cpp + Whisper small (about 190 MB)
     int downloadMB = 0;             // rough size of everything that is missing
 };
 AiSetupPlan AiSetupMakePlan();
