@@ -507,7 +507,8 @@ public:
 
     // One bubble that grows out of the island: the light on top, the question field under it and
     // the answer below that (design px). The edge is real Liquid Glass (kRim wide).
-    static constexpr float kW = 440, kLightH = 78, kFieldH = 46, kAnswerMax = 340, kRadius = 44, kPad = 40, kTop = 4, kRim = 5;
+    static constexpr float kW = 440, kLightH = 78, kFieldH = 46, kAnswerMax = 340, kRadius = 44, kPad = 40, kTop = 4, kRim = 11, kFeather = 14;
+    static constexpr float kInside = 0.93f;   // how dark the inside is (the glass shows a little through)
 
     void init() {
         create(L"QuasarOS Assistant", true);
@@ -834,24 +835,29 @@ public:
         D2D1_RECT_F bb = b;
         if (notchStyle) bb.top -= rad;
         float k = grow();
-        // Black inside; the island itself (no rim yet) is all black.
-        float rim = S(kRim) * k;
-        D2D1_RECT_F in = D2D1::RectF(bb.left + rim, bb.top + rim, bb.right - rim, bb.bottom - rim);
-        float inR = std::max(0.0f, rad - rim);
+        // The island itself (no glass yet) is all black; the bubble is dark glass: a clear Liquid
+        // Glass rim that runs softly into the dark inside (no hard edge, no drawn outline).
+        float rim = S(kRim) * k, feather = S(kFeather) * k;
         if (k < 1.0f) dc->FillRoundedRectangle(D2D1::RoundedRect(bb, rad, rad), Brush(dc, Rgba(0, 0, 0, 1.0f - k)));
-        dc->FillRoundedRectangle(D2D1::RoundedRect(in, inR, inR), Brush(dc, Rgba(0, 0, 0, 1)));
-        // Light on the glass: a bright line along the outer edge (stronger at the top) and a fine
-        // line where the glass meets the black.
-        if (k > 0.01f) {
-            D2D1_RECT_F o = D2D1::RectF(bb.left + S(0.75f), bb.top + S(0.75f), bb.right - S(0.75f), bb.bottom - S(0.75f));
-            ComPtr<ID2D1GradientStopCollection> gs;
-            D2D1_GRADIENT_STOP st[3] = {{0.0f, Rgba(1, 1, 1, 0.85f * k)}, {0.45f, Rgba(1, 1, 1, 0.30f * k)}, {1.0f, Rgba(1, 1, 1, 0.55f * k)}};
-            dc->CreateGradientStopCollection(st, 3, &gs);
-            ComPtr<ID2D1LinearGradientBrush> lb;
-            if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, b.top), D2D1::Point2F(0, b.bottom)), gs.Get(), &lb);
-            if (lb) dc->DrawRoundedRectangle(D2D1::RoundedRect(o, rad - S(0.75f), rad - S(0.75f)), lb.Get(), S(1.5f));
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(in, inR, inR), Brush(dc, Rgba(1, 1, 1, 0.16f * k)), S(1));
+        auto inset = [&](float d) { return D2D1::RectF(bb.left + d, bb.top + d, bb.right - d, bb.bottom - d); };
+        float dark = kInside + (1.0f - kInside) * (1.0f - k);
+        D2D1_RECT_F core = inset(rim + feather);
+        float coreR = std::max(0.0f, rad - rim - feather);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(core, coreR, coreR), Brush(dc, Rgba(0, 0, 0, dark)));
+        if (feather > 0.5f) {
+            const int K = 14;
+            float wK = feather / K;
+            for (int i = 0; i < K; ++i) {
+                float d = rim + wK * (i + 0.5f);
+                float t = (i + 0.5f) / K;
+                float a = dark * t * t * (3 - 2 * t);   // smooth ramp from the glass into the dark
+                D2D1_RECT_F r = inset(d);
+                float rr = std::max(0.0f, rad - d);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(r, rr, rr), Brush(dc, Rgba(0, 0, 0, a)), wK + S(0.35f));
+            }
         }
+        D2D1_RECT_F in = inset(rim);
+        float inR = std::max(0.0f, rad - rim);
         // Everything inside is clipped by the bubble.
         ComPtr<ID2D1RoundedRectangleGeometry> geo;
         gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(in, inR, inR), &geo);
