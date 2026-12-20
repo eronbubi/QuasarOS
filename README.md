@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.0.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.1.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -22,7 +22,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
 </p>
 
-<a href="#neu-in-20">Neu in 2.0</a> ·
+<a href="#neu-in-21">Neu in 2.1</a> ·
 <a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
@@ -39,6 +39,20 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.1
+
+| | |
+|---|---|
+| **Echtes Liquid Glass** | Dock, Menüleiste und Menüs zeigen live, was hinter ihnen liegt, auch Fenster und Videos, und QuasarOS bleibt trotzdem in Aufnahmen sichtbar. Möglich macht das Windows.Graphics.Capture pro Fenster (ohne gelben Rahmen). |
+| **Mit Quasar sprechen** | Mikrofon im Eingabefeld des Assistenten oder zweimal Strg drücken und halten: sprechen, loslassen, fertig. [whisper.cpp](https://github.com/ggml-org/whisper.cpp) erkennt die Sprache auf diesem PC (Whisper small, Deutsch, Englisch und viele mehr). Das Mikrofon ist nur an, solange du sprichst. |
+| **Grüner Knopf wie am Mac** | Klick: echtes Vollbild, Dock und Menüleiste kommen am Bildschirmrand hervor. Zeiger auf dem Knopf lassen: Menü mit Vollbild, Hälften, Vierteln, Füllen, Zentrieren und „Zurück zur vorherigen Größe“. Das Andocken von Windows am Rand bleibt. |
+| **Symbole von Apps in der Menüleiste** | Discord, Steam, OneDrive und Co. erscheinen oben rechts wie am Mac, mit Klick, Rechtsklick und Doppelklick. Was nicht passt, liegt hinter »; Hinweise der Apps kommen als Mitteilung. |
+| **App-Umschalter** | Alt+Tab zeigt die Apps als Symbole in einer Glasleiste, Alt+^ wechselt zwischen den Fenstern einer App, Q beendet die gewählte App. |
+| **Batterie und Stromsparmodus** | Prozent neben dem Batteriesymbol, Batteriemenü mit Restzeit und Stromsparmodus (automatisch mit Batterie, immer oder aus): weniger Bilder pro Sekunde für Animationen und Glas. |
+| **Mitteilungszentrale** | Klick auf die Uhr: die Mitteilungen dieser Sitzung als Glaskarten und ein Kalender. |
+| **Aktive Ecken, Downloads-Stapel, Töne** | Aktionen in den Bildschirmecken (unten rechts: Schreibtisch), Downloads als Stapel über dem Dock-Symbol und eigene Oberflächentöne für Lautstärke, Bildschirmfoto und Dock. |
+| **Updates** | QuasarOS sucht alle 30 Minuten und nach dem Aufwachen nach neuen Versionen. |
 
 ## Neu in 2.0
 
@@ -282,6 +296,9 @@ stattdessen den Ordner `data` neben der exe.
 | Maus schütteln | Zeiger kurz vergrößern |
 | Strg+Alt+W | Quasar Intelligence: Schreibwerkzeuge für den markierten Text |
 | Strg zweimal drücken | Quasar-Assistent (nicht in Vollbild-Apps und Spielen) |
+| Strg zweimal drücken und halten | Mit Quasar sprechen (loslassen schickt die Frage ab) |
+| Alt+Tab / Alt+^ | Apps wechseln / Fenster einer App wechseln (im Umschalter: Q beendet die App, Esc bricht ab) |
+| Alt+Klick auf den grünen Knopf | Fenster vergrößern wie unter Windows statt Vollbild |
 | Tab in Spotlight | Quasar fragen |
 
 <details>
@@ -312,15 +329,15 @@ Tray-Symbol oder `QuasarOS.exe --settings`. Die App erscheint im Dock und in Alt
 
 | Seite | Inhalt |
 |---|---|
-| Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, QuasarOS beenden |
-| Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, Mac-Mauszeiger, in Bildschirmfotos und Aufnahmen zeigen |
-| Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Standard wiederherstellen |
-| Schreibtisch & Dock | Mac-Rechtsklickmenü, Symbolgröße, Symbole ein/aus, Hüpfen beim Öffnen, Punkte unter offenen Apps |
-| Menüleiste | Uhr mit Wochentag, Datum, Sekunden |
+| Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, Updates, Toneffekte der Oberfläche, QuasarOS beenden |
+| Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, grüner Knopf als Vollbild, Mac-App-Umschalter, Mac-Mauszeiger, in Bildschirmfotos und Aufnahmen zeigen |
+| Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Fenster hinter dem Glas zeigen; Standard wiederherstellen |
+| Schreibtisch & Dock | Mac-Rechtsklickmenü, Symbolgröße, Symbole ein/aus, Hüpfen beim Öffnen, Punkte unter offenen Apps, Downloads als Stapel, Aktive Ecken |
+| Menüleiste | Uhr mit Wochentag, Datum, Sekunden; Symbole von Apps; Batterie in Prozent; Stromsparmodus |
 | Hintergrundbild | QuasarOS-Bild oder eigenes Windows-Bild |
 | Sperrbildschirm | QuasarOS-Bild auf dem Sperrbildschirm (aus, wenn vorher Windows-Blickpunkt lief). Danach einmal mit Win+L sperren: Windows legt seine Kopie für den Bildschirm vor der Anmeldung erst an, wenn der Sperrbildschirm einmal angezeigt wurde. |
 | Tastatur | Übersicht aller Kurzbefehle |
-| Quasar Intelligence | Ein/aus, Modell (installierte Ollama-Modelle zur Auswahl), Ollama-Status, „Modell laden“ mit Fortschritt, Stimme (vorlesen ein/aus, Art: natürlich oder schnell, Sprecher, Status), Strg zweimal für den Assistenten |
+| Quasar Intelligence | Ein/aus, Modell (installierte Ollama-Modelle zur Auswahl), Ollama-Status, „Modell laden“ mit Fortschritt, Stimme (vorlesen ein/aus, Art: natürlich oder schnell, Sprecher, Status), Spracheingabe (Status, einrichten), Strg zweimal für den Assistenten |
 
 Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten beim nächsten Start.
 
@@ -373,6 +390,18 @@ Version 2023.11.14-2 als Programm erschienen ist.
   Französisch, Spanisch, Italienisch, Portugiesisch. Hindi und Arabisch werden nicht vorgelesen.
 * Ausschalten: Lautsprecher-Symbol im Eingabefeld des Assistenten oder Einstellungen → Quasar Intelligence.
 
+### Spracheingabe
+
+Das Mikrofon im Eingabefeld des Assistenten (oder zweimal Strg drücken und halten) nimmt auf, bis du eine
+kurze Pause machst oder loslässt. [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) macht daraus
+Text, mit dem mehrsprachigen Modell Whisper small (`ggml-small-q5_1.bin`, MIT, etwa 180 MB) auf dem Prozessor.
+Die Aufnahme liegt nur kurz als Datei im Temp-Ordner und wird gleich nach dem Erkennen gelöscht.
+
+Eingerichtet wird sie mit „Alles einrichten“ oder unter Einstellungen → Quasar Intelligence → Spracheingabe;
+von Hand: `powershell -ExecutionPolicy Bypass -File .\voice\setup-ai.ps1 -Part whisper -WhisperDir <QuasarOS-Datenordner>\whisper`.
+Das Skript prüft beide Downloads mit SHA-256. Ein anderer Ordner mit `whisper-cli.exe` und dem Modell lässt
+sich in `settings.ini` mit `whisperDir=` eintragen.
+
 ## Sicherheit und Beenden
 
 * Beenden über das Logo-Menü („QuasarOS beenden“), über **Strg+Alt+Shift+Q** oder über das Tray-Symbol.
@@ -397,10 +426,11 @@ Version 2023.11.14-2 als Programm erschienen ist.
   nicht umgefärbt werden; QuasarOS lädt keinen Code in fremde Programme.
 * **Programme mit Administratorrechten** bekommen keine Mac-Titelleiste (Windows blockiert Eingaben dorthin).
 * **Glas in Aufnahmen**: Damit QuasarOS in OBS und Co. sichtbar ist und das Glas sich trotzdem nicht selbst
-  spiegelt, merkt sich das Glas, was hinter einem offenen Menü oder Fenster von QuasarOS lag, und zeigt
-  hinter Menüleiste und Dock das Hintergrundbild. Läuft hinter einem offenen Spotlight ein Video, steht es im
-  Glas still. Wer das nicht mag, schaltet „In Bildschirmfotos und Aufnahmen zeigen“ aus (dann ist QuasarOS
-  in fremden Aufnahmen unsichtbar, die eigenen Bildschirmfotos mit Win+Shift+3/4 enthalten aber alles).
+  spiegelt, holt sich das Glas hinter Menüleiste, Dock und Menüs die Fenster darunter einzeln über
+  Windows.Graphics.Capture (bis zu sechs Fenster pro Stelle, dazu der Schreibtisch). Fenster, die sich so nicht
+  aufnehmen lassen, fehlen im Glas; wer das ganz abschalten will, nimmt „Fenster hinter dem Glas zeigen“ heraus
+  (dann zeigt das Glas dort das Hintergrundbild). „In Bildschirmfotos und Aufnahmen zeigen“ aus macht QuasarOS
+  in fremden Aufnahmen unsichtbar; die eigenen Bildschirmfotos mit Win+Shift+3/4 enthalten aber alles.
 * **Kopiergeschützte Videos** (z. B. Netflix im Browser) erscheinen hinter dem Glas schwarz.
 * **Nur der Hauptbildschirm** bekommt Menüleiste und Dock.
 * Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
