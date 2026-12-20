@@ -729,3 +729,6 @@
 {L"Beijing", L"Пекин", L"北京", L"बीजिंग", L"بكين"},
 {L"Singapore", L"Сингапур", L"新加坡", L"सिंगापुर", L"سنغافورة"},
 {L"São Paulo", L"Сан-Паулу", L"圣保罗", L"साओ पाउलो", L"ساو باولو"},
+{L"Checking for updates…", L"Поиск обновлений…", L"正在检查更新…", L"अपडेट खोजे जा रहे हैं…", L"جارٍ البحث عن تحديثات…"},
+{L"QuasarOS %s is up to date.", L"QuasarOS %s — последняя версия.", L"QuasarOS %s 已是最新版本。", L"QuasarOS %s नवीनतम है।", L"QuasarOS %s محدّث."},
+{L"No connection to GitHub. Please try again later.", L"Нет соединения с GitHub. Повторите попытку позже.", L"无法连接到 GitHub。请稍后再试。", L"GitHub से कनेक्शन नहीं। कृपया बाद में फिर कोशिश करें।", L"لا يوجد اتصال بـ GitHub. يرجى المحاولة لاحقًا."},

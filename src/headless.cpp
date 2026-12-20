@@ -39,7 +39,7 @@
 #include "widgetkit.h"
 #include "clipboard.h"
 namespace q::standby { void TestShow(int page); }
-namespace q { void ControlCenterTestEdit(); }
+namespace q { void ControlCenterTestEdit(); void HeadlessUpdateInfo(int which); }
 namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); void WidgetsTestEdit(int, int, int, int, int); void WidgetsTestStack(int, int, int); void WidgetsTestArrange(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
 #include <sstream>
 
@@ -207,6 +207,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"standby") { int pg = 0; ws >> pg; standby::TestShow(pg); }
         else if (op == L"cc") { int r = 0; ws >> r; ToggleControlCenter(g.monitor.right - 60); }
         else if (op == L"cc-edit") ControlCenterTestEdit();
+        else if (op == L"update-info") { int w = 0; ws >> w; HeadlessUpdateInfo(w); }
         else if (op == L"widgets-cat") { int c = 0; ws >> c; WidgetsTestCategory(c, false); }
         else if (op == L"widgets-place") { int c = 0; ws >> c; WidgetsTestCategory(c, true); }
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);

@@ -4,6 +4,8 @@
 // checks its SHA-256 against SHA256SUMS.txt, unpacks it and hands over to a copy of QuasarOS.exe
 // started with --apply-update, which waits until this process has ended (Windows restored),
 // replaces the files and starts the new version.
+// "Check Now" in Settings always answers on the same card: "Checking for updates…", then the new
+// version, "QuasarOS … is up to date" or "No connection to GitHub".
 #include "shell.h"
 #include "update.h"
 #include <winhttp.h>
@@ -16,7 +18,7 @@
 
 namespace q {
 
-const wchar_t* kQuasarVersion = L"2.5.0";
+const wchar_t* kQuasarVersion = L"2.5.1";
 
 namespace {
 
@@ -145,11 +147,30 @@ public:
     Spring appear;
     std::wstring status;   // download / install progress or an error
     bool busy = false;
-    int hoverBtn = -1;     // 0 Update, 1 Later
+    bool info = false;     // only a message (searching, up to date, no connection): one OK button or none
+    bool searching = false;
+    std::wstring title;
+    int hoverBtn = -1;     // 0 Update (or OK), 1 Later
     D2D1_RECT_F card{}, btnUpdate{}, btnLater{};
 
     void open(const Release& r) {
         rel = r;
+        info = searching = false;
+        title = L"QuasarOS " + r.version;
+        place();
+    }
+    // A message instead of an offer; searching shows no button.
+    void openInfo(const std::wstring& head, const std::wstring& body, bool search) {
+        bool wasOpen = hwnd && visible();
+        info = true;
+        searching = search;
+        title = head;
+        if (!wasOpen) place();
+        status = body;
+        busy = false;
+        invalidate();
+    }
+    void place() {
         if (!hwnd) {
             if (!create(L"QuasarOS Update", false)) return;
             appear.stiffness = 420; appear.damping = 28;
@@ -190,7 +211,7 @@ public:
         D2D1_COLOR_F label = g.dark ? Rgba(1, 1, 1, 0.93f * a) : Rgba(0, 0, 0, 0.88f * a);
         D2D1_COLOR_F sub = g.dark ? Rgba(1, 1, 1, 0.6f * a) : Rgba(0, 0, 0, 0.55f * a);
         float l = card.left + S(18), r = card.right - S(18);
-        DrawText(dc, L"QuasarOS " + rel.version, Font(S(15), Weight::Semibold), D2D1::RectF(l, card.top + S(14), r, card.top + S(36)), label);
+        DrawText(dc, title, Font(S(15), Weight::Semibold), D2D1::RectF(l, card.top + S(14), r, card.top + S(36)), label);
         std::wstring body = status.empty() ? std::wstring(T(L"Eine neue QuasarOS-Version ist verfügbar.", L"There is a new QuasarOS version available.")) : status;
         DrawText(dc, body, Font(S(13)), D2D1::RectF(l, card.top + S(38), r, card.top + S(78)), sub, true);
         auto button = [&](const D2D1_RECT_F& b, const wchar_t* text, bool primary, bool hot) {
@@ -200,14 +221,17 @@ public:
             dc->FillRoundedRectangle(D2D1::RoundedRect(b, rad, rad), Brush(dc, fill));
             DrawText(dc, text, Font(S(13), Weight::Semibold, true), b, primary ? Rgba(1, 1, 1, a) : label);
         };
-        if (!busy) {
+        if (info) {
+            if (!searching) button(btnUpdate, L"OK", true, hoverBtn == 0);
+        } else if (!busy) {
             button(btnLater, T(L"Später", L"Later"), false, hoverBtn == 1);
             button(btnUpdate, T(L"Aktualisieren", L"Update"), true, hoverBtn == 0);
         }
     }
     int btnAt(float x, float y) const {
         auto in = [&](const D2D1_RECT_F& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
-        if (busy) return -1;
+        if (busy || searching) return -1;
+        if (info) return in(btnUpdate) ? 0 : -1;
         if (in(btnUpdate)) return 0;
         if (in(btnLater)) return 1;
         return -1;
@@ -220,6 +244,7 @@ public:
     void onMouseUp(float x, float y, int button) override {
         if (button != 0) return;
         int b = btnAt(x, y);
+        if (info) { if (b == 0) close(); return; }
         if (b == 1) {
             SetSettingI((L"updateSkip." + rel.version).c_str(), 1);   // not shown again for this version
             close();
@@ -310,31 +335,56 @@ public:
 };
 
 std::atomic<bool> g_checking{false};
+bool g_userWaiting = false;   // "Check Now" was clicked: the next result is shown whatever it is
 
 } // namespace
 
 // Offscreen tests: the card for a made-up newer version.
+void HeadlessUpdateInfo(int which) {
+    if (!g_card) g_card = new UpdateCard();
+    if (which == 0) g_card->openInfo(T(L"Softwareupdate", L"Software Update"), T(L"Nach Updates suchen …", L"Checking for updates…"), true);
+    else g_card->openInfo(T(L"Softwareupdate", L"Software Update"), TF(L"QuasarOS %s ist aktuell.", L"QuasarOS %s is up to date.", kQuasarVersion), false);
+}
+
 void HeadlessUpdateCard() {
     Release r;
-    r.tag = L"v2.5.1";
-    r.version = L"2.5.1";
+    r.tag = L"v2.5.2";
+    r.version = L"2.5.2";
     if (!g_card) g_card = new UpdateCard();
     g_card->open(r);
 }
 
 void CheckForUpdates(bool userAsked) {
     if (!userAsked && !SettingI(L"updateCheck", 1)) return;
-    if (g_checking.exchange(true)) return;
+    if (userAsked) {
+        if (g_card && g_card->busy) return;   // an update is being installed
+        g_userWaiting = true;
+        if (!g_card) g_card = new UpdateCard();
+        g_card->openInfo(T(L"Softwareupdate", L"Software Update"), T(L"Nach Updates suchen …", L"Checking for updates…"), true);
+    }
+    if (g_checking.exchange(true)) return;   // the running check answers
     std::thread([userAsked] {
         Release rel;
         bool ok = FetchLatest(rel);
         g_checking = false;
         PostToMain([ok, rel, userAsked] {
-            if (!ok) { Log(L"update check: no answer"); return; }
+            bool asked = userAsked || g_userWaiting;
+            g_userWaiting = false;
+            if (!ok) {
+                Log(L"update check: no answer");
+                if (asked && g_card)
+                    g_card->openInfo(T(L"Softwareupdate", L"Software Update"),
+                                     T(L"Keine Verbindung zu GitHub. Bitte später erneut versuchen.", L"No connection to GitHub. Please try again later."), false);
+                return;
+            }
             bool newer = CompareVersions(rel.version, kQuasarVersion) > 0;
-            Log(L"update check: latest %s, this %s", rel.version.c_str(), kQuasarVersion);
-            if (!newer) return;
-            if (!userAsked && SettingI((L"updateSkip." + rel.version).c_str(), 0)) return;
+            Log(L"update check: latest %s, this %s%s", rel.version.c_str(), kQuasarVersion, asked ? L" (asked)" : L"");
+            if (!newer) {
+                if (asked && g_card)
+                    g_card->openInfo(T(L"Softwareupdate", L"Software Update"), TF(L"QuasarOS %s ist aktuell.", L"QuasarOS %s is up to date.", kQuasarVersion), false);
+                return;
+            }
+            if (!asked && SettingI((L"updateSkip." + rel.version).c_str(), 0)) return;
             if (!g.shellRunning) return;
             if (!g_card) g_card = new UpdateCard();
             g_card->open(rel);
