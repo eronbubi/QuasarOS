@@ -14,6 +14,7 @@
 #include "system.h"
 #include <shlobj.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <thread>
 #include <atomic>
 #include <set>
@@ -164,6 +165,35 @@ void DrawPage(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const std::wstring& 
         dc->FillRoundedRectangle(D2D1::RoundedRect(lr, S(2.5f), S(2.5f)), Brush(dc, Hex(col)));
         DrawText(dc, e, fnt, lr, Hex(0xFFFFFF));
     }
+}
+
+// Icon names: centred, at most two lines, cut with an ellipsis (like Finder on the desktop).
+IDWriteTextFormat* LabelFormat(float size) {
+    static ComPtr<IDWriteTextFormat> f;
+    static float fs = 0;
+    if (!f || fs != size) {
+        f.Reset();
+        gfx.dw->CreateTextFormat(UiFontFamily().c_str(), nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                                 DWRITE_FONT_STRETCH_NORMAL, size, L"", &f);
+        if (!f) return nullptr;
+        f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        f->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+        DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        ComPtr<IDWriteInlineObject> ell;
+        gfx.dw->CreateEllipsisTrimmingSign(f.Get(), &ell);
+        f->SetTrimming(&t, ell.Get());
+        fs = size;
+    }
+    return f.Get();
+}
+
+ComPtr<IDWriteTextLayout> LabelLayout(const std::wstring& s, float width, float size, DWRITE_TEXT_METRICS& m) {
+    ComPtr<IDWriteTextLayout> l;
+    IDWriteTextFormat* f = LabelFormat(size);
+    if (!f) return l;
+    gfx.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, width, size * 2.7f, &l);
+    if (l) l->GetMetrics(&m);
+    return l;
 }
 
 class Desk : public Layer {
@@ -410,7 +440,6 @@ public:
 
     void draw(ID2D1DeviceContext* dc) override {
         DrawDesktopWidgets(dc, (float)x, (float)y);
-        IDWriteTextFormat* lf = AiWrapFont(S(12), false, Weight::Medium);
         for (auto& t : shown) {
             D2D1_RECT_F c = cellRect(t.col, t.row), ir = iconRect(c), lr = labelRect(c);
             bool s = sel.count(t.path) != 0 || (dropHover == t.path && !dropHover.empty());
@@ -444,21 +473,17 @@ public:
                 dc->PopAxisAlignedClip();
                 continue;
             }
-            // name: up to two lines, white with a soft shadow; selected on an accent pill
-            float th = std::min(AiTextHeight(t.name, lf, lr.right - lr.left), S(32));
-            float tw = std::min(MeasureText(t.name, Font(S(12), Weight::Medium)).width, lr.right - lr.left);
+            // name: centred, up to two lines, white with a soft shadow; selected on an accent pill
+            DWRITE_TEXT_METRICS tm{};
+            auto lay = LabelLayout(t.name, lr.right - lr.left, S(12), tm);
+            if (!lay) continue;
             if (s) {
-                D2D1_RECT_F pr = D2D1::RectF((lr.left + lr.right) / 2 - tw / 2 - S(5), lr.top - S(1), (lr.left + lr.right) / 2 + tw / 2 + S(5), lr.top + th + S(1));
+                D2D1_RECT_F pr = D2D1::RectF(lr.left + tm.left - S(5), lr.top + tm.top - S(1), lr.left + tm.left + tm.width + S(5), lr.top + tm.top + tm.height + S(1));
                 dc->FillRoundedRectangle(D2D1::RoundedRect(pr, S(4), S(4)), Brush(dc, Accent()));
             } else {
-                D2D1_RECT_F sr = D2D1::RectF(lr.left, lr.top + S(1), lr.right, lr.top + S(1) + th);
-                dc->PushAxisAlignedClip(D2D1::RectF(sr.left - S(2), sr.top, sr.right + S(2), sr.bottom + S(2)), D2D1_ANTIALIAS_MODE_ALIASED);
-                AiDrawWrapped(dc, t.name, lf, D2D1::RectF(sr.left, sr.top, sr.right, sr.top + S(40)), Rgba(0, 0, 0, 0.55f));
-                dc->PopAxisAlignedClip();
+                dc->DrawTextLayout(D2D1::Point2F(lr.left, lr.top + S(1)), lay.Get(), Brush(dc, Rgba(0, 0, 0, 0.6f)));
             }
-            dc->PushAxisAlignedClip(D2D1::RectF(lr.left - S(2), lr.top, lr.right + S(2), lr.top + th + S(1)), D2D1_ANTIALIAS_MODE_ALIASED);
-            AiDrawWrapped(dc, t.name, lf, D2D1::RectF(lr.left, lr.top, lr.right, lr.top + S(40)), Rgba(1, 1, 1, 1));
-            dc->PopAxisAlignedClip();
+            dc->DrawTextLayout(D2D1::Point2F(lr.left, lr.top), lay.Get(), Brush(dc, Rgba(1, 1, 1, 1)));
         }
         if (marquee) {
             D2D1_RECT_F r = D2D1::RectF(std::min(mq0.x, mq1.x), std::min(mq0.y, mq1.y), std::max(mq0.x, mq1.x), std::max(mq0.y, mq1.y));
@@ -859,6 +884,7 @@ class DropTarget : public IDropTarget {
     LONG ref_ = 1;
     ComPtr<IDropTargetHelper> helper_;
     DWORD allowed_ = 0;
+    bool sameVolume_ = false;
 public:
     DropTarget() { CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&helper_)); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
@@ -874,8 +900,22 @@ public:
         if (keys & MK_SHIFT) return allowed & DROPEFFECT_MOVE;
         if (keys & MK_ALT) return allowed & DROPEFFECT_LINK;
         if (g_desk->selfDrag) return allowed & DROPEFFECT_MOVE;
-        // same drive: move, like Explorer; else copy
-        return (allowed & DROPEFFECT_MOVE) && !(allowed & DROPEFFECT_COPY) ? DROPEFFECT_MOVE : allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE) ? (allowed & DROPEFFECT_MOVE ? DROPEFFECT_MOVE : DROPEFFECT_COPY) : DROPEFFECT_NONE;
+        // Like Explorer: on the same drive move, from another drive copy.
+        if (sameVolume_ && (allowed & DROPEFFECT_MOVE)) return DROPEFFECT_MOVE;
+        if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
+        return allowed & DROPEFFECT_MOVE;
+    }
+    static bool SameVolume(IDataObject* d, const std::wstring& dir) {
+        ComPtr<IShellItemArray> arr;
+        ComPtr<IShellItem> it;
+        PWSTR p = nullptr;
+        bool same = false;
+        if (SUCCEEDED(SHCreateShellItemArrayFromDataObject(d, IID_PPV_ARGS(&arr))) && SUCCEEDED(arr->GetItemAt(0, &it)) &&
+            SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) {
+            same = PathGetDriveNumberW(p) >= 0 && PathGetDriveNumberW(p) == PathGetDriveNumberW(dir.c_str());
+        }
+        CoTaskMemFree(p);
+        return same;
     }
     std::wstring folderAt(POINTL pt) {
         const Item* t = g_desk->tileAt((float)(pt.x - g_desk->x), (float)(pt.y - g_desk->y));
@@ -884,6 +924,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD keys, POINTL pt, DWORD* eff) override {
         allowed_ = *eff;
+        sameVolume_ = SameVolume(d, g_desk->userDir);
         POINT p{pt.x, pt.y};
         if (helper_) helper_->DragEnter(g_desk->hwnd, d, &p, *eff);
         return DragOver(keys, pt, eff);

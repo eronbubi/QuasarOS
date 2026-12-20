@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.1.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.2.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -22,7 +22,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
 </p>
 
-<a href="#neu-in-21">Neu in 2.1</a> ·
+<a href="#neu-in-22">Neu in 2.2</a> ·
 <a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
@@ -39,6 +39,14 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.2
+
+| | |
+|---|---|
+| **Mac-Schreibtisch** | QuasarOS zeichnet den Schreibtisch selbst: blaue Mac-Ordner, Dokumentseiten mit Dateityp, Vorschaubilder für Fotos, Videos und PDFs. Das Raster beginnt oben rechts, markierte Symbole bekommen den grauen Rahmen und die farbige Namens-Pille. Ziehen und Ablegen (auch mit anderen Apps), Umbenennen mit Enter oder F2, Papierkorb mit Entf, „Aufräumen nach“ und „Stapel verwenden“. Abschaltbar unter Schreibtisch & Dock → „Mac-Schreibtisch“. |
+| **Widgets** | Uhr, Kalender, Batterie, Notiz, Musik, System (Prozessor, RAM, SSD) und Wetter auf dem Schreibtisch. Rechtsklick → „Widgets bearbeiten …“ öffnet die Galerie; Widgets lassen sich frei verschieben, vergrößern und entfernen. Liegen Fenster davor, werden sie ruhig und einfarbig wie in macOS. Das Wetter kommt von [Open-Meteo](https://open-meteo.com) (ohne Konto); gesendet wird nur der eingetippte Ort. |
+| **Dateien: neueste Downloads oben** | Neue Sortierung „Hinzugefügt am“; Downloads zeigt standardmäßig die neuesten Dateien zuerst. Jeder Ordner merkt sich seine eigene Sortierung. |
 
 ## Neu in 2.1
 
@@ -332,7 +340,7 @@ Tray-Symbol oder `QuasarOS.exe --settings`. Die App erscheint im Dock und in Alt
 | Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, Updates, Toneffekte der Oberfläche, QuasarOS beenden |
 | Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, grüner Knopf als Vollbild, Mac-App-Umschalter, Mac-Mauszeiger, in Bildschirmfotos und Aufnahmen zeigen |
 | Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Fenster hinter dem Glas zeigen; Standard wiederherstellen |
-| Schreibtisch & Dock | Mac-Rechtsklickmenü, Symbolgröße, Symbole ein/aus, Hüpfen beim Öffnen, Punkte unter offenen Apps, Downloads als Stapel, Aktive Ecken |
+| Schreibtisch & Dock | Mac-Schreibtisch, Stapel verwenden, Widgets bearbeiten, Mac-Rechtsklickmenü, Symbolgröße und Symbole ein/aus (nur mit den Windows-Symbolen), Hüpfen beim Öffnen, Punkte unter offenen Apps, Downloads als Stapel, Aktive Ecken |
 | Menüleiste | Uhr mit Wochentag, Datum, Sekunden; Symbole von Apps; Batterie in Prozent; Stromsparmodus |
 | Hintergrundbild | QuasarOS-Bild oder eigenes Windows-Bild |
 | Sperrbildschirm | QuasarOS-Bild auf dem Sperrbildschirm (aus, wenn vorher Windows-Blickpunkt lief). Danach einmal mit Win+L sperren: Windows legt seine Kopie für den Bildschirm vor der Anmeldung erst an, wenn der Sperrbildschirm einmal angezeigt wurde. |
@@ -432,7 +440,10 @@ sich in `settings.ini` mit `whisperDir=` eintragen.
   (dann zeigt das Glas dort das Hintergrundbild). „In Bildschirmfotos und Aufnahmen zeigen“ aus macht QuasarOS
   in fremden Aufnahmen unsichtbar; die eigenen Bildschirmfotos mit Win+Shift+3/4 enthalten aber alles.
 * **Kopiergeschützte Videos** (z. B. Netflix im Browser) erscheinen hinter dem Glas schwarz.
-* **Nur der Hauptbildschirm** bekommt Menüleiste und Dock.
+* **Nur der Hauptbildschirm** bekommt Menüleiste, Dock und den Mac-Schreibtisch.
+* **Mac-Schreibtisch**: Die Symbole von Windows sind währenddessen ausgeblendet und kommen beim Beenden (auch
+  nach einem Absturz) zurück. Positionen merkt sich QuasarOS pro Name in `desk-positions.ini`, die Widgets in
+  `widgets.ini` im Datenordner.
 * Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
   Compositor.
 

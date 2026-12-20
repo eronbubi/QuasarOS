@@ -184,6 +184,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
             SaveUiSoundWav(UiSound::Poof, outDir + L"\\poof.wav");
         }
         else if (op == L"macdesk") macdesk::Start();
+        else if (op == L"macdesk-stacks") { SetSettingI(L"deskStacks", 1); macdesk::Start(); }
         else if (op == L"widgets") ShowDesktopWidgetsGallery();
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);
         else if (op == L"nc") {   // Notification Center with three made-up notifications
