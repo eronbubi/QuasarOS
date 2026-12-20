@@ -58,6 +58,7 @@ private:
 
 // Closes every open popup menu (e.g. on a click elsewhere).
 void CloseAllPopups();
+bool AnyPopupOpen();
 // Called by the global mouse hook; closes popups the click is not inside of.
 void PopupsOnGlobalClick(POINT p);
 // Shortcut text helper: builds "⌃⇧S" style labels.

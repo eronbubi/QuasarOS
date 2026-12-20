@@ -1,6 +1,7 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
 #include "tray.h"
+#include "winarrange.h"
 #include "windowfx.h"
 #include "update.h"
 #include <shellscalingapi.h>
@@ -38,7 +39,8 @@ void ExplorerRedirectOnDestroy(HWND h);
 
 FocusInfo focus;
 
-static const UINT_PTR kClockTimer = 1001, kRefreshTimer = 1002, kGuardTimer = 1003, kIconTimer1 = 1004, kIconTimer2 = 1005;
+static const UINT_PTR kClockTimer = 1001, kRefreshTimer = 1002, kGuardTimer = 1003, kIconTimer1 = 1004, kIconTimer2 = 1005,
+                      kRevealTimer = 1006;
 static const UINT WM_Q_FULLSCREEN = WM_APP + 11, WM_Q_MOUSEDOWN = WM_APP + 12;
 static UINT g_taskbarCreated = 0;
 static HWINEVENTHOOK g_hookFg = nullptr, g_hookObj = nullptr, g_hookMin = nullptr, g_hookCloak = nullptr, g_hookLoc = nullptr;
@@ -47,6 +49,10 @@ static bool g_started = false, g_stopped = false;
 static bool g_barsHidden = false;
 static int g_guardTicks = 0;
 static bool g_suppressTbc = false;
+// Full screen: the Dock and the menu bar come back while the pointer is at the screen edge.
+static bool g_revealDock = false, g_revealMenu = false;
+static int g_edge = 0;
+static double g_edgeSince = 0, g_leaveDock = 0, g_leaveMenu = 0;
 static double g_lastReserve = 0;
 static bool g_systemApplied = false;
 
@@ -67,6 +73,49 @@ void SendChord(std::initializer_list<WORD> vks) {
 }
 
 bool BarsHidden() { return g_barsHidden; }
+
+// Only for windows the user put in full screen (green button) or that cover the screen while
+// maximised; games and videos in real full screen are left alone.
+static bool RevealAllowed() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    if (IsOwnWindow(fg)) return g_revealDock || g_revealMenu;   // a menu of the revealed bar
+    HWND root = GetAncestor(fg, GA_ROOTOWNER);
+    if (root) fg = root;
+    return IsZoomed(fg) || arrange::IsFullScreen(fg);
+}
+
+static void RevealTick() {
+    if (!g_barsHidden || !menubar || !dock) { KillTimer(g.mainWnd, kRevealTimer); return; }
+    double now = NowSeconds();
+    POINT p;
+    GetCursorPos(&p);
+    RECT m = g.monitor;
+    bool onScreen = p.x >= m.left && p.x < m.right;
+    int edge = !onScreen ? 0 : p.y <= m.top ? 1 : p.y >= m.bottom - 1 ? 2 : 0;
+    if (edge && ((edge == 1 && !g_revealMenu) || (edge == 2 && !g_revealDock)) && RevealAllowed()) {
+        if (g_edge != edge) { g_edge = edge; g_edgeSince = now; }
+        else if (now - g_edgeSince > 0.25) {
+            if (edge == 1) { g_revealMenu = true; g_leaveMenu = 0; menubar->show(true); }
+            else { g_revealDock = true; g_leaveDock = 0; dock->show(true); }
+            g_edge = 0;
+        }
+    } else if (!edge) g_edge = 0;
+    bool menus = AnyPopupOpen();
+    if (g_revealDock) {
+        D2D1_RECT_F br = dock->barRect();
+        bool inside = onScreen && p.y >= dock->y + (LONG)br.top - Si(24);
+        if (inside || menus) g_leaveDock = 0;
+        else if (g_leaveDock == 0) g_leaveDock = now;
+        else if (now - g_leaveDock > 0.4) { g_revealDock = false; dock->show(false); }
+    }
+    if (g_revealMenu) {
+        bool inside = onScreen && p.y < m.top + menubar->barHeight() + Si(10);
+        if (inside || menus) g_leaveMenu = 0;
+        else if (g_leaveMenu == 0) g_leaveMenu = now;
+        else if (now - g_leaveMenu > 0.4) { g_revealMenu = false; menubar->closeMenus(); menubar->show(false); }
+    }
+}
 void ShellSuppressTaskbarCreated(bool on) { g_suppressTbc = on; }
 
 // Notification area icons of other apps in the menu bar (tray.h).
@@ -91,6 +140,10 @@ static void SetBarsHidden(bool hidden) {
     if (menubar) menubar->show(!hidden);
     if (dock) dock->show(!hidden);
     IslandSetHidden(hidden);   // QuasarOS 2.0: Dynamic Island
+    g_revealDock = g_revealMenu = false;
+    g_edge = 0;
+    if (hidden) SetTimer(g.mainWnd, kRevealTimer, 50, nullptr);
+    else KillTimer(g.mainWnd, kRevealTimer);
 }
 
 static void UpdateFocus(HWND fg) {
@@ -378,6 +431,7 @@ void StopShell(bool endingSession) {
         if (*h) { UnhookWinEvent(*h); *h = nullptr; }
     KillTimer(g.mainWnd, kClockTimer);
     KillTimer(g.mainWnd, kGuardTimer);
+    KillTimer(g.mainWnd, kRevealTimer);
     Shell_NotifyIconW(NIM_DELETE, &g_tray);
     tray::Stop();   // Explorer already has every icon (each message was passed on)
     if (menubar) menubar->show(false);
@@ -532,6 +586,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
             return true;
         }
         if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
+        if (wp == kRevealTimer) { RevealTick(); return true; }
         if (wp == kAiSetupTimer) { KillTimer(h, kAiSetupTimer); AiSetupMaybeOffer(); return true; }
         if (wp == kUpdateTimer) {
             // Every 30 minutes: 48 requests a day stay far below GitHub's limit of 60 per hour,

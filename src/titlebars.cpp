@@ -13,6 +13,7 @@
 #include "gfx.h"
 #include "capture.h"
 #include "system.h"
+#include "winarrange.h"
 #include <uiautomation.h>
 #include <thread>
 #include <mutex>
@@ -62,6 +63,8 @@ public:
     int hoverBtn = -1, pressBtn = -1;
     bool hoverLights = false;
     bool hidden = false;            // hidden while the target is fullscreen
+    double greenSince = 0;          // pointer rests on the green button since (its menu opens)
+    bool greenMenuShown = false;
 
     // Button mode: patch rect relative to the frame's top-right corner.
     int relL = 0, relT = 0, relW = 0, relH = 0;
@@ -127,7 +130,8 @@ public:
     // Returns false if the overlay should go away.
     bool reposition(bool force = false) {
         if (!hwnd || !IsWindow(target)) return false;
-        bool fs = sys::IsFullscreenWindow(target);
+        // QuasarOS full screen keeps the lights: the green button leaves it again.
+        bool fs = sys::IsFullscreenWindow(target) && !arrange::IsFullScreen(target);
         if (fs != hidden) {
             hidden = fs;
             if (fs) show(false);
@@ -292,10 +296,21 @@ public:
     void onMouseMove(float mx, float my) override {
         bool inLights = mx >= lightsLeft() - S(6) && mx < lightCenter(2).x + S(12);
         int b = buttonAt(mx, my);
+        if (b == 2 && hoverBtn != 2) { greenSince = NowSeconds(); greenMenuShown = false; }
+        if (b != 2) greenSince = 0;
         if (inLights != hoverLights || b != hoverBtn) { hoverLights = inLights; hoverBtn = b; invalidate(); }
     }
     void onMouseLeave() override {
+        greenSince = 0;
         if (hoverLights || hoverBtn >= 0) { hoverLights = false; hoverBtn = -1; invalidate(); }
+    }
+    // Resting on the green button opens the menu for full screen and tiling (macOS).
+    void tickGreen(double now) {
+        if (greenSince <= 0 || greenMenuShown || !has[2] || pressBtn >= 0) return;
+        if (now - greenSince < 0.6) return;
+        greenMenuShown = true;
+        auto c = lightCenter(2);
+        arrange::ShowMenu(target, POINT{x + (LONG)(c.x - S(6)), y + (LONG)(c.y + S(10))});
     }
     void onMouseDown(float mx, float my, int button) override {
         POINT sp;
@@ -321,7 +336,13 @@ public:
         if (b < 0 || b != was) return;
         if (b == 0) PostMessageW(target, WM_SYSCOMMAND, SC_CLOSE, 0);
         if (b == 1 && has[1] && !fx::GenieMinimize(target)) PostMessageW(target, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        if (b == 2 && has[2]) PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        if (b == 2 && has[2]) {
+            greenSince = 0;
+            // Like macOS: the green button is full screen; with Alt it zooms (maximise) as before.
+            if (GetKeyState(VK_MENU) < 0 || !SettingI(L"greenFullScreen", 1))
+                PostMessageW(target, WM_SYSCOMMAND, IsZoomed(target) ? SC_RESTORE : SC_MAXIMIZE, 0);
+            else arrange::ToggleFullScreen(target);
+        }
     }
     void onDoubleClick(float mx, float my) override {
         if (buttonAt(mx, my) >= 0 || !has[2]) return;
@@ -676,6 +697,7 @@ void TitlebarsOnEvent(DWORD ev, HWND h) {
     case EVENT_OBJECT_DESTROY:
         Remove(h);
         g_probe.erase(h);
+        arrange::Forget(h);
         break;
     case EVENT_OBJECT_HIDE:
     case EVENT_OBJECT_CLOAKED:
@@ -710,6 +732,7 @@ void TitlebarsTick() {
     std::vector<HWND> reprobe;
     for (auto& [h, o] : g_over) {
         o->syncZ();
+        o->tickGreen(now);
         if (o->mode != TitleOverlay::Buttons) continue;
         if (now >= o->nextSample) { o->sampleBackground(); o->nextSample = now + 1.0; }
         if (o->reprobeAt > 0 && now >= o->reprobeAt) { o->reprobeAt = 0; reprobe.push_back(h); }

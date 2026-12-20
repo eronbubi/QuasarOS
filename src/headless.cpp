@@ -33,6 +33,7 @@
 #include "island.h"
 #include "ai.h"
 #include "aisetup.h"
+#include "winarrange.h"
 #include <sstream>
 
 namespace q {
@@ -171,6 +172,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"dock-leave") dock->onMouseLeave();
         else if (op == L"menu") { int i = 0; ws >> i; menubar->testOpen(i); }
         else if (op == L"tray") { int n = 0; ws >> n; menubar->testTray(n); }
+        else if (op == L"greenmenu") { int px = 400, py = 300; ws >> px >> py; arrange::ShowMenu(g.mainWnd, POINT{px, py}); }
         else if (op == L"spotlight") ToggleSpotlight();
         else if (op == L"type") { std::wstring t = rest(); if (Layer* l = Newest()) for (wchar_t c : t) l->onChar(c); }
         else if (op == L"key") { int vk = 0; ws >> vk; if (Layer* l = Newest()) { l->onKey((UINT)vk, true); l->onKey((UINT)vk, false); } }

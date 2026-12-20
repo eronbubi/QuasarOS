@@ -5,6 +5,7 @@
 #include "capture.h"
 #include "island.h"
 #include "ai.h"
+#include "winarrange.h"
 #include <wlanapi.h>
 #include <powrprof.h>
 #define SECURITY_WIN32
@@ -538,7 +539,12 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
             m.push_back(MenuItem::Sep());
             m.push_back(Act(T(L"Suchen", L"Find"), ShortcutLabel(true, false, false, L"F"), Keys({VK_CONTROL, 'F'})));
         } else if (t == T(L"Darstellung", L"View")) {
-            m.push_back(Act(T(L"Vollbildmodus", L"Enter Full Screen"), L"F11", Keys({VK_F11}), focus.desktop));
+            {
+                HWND fh = focus.hwnd;
+                bool fs = !focus.desktop && arrange::IsFullScreen(fh);
+                m.push_back(Act(fs ? T(L"Vollbildmodus beenden", L"Exit Full Screen") : T(L"Vollbildmodus", L"Enter Full Screen"), L"",
+                                [fh] { arrange::ToggleFullScreen(fh); }, focus.desktop));
+            }
             m.push_back(MenuItem::Sep());
             m.push_back(Act(T(L"Vergrößern", L"Zoom In"), ShortcutLabel(true, false, false, L"+"), Keys({VK_CONTROL, VK_OEM_PLUS})));
             m.push_back(Act(T(L"Verkleinern", L"Zoom Out"), ShortcutLabel(true, false, false, L"-"), Keys({VK_CONTROL, VK_OEM_MINUS})));
@@ -563,6 +569,26 @@ std::vector<MenuItem> MenuBar::buildMenu(const Item& it) {
             HWND fh = focus.hwnd;
             m.push_back(Act(T(L"Im Dock ablegen", L"Minimize"), ShortcutLabel(true, false, false, L"M"), [fh] { ShowWindow(fh, SW_MINIMIZE); }, focus.desktop));
             m.push_back(Act(T(L"Zoomen", L"Zoom"), L"", [fh] { ShowWindow(fh, IsZoomed(fh) ? SW_RESTORE : SW_MAXIMIZE); }, focus.desktop));
+            m.push_back(MenuItem::Sep());
+            m.push_back(Act(T(L"Füllen", L"Fill"), L"", [fh] { arrange::Arrange(fh, arrange::Place::Fill); }, focus.desktop));
+            m.push_back(Act(T(L"Zentrieren", L"Center"), L"", [fh] { arrange::Arrange(fh, arrange::Place::Center); }, focus.desktop));
+            {
+                MenuItem mv = Act(T(L"Bewegen & Größe ändern", L"Move & Resize"), L"", nullptr, focus.desktop);
+                struct P { const wchar_t* de; const wchar_t* en; arrange::Place p; };
+                // i18n-table: {de, en} pairs below are translated with T()
+                P ps[] = {{L"Links", L"Left", arrange::Place::Left}, {L"Rechts", L"Right", arrange::Place::Right},
+                          {L"Oben", L"Top", arrange::Place::Top}, {L"Unten", L"Bottom", arrange::Place::Bottom},
+                          {L"Oben links", L"Top Left", arrange::Place::TopLeft}, {L"Oben rechts", L"Top Right", arrange::Place::TopRight},
+                          {L"Unten links", L"Bottom Left", arrange::Place::BottomLeft}, {L"Unten rechts", L"Bottom Right", arrange::Place::BottomRight}};
+                for (auto& pp : ps) {
+                    arrange::Place pl = pp.p;
+                    mv.sub.push_back(Act(T(pp.de, pp.en), L"", [fh, pl] { arrange::Arrange(fh, pl); }));
+                    if (pl == arrange::Place::Bottom) mv.sub.push_back(MenuItem::Sep());
+                }
+                if (!focus.desktop) m.push_back(mv);
+            }
+            m.push_back(Act(T(L"Zurück zur vorherigen Größe", L"Return to Previous Size"), L"", [fh] { arrange::Restore(fh); },
+                            focus.desktop || !arrange::CanRestore(fh)));
             m.push_back(MenuItem::Sep());
             std::wstring key = focus.key;
             m.push_back(Act(T(L"Alle nach vorne bringen", L"Bring All to Front"), L"", [key] { apps::ActivateApp(key); }, focus.desktop));

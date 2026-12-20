@@ -24,6 +24,8 @@ void CloseAllPopups() {
     for (auto* p : copy) p->close();
 }
 
+bool AnyPopupOpen() { return !g_open.empty(); }
+
 void PopupsOnGlobalClick(POINT p) {
     if (g_open.empty()) return;
     // Clicks on QuasarOS layers are handled by those layers themselves.
