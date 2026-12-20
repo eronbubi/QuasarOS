@@ -4,6 +4,7 @@
 #include "reminders.h"
 #include "calendar.h"
 #include "screentime.h"
+#include "system.h"
 #include <fstream>
 #include <sstream>
 #include <random>
@@ -107,6 +108,13 @@ void Tick() {
     ++n;
     if (n % 5 == 0) screentime::Sample();
     if (n % 30 == 3) { reminders::Tick(); calendar::Tick(); }
+    // dynamic wallpaper: a new light when the time of day changes
+    static int slot = -1;
+    if (n % 60 == 7 && SettingI(L"wallpaperDynamic", 0) && SettingI(L"wallpaper", 1)) {
+        int s = sys::DynamicSlot();
+        if (slot >= 0 && s != slot) { sys::ApplyWallpaper(); if (SettingI(L"lockscreen", 0)) sys::ApplyLockScreen(); }
+        slot = s;
+    }
 }
 
 void Shutdown() { screentime::Flush(); }

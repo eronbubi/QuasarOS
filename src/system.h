@@ -49,6 +49,7 @@ void DisableLockScreen();
 // Paths for the wallpaper previews in the settings.
 std::wstring QuasarWallpaperFile(int pick = -1);   // -1: the chosen one (setting wallpaperPick)
 int QuasarWallpaperCount();
+int DynamicSlot();                 // 3.0 dynamic wallpaper: 0 dawn, 1 morning, 2 day, 3 evening, 4 night
 std::wstring OriginalWallpaperPath();
 
 // Lock screen before sign-in (all users): Windows only shows a machine-wide picture there.

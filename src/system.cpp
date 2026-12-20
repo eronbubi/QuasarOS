@@ -573,12 +573,71 @@ static bool WriteBuiltInWallpaper(const std::wstring& path, int pick, int W, int
     return SavePng(path, px.data(), W, H, W * 4);
 }
 
-// pick: 0..6 (setting wallpaperPick); -1 the chosen one
+// Dynamic wallpaper (3.0): the picture's light follows the time of day. 0 dawn, 1 morning, 2 day,
+// 3 evening, 4 night.
+int DynamicSlot() {
+    int forced = SettingI(L"wallpaperSlotTest", -1);   // tests only
+    if (forced >= 0 && forced <= 4) return forced;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    float h = st.wHour + st.wMinute / 60.0f;
+    if (h >= 5 && h < 7) return 0;
+    if (h >= 7 && h < 10) return 1;
+    if (h >= 10 && h < 16.5f) return 2;
+    if (h >= 16.5f && h < 19.5f) return 3;
+    return 4;
+}
+
+static bool WriteDynamicVariant(const std::wstring& base, const std::wstring& out, int slot) {
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    ComPtr<IWICFormatConverter> cv;
+    UINT W = 0, H = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(base.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) ||
+        FAILED(dec->GetFrame(0, &fr)) || FAILED(fr->GetSize(&W, &H)) || FAILED(wic->CreateFormatConverter(&cv)) ||
+        FAILED(cv->Initialize(fr.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        return false;
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    if (FAILED(cv->CopyPixels(nullptr, W * 4, (UINT)px.size(), px.data()))) return false;
+    // colour grade per time of day: gain per channel, overall light, saturation, a warm or cool lift
+    struct Grade { float r, g, b, light, sat, lr, lg, lb; };
+    static const Grade kG[5] = {
+        {1.02f, 0.88f, 0.84f, 0.80f, 0.85f, 18, 8, 10},    // dawn: soft rose
+        {1.04f, 1.00f, 0.95f, 1.02f, 1.00f, 6, 4, 0},      // morning: fresh and warm
+        {1.00f, 1.00f, 1.00f, 1.00f, 1.00f, 0, 0, 0},      // day: as it is
+        {1.10f, 0.90f, 0.72f, 0.90f, 1.05f, 14, 4, 0},     // evening: golden
+        {0.55f, 0.62f, 0.86f, 0.52f, 0.70f, 0, 2, 10},     // night: dark blue
+    };
+    const Grade& gr = kG[std::clamp(slot, 0, 4)];
+    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+        float b = px[i], gch = px[i + 1], r = px[i + 2];
+        float y = 0.299f * r + 0.587f * gch + 0.114f * b;
+        r = y + (r - y) * gr.sat; gch = y + (gch - y) * gr.sat; b = y + (b - y) * gr.sat;
+        r = r * gr.r * gr.light + gr.lr; gch = gch * gr.g * gr.light + gr.lg; b = b * gr.b * gr.light + gr.lb;
+        px[i] = (uint8_t)std::clamp(b, 0.0f, 255.0f);
+        px[i + 1] = (uint8_t)std::clamp(gch, 0.0f, 255.0f);
+        px[i + 2] = (uint8_t)std::clamp(r, 0.0f, 255.0f);
+        px[i + 3] = 255;
+    }
+    return SavePng(out, px.data(), W, H, W * 4);
+}
+
+// pick: 0..6 (setting wallpaperPick); -1 the chosen one (with the dynamic light when it is on)
 static std::wstring WallpaperFile(int pick) {
     int W = g.monitor.right - g.monitor.left, H = g.monitor.bottom - g.monitor.top;
+    bool current = pick < 0;
     if (pick < 0) pick = std::clamp(SettingI(L"wallpaperPick", 0), 0, kWallpapers - 1);
     std::wstring file = g.dataDir + L"\\wallpaper-2.6-" + std::to_wstring(pick + 1) + L"-" + std::to_wstring(W) + L"x" + std::to_wstring(H) + L".png";
-    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES || WriteBuiltInWallpaper(file, pick, W, H)) return file;
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES || WriteBuiltInWallpaper(file, pick, W, H)) {
+        int slot = DynamicSlot();
+        if (current && SettingI(L"wallpaperDynamic", 0) && slot != 2) {
+            std::wstring dyn = g.dataDir + L"\\wallpaper-3.0-" + std::to_wstring(pick + 1) + L"-t" + std::to_wstring(slot) + L"-" + std::to_wstring(W) + L"x" + std::to_wstring(H) + L".png";
+            if (GetFileAttributesW(dyn.c_str()) != INVALID_FILE_ATTRIBUTES || WriteDynamicVariant(file, dyn, slot)) return dyn;
+        }
+        return file;
+    }
     // without the built-in picture: the drawn waves of earlier versions
     file = g.dataDir + (g.dark ? L"\\wallpaper-dark.png" : L"\\wallpaper-light.png");
     if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) RenderWallpaper(file, W, H, g.dark);

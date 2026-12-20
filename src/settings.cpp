@@ -14,6 +14,8 @@
 namespace q::standby { void ShowNow(); void ShowEditor(); }
 #include "voice.h"
 #include "aisetup.h"
+#include "backup.h"
+#include "setup.h"
 
 namespace q {
 void ShowDesktopWidgetsGallery();
@@ -419,7 +421,14 @@ public:
                                       T(L"Ein leises Klicken bei der Lautstärke, ein Auslöser beim Bildschirmfoto und ein Puff im Dock.",
                                         L"A soft click for the volume, a shutter for screenshots and a poof in the Dock.")));
             p.sections.push_back(snd);
+            SSection bak{T(L"Sichern und übertragen", L"Back Up and Transfer"),
+                         T(L"Eine Datei mit Einstellungen, Dock, Widgets, Notizen, Erinnerungen und Kalendern, zum Beispiel für einen anderen PC. Mit dem QuasarOS-Account geht das automatisch.",
+                           L"One file with settings, Dock, widgets, notes, reminders and calendars, for example for another PC. With the QuasarOS Account this happens automatically.")};
+            bak.rows.push_back(button(T(L"Sicherung", L"Backup"), T(L"Sichern …", L"Back Up…"), [this] { backup::ExportDialog(hwnd); }));
+            bak.rows.push_back(button(T(L"Aus einer Sicherung", L"From a backup"), T(L"Wiederherstellen …", L"Restore…"), [this] { backup::ImportDialog(hwnd); }));
+            p.sections.push_back(bak);
             SSection more;
+            more.rows.push_back(button(T(L"Einrichtungsassistent", L"Setup Assistant"), T(L"Öffnen …", L"Open…"), [] { CloseSettings(); setup::Show(true); }));
             more.rows.push_back(button(T(L"Windows-Einstellungen", L"Windows Settings"), T(L"Öffnen …", L"Open…"), [] { apps::Open(L"ms-settings:"); }));
             SRow quit = button(T(L"QuasarOS beenden", L"Quit QuasarOS"), T(L"Beenden", L"Quit"), [] { QuitQuasar(); },
                                T(L"Windows sieht danach wieder genau so aus wie vorher.", L"Windows looks exactly as before afterwards."));
@@ -684,8 +693,7 @@ public:
         // Wallpaper
         {
             SPage p{L"wallpaper", T(L"Hintergrundbild", L"Wallpaper"), icWallpaper, 0x5AC8FA};
-            SSection s{L"", T(L"Das QuasarOS-Bild ist für Hell und Dunkel dasselbe. Diashows und Windows-Blickpunkt bleiben unverändert.",
-                              L"The QuasarOS picture is the same in light and dark mode. Slideshows and Windows Spotlight are left alone.")};
+            SSection s{L"", T(L"Diashows und Windows-Blickpunkt bleiben unverändert.", L"Slideshows and Windows Spotlight are left alone.")};
             SRow tiles;
             tiles.kind = SRow::Tiles;
             tiles.tileKind = 1;
@@ -700,6 +708,11 @@ public:
                 if (!on) seti(L"wallpaper", 1);
             };
             s.rows.push_back(tiles);
+            SRow dyn = toggle(T(L"Dynamisch", L"Dynamic"), L"wallpaperDynamic", 0,
+                              T(L"Das Licht des QuasarOS-Bilds folgt der Tageszeit: rosig am Morgen, golden am Abend, dunkelblau in der Nacht.",
+                                L"The light of the QuasarOS picture follows the time of day: rosy in the morning, golden in the evening, dark blue at night."));
+            dyn.enabled = [this] { return geti(L"wallpaper", 1) != 0; };
+            s.rows.push_back(dyn);
             p.sections.push_back(s);
             SSection o;
             o.rows.push_back(button(T(L"Eigene Bilder", L"Own pictures"), T(L"Windows-Einstellungen …", L"Windows Settings…"),
@@ -762,6 +775,10 @@ public:
             p.sections.push_back(s);
             SSection t;
             t.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1));
+            t.rows.push_back(toggle(T(L"Quick Look in Explorer", L"Quick Look in Explorer"), L"quickLook", 1,
+                                    T(L"Die Leertaste zeigt die ausgewählte Datei, ohne sie zu öffnen (auf dem Schreibtisch und in DesktopAppy immer).",
+                                      L"The space bar shows the selected file without opening it (always on the desktop and in DesktopAppy).")));
+            t.rows.push_back(toggle(T(L"Emojis mit Strg + Win + Leertaste", L"Emoji with Ctrl + Win + Space"), L"emojiKey", 1));
             p.sections.push_back(t);
             SSection cb{T(L"Zwischenablage", L"Clipboard"), T(L"Spotlight zeigt beim Öffnen, was du zuletzt kopiert hast. Der Verlauf liegt nur im Arbeitsspeicher und verschwindet beim Beenden; Kopien aus Passwort-Managern werden übersprungen.",
                                                              L"Spotlight shows what you copied lately when it opens. The history stays in memory only and is gone when QuasarOS quits; copies from password managers are skipped.")};

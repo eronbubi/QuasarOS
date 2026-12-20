@@ -19,6 +19,7 @@
 #include "quicklook.h"
 #include "emoji.h"
 #include "stage.h"
+#include "setup.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -406,6 +407,10 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
     else if (key == L"windowAnimations") { if (v) sys::DisableMinAnimate(); else sys::RestoreMinAnimate(); }
     else if (key == L"wallpaper") { if (v) sys::ApplyWallpaper(); else sys::DisableWallpaper(); }
+    else if (key == L"wallpaperDynamic") {
+        if (SettingI(L"wallpaper", 1)) sys::ApplyWallpaper();
+        if (SettingI(L"lockscreen", 0)) sys::ApplyLockScreen();
+    }
     else if (key == L"wallpaperPick") {
         // another QuasarOS picture: desktop and (when on) the lock screen
         if (SettingI(L"wallpaper", 1)) sys::ApplyWallpaper();
@@ -476,6 +481,7 @@ bool StartShell() {
         keys::SetEmojiKey(st.geti(L"emojiKey", 1) != 0);
     }
     stage::Apply();   // 3.0: Stage Manager, when it was on
+    SetTimer(g.mainWnd, 0x5E70, 2500, nullptr);   // 3.0: the Setup Assistant (or what is new) a moment after the start
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
     if (g_systemApplied) StartTray();
@@ -626,6 +632,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
     switch (msg) {
     case WM_TIMER:
         if (wp == 0x4E30) { KillTimer(h, 0x4E30); emoji::SendPending(); return true; }   // emoji picker (emoji.cpp)
+        if (wp == 0x5E70) { KillTimer(h, 0x5E70); setup::MaybeShowAtStart(); return true; }
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
             style::AutoTick();

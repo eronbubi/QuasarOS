@@ -1,5 +1,6 @@
 ﻿// QuasarOS - entry point.
 #include "layer.h"
+#include "setup.h"
 #include "update.h"
 #include "capture.h"
 #include "snapshot.h"
@@ -154,6 +155,7 @@ static void InitGlobals() {
             CreateDirectoryW(g.dataDir.c_str(), nullptr);
         }
     }
+    setup::NoteFirstRun();          // 3.0: a new user gets the Setup Assistant
     SetLanguage(SavedLanguage());   // setting "language", English unless chosen in the settings
     g.dark = IsDarkModeSystem();
     g.accent = std::clamp(SettingI(L"accent", 0), 0, kAccentCount - 1);
