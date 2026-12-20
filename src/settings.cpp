@@ -9,6 +9,7 @@
 #include "update.h"
 #include "ai.h"
 #include "ear.h"
+#include "iconstyle.h"
 #include "voice.h"
 #include "aisetup.h"
 
@@ -451,6 +452,9 @@ public:
             acc.getI = [] { return g.accent; };
             acc.setI = [this](int i) { seti(L"accent", i); };
             s.rows.push_back(acc);
+            s.rows.push_back(button(T(L"Symbole und Widgets", L"Icons and widgets"), T(L"Anpassen …", L"Customize…"), [] { style::ShowCustomize(); },
+                                    T(L"Standard, Dunkel, Klar oder Getönt, mit eigener Farbe; auch Hell, Dunkel oder Auto.",
+                                      L"Default, Dark, Clear or Tinted, in your own colour; also Light, Dark or Auto.")));
             p.sections.push_back(s);
             SSection w{T(L"Fenster", L"Windows")};
             w.rows.push_back(toggle(T(L"Mac-Titelleisten und Ampeln", L"Mac title bars and traffic lights"), L"titlebars", 1,

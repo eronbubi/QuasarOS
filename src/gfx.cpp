@@ -1,5 +1,6 @@
 // QuasarOS - GPU device, Direct2D/DirectWrite helpers, icon cache.
 #include "gfx.h"
+#include "iconstyle.h"
 #include "layer.h"
 #include <mutex>
 #include <condition_variable>
@@ -385,16 +386,11 @@ static ID2D1Bitmap* LoadShellImage(ID2D1DeviceContext* dc, const std::wstring& p
 }
 
 void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity) {
-    // The app's own icon in full size, like on macOS: no plate, frame or shadow added.
+    // The app's own icon in full size, like on macOS; in the Dark, Clear or Tinted style on a plate (iconstyle.h).
     float w = r.right - r.left, h = r.bottom - r.top;
     ID2D1Bitmap* bmp = IconFor(dc, path, (int)std::max(w, h));
     if (!bmp) return;
-    D2D1_SIZE_F bs = bmp->GetSize();
-    if (bs.width <= 0 || bs.height <= 0) return;
-    float k = std::min(w / bs.width, h / bs.height);
-    float iw = bs.width * k, ih = bs.height * k;
-    D2D1_RECT_F ir = D2D1::RectF(r.left + (w - iw) / 2, r.top + (h - ih) / 2, r.left + (w + iw) / 2, r.top + (h + ih) / 2);
-    dc->DrawBitmap(bmp, &ir, opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
+    style::DrawIcon(dc, bmp, r, opacity);
 }
 
 bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pitch) {

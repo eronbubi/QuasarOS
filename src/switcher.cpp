@@ -2,6 +2,7 @@
 #include "switcher.h"
 #include "shell.h"
 #include "glass.h"
+#include "iconstyle.h"
 
 namespace q::switcher {
 
@@ -86,8 +87,7 @@ public:
             }
             float cx = (c.left + c.right) / 2, cy = (c.top + c.bottom) / 2;
             if (ID2D1Bitmap* b = IconFor(dc, apps[i].icon, (int)iconPx))
-                dc->DrawBitmap(b, D2D1::RectF(cx - iconPx / 2, cy - iconPx / 2, cx + iconPx / 2, cy + iconPx / 2), a,
-                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                style::DrawIcon(dc, b, D2D1::RectF(cx - iconPx / 2, cy - iconPx / 2, cx + iconPx / 2, cy + iconPx / 2), a);
         }
         if (sel >= 0 && sel < (int)apps.size()) {
             D2D1_RECT_F p = panelRect();

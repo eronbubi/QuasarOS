@@ -10,6 +10,8 @@
 #include "textfield.h"
 #include "ai.h"
 #include "glass.h"
+#include "widgetkit.h"
+#include "iconstyle.h"
 #include <thread>
 #include <atomic>
 
@@ -47,7 +49,7 @@ bool g_cityEdit = false;
 TextField g_cityField;
 
 // weather
-struct Weather { bool ok = false; double temp = 0, hi = 0, lo = 0; int code = 0; std::wstring city; double at = 0; bool busy = false; std::wstring error; };
+using Weather = wk::Weather;
 Weather g_weather;
 
 // system
@@ -95,7 +97,7 @@ void Load() {
         Widget w;
         int t = 0, wide = 0, x = 0, y = 0;
         if (swscanf_s(k.get(L"w" + std::to_wstring(i), L"").c_str(), L"%d,%d,%d,%d", &t, &wide, &x, &y) != 4) continue;
-        if (t < 0 || t >= wTypes) continue;
+        if (t < 0 || t >= wk::kFirstExtra + 50) continue;
         w.type = t; w.wide = wide != 0; w.x = (float)x; w.y = (float)y;
         std::wstring s = k.get(L"note" + std::to_wstring(i), L"");
         for (size_t j = 0; j < s.size(); ++j) {
@@ -150,12 +152,69 @@ double JsonNum(const std::string& j, const std::string& key, size_t from = 0) {
     return atof(j.c_str() + p);
 }
 
+// The values of a JSON array "key":[...] after position from (as raw text tokens).
+std::vector<std::string> JsonArr(const std::string& j, const std::string& key, size_t from) {
+    std::vector<std::string> out;
+    size_t p = j.find("\"" + key + "\":[", from);
+    if (p == std::string::npos) return out;
+    p = j.find('[', p) + 1;
+    size_t e = j.find(']', p);
+    if (e == std::string::npos) return out;
+    std::string body = j.substr(p, e - p), cur;
+    for (char c : body) {
+        if (c == ',') { out.push_back(cur); cur.clear(); }
+        else if (c != '"') cur += c;
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+void ParseForecast(const std::string& fc, Weather& w) {
+    size_t hv = fc.find("\"hourly\":{"), dv = fc.find("\"daily\":{");
+    if (hv != std::string::npos) {
+        auto times = JsonArr(fc, "time", hv), temps = JsonArr(fc, "temperature_2m", hv), codes = JsonArr(fc, "weather_code", hv);
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        char now[20];
+        sprintf_s(now, "%04d-%02d-%02dT%02d", st.wYear, st.wMonth, st.wDay, st.wHour);
+        size_t i0 = 0;
+        for (size_t i = 0; i < times.size(); ++i) if (times[i].compare(0, 13, now) == 0) { i0 = i; break; }
+        for (size_t i = i0; i < times.size() && i < temps.size() && i < codes.size() && w.hourTemp.size() < 6; ++i) {
+            w.hourTemp.push_back(atof(temps[i].c_str()));
+            w.hourCode.push_back(atoi(codes[i].c_str()));
+            w.hourLabel.push_back(i == i0 ? std::wstring(T(L"Jetzt", L"Now")) : Utf8ToWide(times[i].size() >= 13 ? times[i].substr(11, 2) : ""));
+        }
+    }
+    if (dv != std::string::npos) {
+        auto days = JsonArr(fc, "time", dv), mx = JsonArr(fc, "temperature_2m_max", dv), mn = JsonArr(fc, "temperature_2m_min", dv);
+        auto codes = JsonArr(fc, "weather_code", dv), rise = JsonArr(fc, "sunrise", dv), set = JsonArr(fc, "sunset", dv), uv = JsonArr(fc, "uv_index_max", dv);
+        for (size_t i = 0; i < days.size() && i < mx.size() && i < mn.size() && i < codes.size(); ++i) {
+            w.dayMax.push_back(atof(mx[i].c_str()));
+            w.dayMin.push_back(atof(mn[i].c_str()));
+            w.dayCode.push_back(atoi(codes[i].c_str()));
+            SYSTEMTIME d{};
+            d.wYear = (WORD)atoi(days[i].c_str());
+            d.wMonth = (WORD)atoi(days[i].c_str() + 5);
+            d.wDay = (WORD)atoi(days[i].c_str() + 8);
+            FILETIME ft;
+            SystemTimeToFileTime(&d, &ft);
+            FileTimeToSystemTime(&ft, &d);
+            wchar_t nm[32] = {};
+            GetDateFormatEx(LocaleName(), 0, &d, L"ddd", nm, 32, nullptr);
+            w.dayLabel.push_back(i == 0 ? std::wstring(T(L"Heute", L"Today")) : std::wstring(nm));
+        }
+        if (!rise.empty() && rise[0].size() >= 16) w.sunrise = Utf8ToWide(rise[0].substr(11, 5));
+        if (!set.empty() && set[0].size() >= 16) w.sunset = Utf8ToWide(set[0].substr(11, 5));
+        if (!uv.empty()) w.uv = atof(uv[0].c_str());
+    }
+}
+
 void FetchWeather(bool force) {
     std::wstring city = SettingS(L"weatherCity", L"");
     if (city.empty() || g_weather.busy) return;
     if (!force && g_weather.ok && g_weather.city == city && NowSeconds() - g_weather.at < 30 * 60) return;
     g_weather.busy = true;
-    std::thread([city] {
+    auto job = [city] {
         Weather w;
         w.city = city;
         std::string geo, fc;
@@ -165,7 +224,8 @@ void FetchWeather(bool force) {
         if (WebGet(gurl, geo) && geo.find("\"latitude\"") != std::string::npos) {
             double lat = JsonNum(geo, "latitude"), lon = JsonNum(geo, "longitude");
             wchar_t u[400];
-            swprintf_s(u, L"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto", lat, lon);
+            swprintf_s(u, L"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m"
+                          L"&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset,uv_index_max&forecast_days=7&timezone=auto", lat, lon);
             if (WebGet(u, fc)) {
                 size_t cur = fc.find("\"current\"");
                 size_t daily = fc.find("\"daily\"");
@@ -178,22 +238,36 @@ void FetchWeather(bool force) {
                         w.code = (int)JsonNum(fc, "weather_code", cv);
                         w.hi = JsonNum(fc, "temperature_2m_max", dv);
                         w.lo = JsonNum(fc, "temperature_2m_min", dv);
+                        w.wind = JsonNum(fc, "wind_speed_10m", cv);
+                        w.windDir = JsonNum(fc, "wind_direction_10m", cv);
                         w.ok = !std::isnan(w.temp);
+                        ParseForecast(fc, w);
                     }
+                }
+                std::string aq;
+                wchar_t au[300];
+                swprintf_s(au, L"https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.4f&longitude=%.4f&current=european_aqi", lat, lon);
+                if (WebGet(au, aq)) {
+                    size_t c = aq.find("\"current\":{");
+                    if (c != std::string::npos) { double v = JsonNum(aq, "european_aqi", c); if (!std::isnan(v)) w.aqi = v; }
                 }
             }
         } else {
             w.error = T(L"Ort nicht gefunden", L"Place not found");
         }
         w.at = NowSeconds();
-        PostToMain([w] {
+        auto apply = [w] {
             g_weather = w;
             g_weather.busy = false;
             if (!w.ok && w.error.empty()) g_weather.error = T(L"Keine Verbindung", L"No connection");
-            Log(L"weather: %s %s", w.ok ? L"ok" : L"failed", w.city.c_str());
+            Log(L"weather: %s %s (%d hours, %d days)", w.ok ? L"ok" : L"failed", w.city.c_str(), (int)w.hourTemp.size(), (int)w.dayMax.size());
             macdesk::Refresh();
-        });
-    }).detach();
+        };
+        if (g.headless) apply();   // tests: no main window to post to
+        else PostToMain(apply);
+    };
+    if (g.headless) job();
+    else std::thread(job).detach();
 }
 
 void SampleCpu() {
@@ -206,15 +280,21 @@ void SampleCpu() {
 }
 
 // ---- drawing ----
-struct Pal { D2D1_COLOR_F bg, fg, sub, accent, line; };
+using Pal = wk::Pal;
+// Colours of a widget: light or dark like the system, or the style of Customize (iconstyle.h).
 Pal Palette(bool dim) {
     Pal p;
-    bool dark = g.dark;
-    p.bg = dark ? Rgba(0.11f, 0.11f, 0.12f, dim ? 0.42f : 0.78f) : Rgba(1, 1, 1, dim ? 0.38f : 0.80f);
-    p.fg = dim ? Rgba(1, 1, 1, 0.92f) : (dark ? Rgba(1, 1, 1, 0.95f) : Rgba(0, 0, 0, 0.88f));
-    p.sub = dim ? Rgba(1, 1, 1, 0.62f) : (dark ? Rgba(1, 1, 1, 0.55f) : Rgba(0, 0, 0, 0.50f));
-    p.accent = dim ? Rgba(1, 1, 1, 0.92f) : Hex(0xFF3B30);
-    p.line = dim ? Rgba(1, 1, 1, 0.45f) : (dark ? Rgba(1, 1, 1, 0.18f) : Rgba(0, 0, 0, 0.12f));
+    p.dim = dim;
+    int sk = style::Kind_();
+    bool dark = g.dark || sk == style::kDark;
+    bool white = dim || sk == style::kClear || sk == style::kTinted;   // white text on glass
+    p.bg = dark ? Rgba(0.11f, 0.11f, 0.12f, dim ? 0.42f : 0.80f) : Rgba(1, 1, 1, dim ? 0.38f : 0.80f);
+    if (sk == style::kClear) p.bg = Rgba(1, 1, 1, dim ? 0.06f : 0.14f);
+    if (sk == style::kTinted) p.bg = style::HueColor(0.55f + 0.35f * style::Strength(), 0.30f + 0.15f * style::Strength(), dim ? 0.45f : 0.82f);
+    p.fg = white || dark ? Rgba(1, 1, 1, 0.95f) : Rgba(0, 0, 0, 0.88f);
+    p.sub = white || dark ? Rgba(1, 1, 1, 0.62f) : Rgba(0, 0, 0, 0.50f);
+    p.accent = dim ? Rgba(1, 1, 1, 0.92f) : sk == style::kTinted ? style::HueColor(0.45f, 1.0f) : sk == style::kClear ? Rgba(1, 1, 1, 0.95f) : Hex(0xFF3B30);
+    p.line = white || dark ? Rgba(1, 1, 1, dim ? 0.40f : 0.20f) : Rgba(0, 0, 0, 0.12f);
     return p;
 }
 
@@ -406,7 +486,8 @@ void DrawSystem(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, bool
 void DrawWeather(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, bool dim) {
     float pad = S(16);
     std::wstring city = SettingS(L"weatherCity", L"");
-    if (g_cityEdit) {
+    if (g_cityEdit) { wk::DrawCityEdit(dc, r, p); return; }
+    if (false) {
         DrawText(dc, T(L"Ort für das Wetter:", L"Place for the weather:"), Font(S(12), Weight::Semibold), D2D1::RectF(r.left + pad, r.top + pad, r.right - pad, r.top + pad + S(16)), p.sub);
         D2D1_RECT_F fr = D2D1::RectF(r.left + pad, r.top + pad + S(24), r.right - pad, r.top + pad + S(52));
         dc->FillRoundedRectangle(D2D1::RoundedRect(fr, S(8), S(8)), Brush(dc, g.dark ? Rgba(1, 1, 1, 0.12f) : Rgba(0, 0, 0, 0.06f)));
@@ -464,6 +545,7 @@ void DrawWidget(ID2D1DeviceContext* dc, Widget& w, int idx, const D2D1_RECT_F& r
     case wMusic: DrawMusic(dc, r, p, dim); break;
     case wSystem: DrawSystem(dc, r, p, dim); break;
     case wWeather: DrawWeather(dc, r, p, dim); break;
+    default: if (w.type >= wk::kFirstExtra) wk::DrawExtra(dc, w.type, r, p); break;
     }
 }
 
@@ -472,10 +554,10 @@ class Gallery : public Layer {
 public:
     bool open = false;
     Spring appear;
-    int hover = -1;
+    int hover = -1, cat = 0, hoverCat = -1;
     struct Tile { int type; bool wide; D2D1_RECT_F r; };
     std::vector<Tile> tiles;
-    D2D1_RECT_F done{};
+    D2D1_RECT_F done{}, cats[wk::cCats]{};
     float m = 0;
 
     void init() {
@@ -483,22 +565,33 @@ public:
         appear.stiffness = 420; appear.damping = 32;
         shell.add(this);
     }
-    void layoutTiles() {
-        m = S(glassParams.shadowRadius) + S(10);
-        tiles.clear();
-        float tw = S(118), th = S(118), gap = S(14), xx = m + S(20), yy = m + S(46);
-        int types[] = {wClock, wCalendar, wWeather, wBattery, wSystem, wMusic, wNote};
-        for (int t : types) {
-            bool wide = t == wWeather || t == wSystem;
-            float ww = wide ? tw * 2 + gap : tw;
-            tiles.push_back({t, wide, D2D1::RectF(xx, yy, xx + ww, yy + th)});
+    // macOS widget gallery: categories on the left, the widgets of one category on the right.
+    // Places the tiles of one category; returns the bottom of the last row.
+    float placeTiles(int c, std::vector<Tile>& out, float W, float side) const {
+        float x0 = m + side + S(16), xx = x0, yy = m + S(62), th = S(124), gap = S(16), maxX = m + W - S(20);
+        for (auto& in : wk::Catalog()) {
+            if (in.cat != c) continue;
+            float ww = in.wide ? th * 2 + gap : th;
+            if (xx + ww > maxX + 0.5f) { xx = x0; yy += th + S(34); }
+            out.push_back({in.type, in.wide, D2D1::RectF(xx, yy, xx + ww, yy + th)});
             xx += ww + gap;
         }
-        float W = xx - gap + S(20) + m, H = yy + th + S(24) + m;
+        return yy + th + S(30);
+    }
+    void layoutTiles() {
+        m = S(glassParams.shadowRadius) + S(10);
+        float W = S(980), side = S(190);
+        // one height for all categories, so the panel does not jump when switching
+        float H = m + S(58) + wk::cCats * S(36) + S(16);
+        for (int c = 0; c < wk::cCats; ++c) { std::vector<Tile> tmp; H = std::max(H, placeTiles(c, tmp, W, side)); }
+        H -= m;
         RECT mon = g.monitor;
-        int Wi = (int)std::ceil(W), Hi = (int)std::ceil(H);
-        setBounds((mon.left + mon.right) / 2 - Wi / 2, mon.bottom - Si(110) - Hi + (int)m, Wi, Hi);
-        done = D2D1::RectF((float)w - m - S(20) - S(80), m + S(12), (float)w - m - S(20), m + S(36));
+        int Wi = (int)std::ceil(W + 2 * m), Hi = (int)std::ceil(H + 2 * m);
+        setBounds((mon.left + mon.right) / 2 - Wi / 2, std::max((int)mon.top + Si(30), (int)mon.bottom - Si(100) - Hi + (int)m), Wi, Hi);
+        for (int c = 0; c < wk::cCats; ++c) cats[c] = D2D1::RectF(m + S(14), m + S(58) + c * S(36), m + side - S(6), m + S(58) + c * S(36) + S(32));
+        done = D2D1::RectF(m + W - S(20) - S(80), m + S(16), m + W - S(20), m + S(42));
+        tiles.clear();
+        placeTiles(cat, tiles, W, side);
     }
     void toggle() {
         if (open) { close(); return; }
@@ -522,7 +615,7 @@ public:
         appear.step(dt);
         if (!open && appear.x < 0.02f && visible()) show(false);
     }
-    bool animating() const override { return !appear.settled(); }
+    bool animating() const override { return !appear.settled() || open; }
     float appearScale() const override { return 0.94f + 0.06f * std::clamp(appear.x, 0.0f, 1.0f); }
     D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w / 2, (float)h); }
     void glassShapes(std::vector<GlassShape>& out) override {
@@ -531,51 +624,72 @@ public:
         s.radius = S(26);
         s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.4f;
+        s.tintBoost = 0.45f;
         out.push_back(s);
     }
     void draw(ID2D1DeviceContext* dc) override {
         float a = std::clamp(appear.x, 0.0f, 1.0f);
         D2D1_COLOR_F fg = g.dark ? Rgba(1, 1, 1, 0.94f * a) : Rgba(0, 0, 0, 0.86f * a);
-        DrawText(dc, T(L"Widgets", L"Widgets"), Font(S(15), Weight::Bold), D2D1::RectF(m + S(20), m + S(12), (float)w - m, m + S(36)), fg);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(done, S(12), S(12)), Brush(dc, Accent(a)));
+        DrawText(dc, T(L"Widgets", L"Widgets"), Font(S(16), Weight::Bold), D2D1::RectF(m + S(22), m + S(16), (float)w - m, m + S(42)), fg);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(done, S(13), S(13)), Brush(dc, Accent(a)));
         DrawText(dc, T(L"Fertig", L"Done"), Font(S(12.5f), Weight::Semibold, true), done, Rgba(1, 1, 1, a));
+        for (int c = 0; c < wk::cCats; ++c) {
+            if (c == cat || c == hoverCat)
+                dc->FillRoundedRectangle(D2D1::RoundedRect(cats[c], S(9), S(9)), Brush(dc, c == cat ? Accent(0.9f * a) : (g.dark ? Rgba(1, 1, 1, 0.08f * a) : Rgba(0, 0, 0, 0.05f * a))));
+            int n = 0;
+            for (auto& in : wk::Catalog()) if (in.cat == c) ++n;
+            D2D1_RECT_F tr = D2D1::RectF(cats[c].left + S(12), cats[c].top, cats[c].right - S(10), cats[c].bottom);
+            DrawText(dc, wk::CatName(c), Font(S(13), c == cat ? Weight::Semibold : Weight::Regular), tr, c == cat ? Rgba(1, 1, 1, a) : fg);
+            DrawTextRight(dc, std::to_wstring(n), Font(S(11.5f)), tr, c == cat ? Rgba(1, 1, 1, 0.8f * a) : (g.dark ? Rgba(1, 1, 1, 0.45f * a) : Rgba(0, 0, 0, 0.4f * a)));
+        }
         for (size_t i = 0; i < tiles.size(); ++i) {
             auto& t = tiles[i];
-            Widget w{t.type, t.wide, 0, 0, L""};
-            // draw the real widget scaled into the tile
+            Widget wd{t.type, t.wide, 0, 0, L""};
             float sc = (t.r.bottom - t.r.top) / WS();
             D2D1_MATRIX_3X2_F old;
             dc->GetTransform(&old);
             dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(t.r.left, t.r.top) * old);
-            DrawWidget(dc, w, -1, D2D1::RectF(0, 0, WW(w), WS()), false);
+            DrawWidget(dc, wd, -1, D2D1::RectF(0, 0, WW(wd), WS()), false);
             dc->SetTransform(old);
+            for (auto& in : wk::Catalog())
+                if (in.type == t.type)
+                    DrawText(dc, T(in.de, in.en), Font(S(11.5f), Weight::Medium, true), D2D1::RectF(t.r.left - S(6), t.r.bottom + S(6), t.r.right + S(6), t.r.bottom + S(24)), fg, true);
             if ((int)i == hover) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(t.r, S(22) * sc, S(22) * sc), Brush(dc, Rgba(1, 1, 1, 0.18f)));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(t.r, S(22) * sc, S(22) * sc), Brush(dc, Rgba(1, 1, 1, 0.16f)));
                 float cx = t.r.left + S(10), cy = t.r.top + S(10);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), S(10), S(10)), Brush(dc, Hex(0x34C759)));
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), S(11), S(11)), Brush(dc, Hex(0x34C759)));
                 dc->DrawLine(D2D1::Point2F(cx - S(5), cy), D2D1::Point2F(cx + S(5), cy), Brush(dc, Rgba(1, 1, 1, 1)), S(2));
                 dc->DrawLine(D2D1::Point2F(cx, cy - S(5)), D2D1::Point2F(cx, cy + S(5)), Brush(dc, Rgba(1, 1, 1, 1)), S(2));
             }
         }
     }
     void onMouseMove(float mx, float my) override {
-        int hv = -1;
+        int hv = -1, hc = -1;
         for (size_t i = 0; i < tiles.size(); ++i)
             if (mx >= tiles[i].r.left && mx < tiles[i].r.right && my >= tiles[i].r.top && my < tiles[i].r.bottom) hv = (int)i;
-        if (hv != hover) { hover = hv; invalidate(); }
+        for (int c = 0; c < wk::cCats; ++c)
+            if (mx >= cats[c].left && mx < cats[c].right && my >= cats[c].top && my < cats[c].bottom) hc = c;
+        if (hv != hover || hc != hoverCat) { hover = hv; hoverCat = hc; invalidate(); }
     }
-    void onMouseLeave() override { hover = -1; invalidate(); }
+    void onMouseLeave() override { hover = -1; hoverCat = -1; invalidate(); }
     void onMouseDown(float mx, float my, int button) override {
         if (button != 0) return;
         if (mx >= done.left && mx < done.right && my >= done.top && my < done.bottom) { close(); return; }
+        for (int c = 0; c < wk::cCats; ++c)
+            if (mx >= cats[c].left && mx < cats[c].right && my >= cats[c].top && my < cats[c].bottom) {
+                cat = c;
+                hover = -1;
+                layoutTiles();
+                invalidate();
+                return;
+            }
         for (auto& t : tiles) {
             if (mx >= t.r.left && mx < t.r.right && my >= t.r.top && my < t.r.bottom) {
                 // a free place on the left side of the desktop
                 RECT wa{};
                 SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
                 Widget nw{t.type, t.wide, (float)wa.left + S(24), (float)wa.top + S(20), L""};
-                for (int tries = 0; tries < 40; ++tries) {
+                for (int tries = 0; tries < 60; ++tries) {
                     bool clash = false;
                     for (auto& o : g_w) {
                         D2D1_RECT_F a = RectOf(o, 0, 0), b = RectOf(nw, 0, 0);
@@ -583,11 +697,10 @@ public:
                     }
                     if (!clash) break;
                     nw.y += WS() + S(16);
-                    if (nw.y + WS() > wa.bottom) { nw.y = (float)wa.top + S(20); nw.x += WS() + S(16); }
+                    if (nw.y + WS() > wa.bottom) { nw.y = (float)wa.top + S(20); nw.x += S(354); }
                 }
                 g_w.push_back(nw);
                 Save();
-                if (t.type == wWeather && SettingS(L"weatherCity", L"").empty()) { g_cityEdit = true; g_cityField.text.clear(); }
                 macdesk::Refresh();
                 return;
             }
@@ -611,11 +724,42 @@ void CALLBACK Tick(HWND, UINT, UINT_PTR, DWORD) {
     bool dim = Dimmed();
     bool live = g_editNote >= 0 || g_cityEdit || dim != lastDim;
     lastDim = dim;
-    for (auto& w : g_w) if (w.type == wClock || w.type == wSystem || w.type == wMusic || w.type == wBattery) live = true;
+    std::vector<int> types;
+    for (auto& w : g_w) {
+        types.push_back(w.type);
+        if (w.type == wClock || w.type == wSystem || w.type == wMusic || w.type == wBattery || (w.type >= wk::kFirstExtra && wk::LiveExtra(w.type))) live = true;
+    }
+    wk::TickExtra(types);
     if (live) macdesk::Refresh();
 }
 
 } // namespace
+
+void WidgetsTestTick() { Tick(nullptr, 0, 0, 0); }
+void ShowDesktopWidgetsGallery();
+// Tests (headless): the gallery on one category, or every widget of a category on the desktop.
+void WidgetsTestCategory(int cat, bool place) {
+    Load();
+    if (!place) {
+        if (!g_gallery) ShowDesktopWidgetsGallery();
+        g_gallery->cat = std::clamp(cat, 0, (int)wk::cCats - 1);
+        g_gallery->layoutTiles();
+        g_gallery->invalidate();
+        return;
+    }
+    RECT wa{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    g_w.clear();
+    float x = (float)wa.left + S(24), y = (float)wa.top + S(20);
+    for (auto& in : wk::Catalog()) {
+        if (in.cat != cat) continue;
+        Widget w{in.type, in.wide, x, y, L""};
+        if (w.x + WW(w) > wa.right - S(220)) { x = (float)wa.left + S(24); y += WS() + S(20); w.x = x; w.y = y; }
+        g_w.push_back(w);
+        x += WW(w) + S(20);
+    }
+    macdesk::Refresh();
+}
 
 void ShowDesktopWidgetsGallery() {
     if (!macdesk::Active()) return;
@@ -674,6 +818,9 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
             if (sx > r.right - S(48) && sy < r.top + S(48)) media::Command(1);   // play/pause
         } else if (w.type == wCalendar) {
             ShellExecuteW(nullptr, L"open", L"outlookcal:", nullptr, nullptr, SW_SHOWNORMAL);
+        } else if (w.type >= wk::kFirstExtra) {
+            D2D1_RECT_F r = RectOf(w, 0, 0);
+            wk::ClickExtra(w.type, sx - r.left, sy - r.top, r);
         }
         return true;
     }
@@ -732,6 +879,7 @@ bool DesktopWidgetsMouse(int kind, float sx, float sy, int button) {
 
 // Typing into a note or the weather place (called by the desktop window).
 bool DesktopWidgetsKey(UINT vk) {
+    if (wk::KeyExtra(vk)) { macdesk::Refresh(); return true; }
     if (g_editNote >= 0) {
         if (vk == VK_ESCAPE) { g_w[g_editNote].text = g_noteEdit.text; g_editNote = -1; Save(); return true; }
         if (vk == VK_RETURN) { g_noteEdit.text += L"\n"; return true; }
@@ -753,11 +901,123 @@ bool DesktopWidgetsKey(UINT vk) {
     return false;
 }
 bool DesktopWidgetsChar(wchar_t c) {
+    if (wk::CharExtra(c)) { macdesk::Refresh(); return true; }
     if (g_editNote >= 0) return g_noteEdit.onChar(c);
     if (g_cityEdit) return g_cityField.onChar(c);
     return false;
 }
 
 void CloseWidgetsGallery() { if (g_gallery) g_gallery->close(); }
+
+
+// ---- shared with widgets2.cpp (widgetkit.h) ----
+namespace wk {
+
+const std::vector<Info>& Catalog() {
+    static const std::vector<Info> list = {
+        {wClock, L"Uhr", L"Clock", cTime, false}, {30 + 7, L"Weltuhr", L"World Clock", cTime, true}, {31 + 7, L"Digitaluhr", L"Digital Clock", cTime, false},
+        {32 + 7, L"Stoppuhr", L"Stopwatch", cTime, false}, {33 + 7, L"Timer", L"Timer", cTime, false}, {34 + 7, L"Countdown", L"Countdown", cTime, false},
+        {35 + 7, L"Kalenderwoche", L"Week Number", cTime, false}, {36 + 7, L"Jahresfortschritt", L"Year Progress", cTime, false},
+        {37 + 7, L"Tagesfortschritt", L"Day Progress", cTime, false}, {38 + 7, L"Mondphase", L"Moon Phase", cTime, false},
+        {wCalendar, L"Kalender", L"Calendar", cCalendar, false}, {39 + 7, L"Tag groß", L"Big Day", cCalendar, false},
+        {40 + 7, L"Woche", L"Week", cCalendar, true}, {41 + 7, L"Feiertage", L"Holidays", cCalendar, false},
+        {wWeather, L"Wetter", L"Weather", cWeather, true}, {0 + 7, L"Stündlich", L"Hourly", cWeather, true}, {1 + 7, L"5 Tage", L"5 Days", cWeather, true},
+        {2 + 7, L"UV-Index", L"UV Index", cWeather, false}, {3 + 7, L"Luftqualität", L"Air Quality", cWeather, false},
+        {4 + 7, L"Sonne", L"Sunrise & Sunset", cWeather, false}, {5 + 7, L"Wind", L"Wind", cWeather, false},
+        {wSystem, L"System", L"System", cSystem, true}, {wBattery, L"Batterie", L"Battery", cSystem, false},
+        {6 + 7, L"CPU-Verlauf", L"CPU History", cSystem, true}, {7 + 7, L"RAM-Verlauf", L"Memory History", cSystem, true},
+        {8 + 7, L"Laufwerke", L"Drives", cSystem, false}, {9 + 7, L"Netzwerk", L"Network", cSystem, false}, {10 + 7, L"WLAN", L"Wi-Fi", cSystem, false},
+        {11 + 7, L"IP-Adresse", L"IP Address", cSystem, false}, {12 + 7, L"Betriebszeit", L"Uptime", cSystem, false},
+        {13 + 7, L"Top-Apps", L"Top Apps", cSystem, false}, {14 + 7, L"Bildschirm", L"Display", cSystem, false}, {15 + 7, L"Windows", L"Windows", cSystem, false},
+        {16 + 7, L"Zuletzt geöffnet", L"Recent Files", cFiles, false}, {17 + 7, L"Neueste Downloads", L"Latest Downloads", cFiles, false},
+        {18 + 7, L"Bildschirmfotos", L"Screenshots", cFiles, false}, {19 + 7, L"Papierkorb", L"Trash", cFiles, false},
+        {20 + 7, L"Lieblingsordner", L"Favourite Folders", cFiles, false}, {21 + 7, L"Speicherplatz", L"Storage", cFiles, false},
+        {22 + 7, L"Favoriten", L"Favourites", cApps, false}, {23 + 7, L"Zuletzt benutzt", L"Recent Apps", cApps, false},
+        {24 + 7, L"Kurzbefehle", L"Shortcuts", cApps, false}, {25 + 7, L"Schalter", L"Switches", cApps, false}, {26 + 7, L"Quasar fragen", L"Ask Quasar", cApps, false},
+        {wNote, L"Notiz", L"Note", cProductivity, false}, {27 + 7, L"Erinnerungen", L"Reminders", cProductivity, false},
+        {28 + 7, L"Pomodoro", L"Pomodoro", cProductivity, false}, {29 + 7, L"Zähler", L"Counter", cProductivity, false},
+        {42 + 7, L"Gewohnheiten", L"Habits", cProductivity, false}, {43 + 7, L"Wasser", L"Water", cProductivity, false}, {44 + 7, L"Zitat des Tages", L"Quote of the Day", cProductivity, true},
+        {wMusic, L"Musik", L"Music", cMedia, false}, {45 + 7, L"Lautstärke", L"Volume", cMedia, false}, {46 + 7, L"Fotos", L"Photos", cMedia, false},
+        {47 + 7, L"Musik groß", L"Music Large", cMedia, true}, {48 + 7, L"Audioausgabe", L"Sound Output", cMedia, false}, {49 + 7, L"Mikrofon", L"Microphone", cMedia, false},
+    };
+    return list;
+}
+
+std::wstring CatName(int c) {
+    switch (c) {
+    case cTime: return T(L"Uhr", L"Clock");
+    case cCalendar: return T(L"Kalender", L"Calendar");
+    case cWeather: return T(L"Wetter", L"Weather");
+    case cSystem: return T(L"System", L"System");
+    case cFiles: return T(L"Dateien", L"Files");
+    case cApps: return T(L"Apps", L"Apps");
+    case cProductivity: return T(L"Produktivität", L"Productivity");
+    default: return T(L"Medien", L"Media");
+    }
+}
+
+void Ring(ID2D1DeviceContext* dc, float cx, float cy, float rad, float frac, D2D1_COLOR_F c, D2D1_COLOR_F track, float wdt) {
+    q::Ring(dc, cx, cy, rad, frac, c, track, wdt);
+}
+void Refresh() { macdesk::Refresh(); }
+const Weather& WeatherNow() { FetchWeather(false); return g_weather; }
+bool CityEditing() { return g_cityEdit; }
+void StartCityEdit() { g_cityEdit = true; g_cityField.text = SettingS(L"weatherCity", L""); }
+std::wstring WeatherText(int code) { return q::WeatherText(code); }
+
+void DrawCityEdit(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p) {
+    float pad = S(16);
+    DrawText(dc, T(L"Ort für das Wetter:", L"Place for the weather:"), Font(S(12), Weight::Semibold), D2D1::RectF(r.left + pad, r.top + pad, r.right - pad, r.top + pad + S(16)), p.sub);
+    D2D1_RECT_F fr = D2D1::RectF(r.left + pad, r.top + pad + S(24), r.right - pad, r.top + pad + S(52));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(fr, S(8), S(8)), Brush(dc, Rgba(1, 1, 1, 0.14f)));
+    DrawText(dc, g_cityField.text + (g_cityField.caretOn ? L"|" : L""), Font(S(14)), D2D1::RectF(fr.left + S(10), fr.top, fr.right - S(10), fr.bottom), p.fg, true);
+    AiDrawWrapped(dc, T(L"Enter speichert. Gesendet wird nur dieser Ort (Open-Meteo).", L"Enter saves. Only this place is sent (Open-Meteo)."),
+                  AiWrapFont(S(10.5f)), D2D1::RectF(r.left + pad, fr.bottom + S(8), r.right - pad, r.bottom - S(6)), p.sub);
+}
+
+// Sun, cloud, rain, snow or lightning as simple shapes.
+void DrawWeatherGlyph(ID2D1DeviceContext* dc, float cx, float cy, float s, int code, const Pal& p) {
+    D2D1_COLOR_F sun = p.dim ? p.fg : Hex(0xFFCC00), cloud = p.dim ? p.fg : Rgba(1, 1, 1, 0.95f), drop = p.dim ? p.fg : Hex(0x5AC8FA);
+    bool clear = code == 0, partly = code == 1 || code == 2;
+    if (clear || partly) {
+        float sx = partly ? cx - s * 0.18f : cx, sy = partly ? cy - s * 0.15f : cy, sr = s * (partly ? 0.22f : 0.28f);
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy), sr, sr), Brush(dc, sun));
+        if (clear)
+            for (int i = 0; i < 8; ++i) {
+                float a = i * 3.14159265f / 4;
+                dc->DrawLine(D2D1::Point2F(sx + cosf(a) * sr * 1.35f, sy + sinf(a) * sr * 1.35f), D2D1::Point2F(sx + cosf(a) * sr * 1.75f, sy + sinf(a) * sr * 1.75f), Brush(dc, sun), s * 0.06f);
+            }
+        if (clear) return;
+    }
+    // cloud
+    float k = s * 0.5f, by = cy + s * 0.08f;
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - k * 0.35f, by), k * 0.38f, k * 0.32f), Brush(dc, cloud));
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + k * 0.05f, by - k * 0.22f), k * 0.45f, k * 0.42f), Brush(dc, cloud));
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + k * 0.45f, by), k * 0.36f, k * 0.30f), Brush(dc, cloud));
+    dc->FillRectangle(D2D1::RectF(cx - k * 0.35f, by, cx + k * 0.45f, by + k * 0.30f), Brush(dc, cloud));
+    bool rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82), snow = (code >= 71 && code <= 77) || code == 85 || code == 86, storm = code >= 95;
+    for (int i = 0; i < 3; ++i) {
+        float x = cx - k * 0.3f + i * k * 0.32f, y = by + k * 0.48f;
+        if (rain) dc->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x - k * 0.08f, y + k * 0.26f), Brush(dc, drop), s * 0.06f);
+        if (snow) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y + k * 0.12f), s * 0.04f, s * 0.04f), Brush(dc, cloud));
+    }
+    if (storm) {
+        ComPtr<ID2D1PathGeometry> g2;
+        gfx.d2d->CreatePathGeometry(&g2);
+        ComPtr<ID2D1GeometrySink> sk;
+        g2->Open(&sk);
+        sk->BeginFigure(D2D1::Point2F(cx + k * 0.05f, by + k * 0.35f), D2D1_FIGURE_BEGIN_FILLED);
+        sk->AddLine(D2D1::Point2F(cx - k * 0.15f, by + k * 0.75f));
+        sk->AddLine(D2D1::Point2F(cx + k * 0.02f, by + k * 0.72f));
+        sk->AddLine(D2D1::Point2F(cx - k * 0.08f, by + k * 1.05f));
+        sk->AddLine(D2D1::Point2F(cx + k * 0.22f, by + k * 0.6f));
+        sk->AddLine(D2D1::Point2F(cx + k * 0.05f, by + k * 0.62f));
+        sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sk->Close();
+        dc->FillGeometry(g2.Get(), Brush(dc, p.dim ? p.fg : Hex(0xFFCC00)));
+    }
+}
+
+} // namespace wk
 
 } // namespace q

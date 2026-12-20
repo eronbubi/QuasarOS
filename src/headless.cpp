@@ -35,7 +35,9 @@
 #include "aisetup.h"
 #include "winarrange.h"
 #include "switcher.h"
-namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); namespace macdesk { void Start(); } }
+#include "iconstyle.h"
+#include "widgetkit.h"
+namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); namespace macdesk { void Start(); } }
 #include <sstream>
 
 namespace q {
@@ -184,8 +186,16 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
             SaveUiSoundWav(UiSound::Poof, outDir + L"\\poof.wav");
         }
         else if (op == L"macdesk") macdesk::Start();
+        else if (op == L"iconstyle") { int k = 0, hue = 200; ws >> k >> hue; SetSettingI(L"iconStyle", k); SetSettingI(L"iconHue", hue); style::Reload(); }
+        else if (op == L"customize") style::ShowCustomize();
         else if (op == L"macdesk-stacks") { SetSettingI(L"deskStacks", 1); macdesk::Start(); }
         else if (op == L"widgets") ShowDesktopWidgetsGallery();
+        else if (op == L"widgets-tick") { int n = 1; ws >> n; for (int i = 0; i < n; ++i) { WidgetsTestTick(); double e = NowSeconds() + 1; while (NowSeconds() < e) Frames(1); } }
+        else if (op == L"wclick") { int t = 0; float x = 0, y = 0, w = 158; ws >> t >> x >> y >> w; wk::ClickExtra(t, S(x), S(y), D2D1::RectF(0, 0, S(w), S(158))); }
+        else if (op == L"wkey") { int vk = 0; ws >> vk; wk::KeyExtra((UINT)vk); }
+        else if (op == L"wtype") { for (wchar_t c : rest()) wk::CharExtra(c); }
+        else if (op == L"widgets-cat") { int c = 0; ws >> c; WidgetsTestCategory(c, false); }
+        else if (op == L"widgets-place") { int c = 0; ws >> c; WidgetsTestCategory(c, true); }
         else if (op == L"stack") ShowDownloadsStack(g.monitor.right - Si(420), dock->y + (int)dock->barRect().top);
         else if (op == L"nc") {   // Notification Center with three made-up notifications
             IslandNotify(L"Mail", L"Lisa Weber", L"Hast du die Unterlagen für morgen schon angeschaut?", L"C:\\Windows\\explorer.exe");
@@ -199,6 +209,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"key") { int vk = 0; ws >> vk; if (Layer* l = Newest()) { l->onKey((UINT)vk, true); l->onKey((UINT)vk, false); } }
         else if (op == L"control") ToggleControlCenter(g.monitor.right - Si(60));
         else if (op == L"settings") OpenSettings(rest());
+        else if (op == L"setting") { std::wstring k; ws >> k; std::wstring v = rest(); while (!v.empty() && v[0] == L' ') v.erase(0, 1); SetSettingS(k.c_str(), v); }
         else if (op == L"fx") { std::wstring kind; float p = 0.5f; ws >> kind >> p; fx::DebugFrame(kind, p); }
         else if (op == L"update") HeadlessUpdateCard();
         else if (op == L"aisetup") HeadlessAiSetupCard();

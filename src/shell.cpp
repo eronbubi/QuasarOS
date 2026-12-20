@@ -35,6 +35,7 @@ void SpotlightOnGlobalClick(POINT p);
 void ControlCenterOnGlobalClick(POINT p);
 void NotificationCenterOnGlobalClick(POINT p);
 void StackOnGlobalClick(POINT p);
+namespace style { void CustomizeOnGlobalClick(POINT p); void AutoTick(); }
 void AreaShotStart();
 void ExplorerRedirectOnShow(HWND h);
 void SaveBootCache();
@@ -602,6 +603,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
     case WM_TIMER:
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
+            style::AutoTick();
             CheckDisplayScale();
             if (capture.masked()) capture.loadWallpaper();   // reloads only when it changed
             // Live-reload the glass look when the settings window saves it.
@@ -697,6 +699,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         ControlCenterOnGlobalClick(p);
         NotificationCenterOnGlobalClick(p);
         StackOnGlobalClick(p);
+        style::CustomizeOnGlobalClick(p);
         IslandOnGlobalClick(p);
         AiOnGlobalClick(p);
         return true;
@@ -708,6 +711,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         ControlCenterOnGlobalClick(p);
         NotificationCenterOnGlobalClick(p);
         StackOnGlobalClick(p);
+        style::CustomizeOnGlobalClick(p);
         DesktopMenuAt(p);
         return true;
     }

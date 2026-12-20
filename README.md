@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.2.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.3.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -39,6 +39,13 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 2.3
+
+| | |
+|---|---|
+| **Anpassen wie in iOS 26** | Rechtsklick auf den Schreibtisch → „Anpassen …“ (oder Einstellungen → Erscheinungsbild): Symbole und Widgets in **Standard**, **Dunkel**, **Klar** (durchsichtiges Glas) oder **Getönt** (farbiges Glas) mit Regenbogen-Regler für die Farbe und Regler für die Stärke, dazu Hell, Dunkel oder Auto (dunkel von 19 bis 7 Uhr). Gilt für Dock, Apps-Raster, Spotlight, App-Umschalter, Schreibtisch-Ordner und alle Widgets. Windows-Apps liefern nur ein Bild pro Symbol, darum werden die Varianten Dunkel, Klar und Getönt aus diesem Bild berechnet. |
+| **50 neue Widgets** | 57 Widgets in acht Gruppen, die Galerie zeigt sie nach Gruppen. **Uhr:** Weltuhr, Digitaluhr, Stoppuhr, Timer, Countdown, Kalenderwoche, Jahres- und Tagesfortschritt, Mondphase. **Kalender:** Tag groß, Woche, Schweizer Feiertage. **Wetter:** stündlich, 5 Tage, UV-Index, Luftqualität, Sonnenauf- und -untergang, Wind. **System:** Prozessor- und RAM-Verlauf, Laufwerke, Netzwerk-Tempo, WLAN, IP-Adresse, Betriebszeit, Top-Apps, Bildschirm, Windows-Version. **Dateien:** zuletzt geöffnet, neueste Downloads, Bildschirmfotos, Papierkorb, Lieblingsordner, Speicherplatz. **Apps:** Favoriten aus dem Dock, zuletzt benutzt, Kurzbefehle, Schalter, Quasar fragen. **Produktivität:** Erinnerungen, Pomodoro, Zähler, Gewohnheiten, Wasser, Zitat des Tages. **Medien:** Lautstärke, Fotos, Musik groß, Audioausgabe, Mikrofon. |
 
 ## Neu in 2.2
 
@@ -444,6 +451,10 @@ sich in `settings.ini` mit `whisperDir=` eintragen.
 * **Mac-Schreibtisch**: Die Symbole von Windows sind währenddessen ausgeblendet und kommen beim Beenden (auch
   nach einem Absturz) zurück. Positionen merkt sich QuasarOS pro Name in `desk-positions.ini`, die Widgets in
   `widgets.ini` im Datenordner.
+* **Symbol-Stile**: Dunkel, Klar und Getönt sind aus dem einen Bild jeder Windows-App berechnet, nicht von den
+  Entwicklern gezeichnet wie bei iOS; Apps mit hellem Symbol auf eigener Platte wirken darum flacher.
+* **Widget-Daten**: Erinnerungen, Zähler, Gewohnheiten, Wasser und Countdown liegen in `widgets-data.ini` im
+  Datenordner. Die Zitate des Tages sind kurze Sätze gemeinfreier Autoren und nur auf Deutsch und Englisch.
 * Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
   Compositor.
 

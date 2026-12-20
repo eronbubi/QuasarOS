@@ -12,6 +12,7 @@
 #include "windowfx.h"
 #include "ai.h"
 #include "system.h"
+#include "iconstyle.h"
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -104,13 +105,19 @@ void DrawMacFolder(ID2D1DeviceContext* dc, const D2D1_RECT_F& box) {
     float w = box.right - box.left, h = (box.bottom - box.top) * 0.80f;
     float l = box.left, t = box.top + (box.bottom - box.top - h) / 2 + S(2), r = box.right, b = t + h;
     float rad = w * 0.07f;
+    // colours of the style (Customize): blue, graphite, glass or the chosen hue
+    int sk = style::Kind_();
+    D2D1_COLOR_F back = Hex(0x3E95DE), top = Hex(0x92CFF7), bottom = Hex(0x5FB0EE);
+    if (sk == style::kDark) { back = Hex(0x3A3A3E); top = Hex(0x5A5A60); bottom = Hex(0x46464B); }
+    else if (sk == style::kClear) { back = Rgba(1, 1, 1, 0.30f); top = Rgba(1, 1, 1, 0.48f); bottom = Rgba(1, 1, 1, 0.30f); }
+    else if (sk == style::kTinted) { back = style::HueColor(0.75f, 0.62f); top = style::HueColor(0.45f, 0.95f); bottom = style::HueColor(0.6f, 0.82f); }
     // back and tab
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t, l + w * 0.42f, t + h * 0.3f), rad, rad), Brush(dc, Hex(0x3E95DE)));
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t + h * 0.10f, r - w * 0.02f, b), rad, rad), Brush(dc, Hex(0x3E95DE)));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t, l + w * 0.42f, t + h * 0.3f), rad, rad), Brush(dc, back));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l + w * 0.02f, t + h * 0.10f, r - w * 0.02f, b), rad, rad), Brush(dc, back));
     // front with a soft gradient
     D2D1_RECT_F fr = D2D1::RectF(l, t + h * 0.22f, r, b);
     ComPtr<ID2D1GradientStopCollection> gs;
-    D2D1_GRADIENT_STOP st[2] = {{0, Hex(0x92CFF7)}, {1, Hex(0x5FB0EE)}};
+    D2D1_GRADIENT_STOP st[2] = {{0, top}, {1, bottom}};
     dc->CreateGradientStopCollection(st, 2, &gs);
     ComPtr<ID2D1LinearGradientBrush> gb;
     if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, fr.top), D2D1::Point2F(0, fr.bottom)), gs.Get(), &gb);
@@ -697,6 +704,7 @@ public:
             m.push_back(MenuItem::Sep());
             m.push_back(act(T(L"Hintergrundbild ändern …", L"Change Wallpaper…"), [] { OpenSettings(L"wallpaper"); }));
             m.push_back(act(T(L"Widgets bearbeiten …", L"Edit Widgets…"), [] { ShowDesktopWidgetsGallery(); }));
+            m.push_back(act(T(L"Anpassen …", L"Customize…"), [] { style::ShowCustomize(); }));
             m.push_back(MenuItem::Sep());
             MenuItem st = act(T(L"Stapel verwenden", L"Use Stacks"), [this] { setStacks(!stacks); });
             st.checked = stacks;
