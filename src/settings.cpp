@@ -8,6 +8,7 @@
 #include "system.h"
 #include "update.h"
 #include "ai.h"
+#include "ear.h"
 #include "voice.h"
 #include "aisetup.h"
 
@@ -409,6 +410,11 @@ public:
                                       T(L"Eine neue Version zeigt QuasarOS oben rechts an.", L"QuasarOS shows a new version at the top right.")));
             upd.rows.push_back(button(T(L"Nach Updates suchen", L"Check for Updates"), T(L"Jetzt suchen", L"Check Now"), [] { CheckForUpdates(true); }));
             p.sections.push_back(upd);
+            SSection snd{T(L"Ton", L"Sound")};
+            snd.rows.push_back(toggle(T(L"Toneffekte der Oberfläche", L"Play user interface sound effects"), L"uiSounds", 1,
+                                      T(L"Ein leises Klicken bei der Lautstärke, ein Auslöser beim Bildschirmfoto und ein Puff im Dock.",
+                                        L"A soft click for the volume, a shutter for screenshots and a poof in the Dock.")));
+            p.sections.push_back(snd);
             SSection more;
             more.rows.push_back(button(T(L"Windows-Einstellungen", L"Windows Settings"), T(L"Öffnen …", L"Open…"), [] { apps::Open(L"ms-settings:"); }));
             SRow quit = button(T(L"QuasarOS beenden", L"Quit QuasarOS"), T(L"Beenden", L"Quit"), [] { QuitQuasar(); },
@@ -449,6 +455,16 @@ public:
             w.rows.push_back(toggle(T(L"Mac-Titelleisten und Ampeln", L"Mac title bars and traffic lights"), L"titlebars", 1,
                                     T(L"Ersetzt – □ × durch Rot, Gelb und Grün, auch in Explorer, Chrome und Co.",
                                       L"Replaces – □ × with red, yellow and green, also in Explorer, Chrome and others.")));
+            {
+                SRow green = toggle(T(L"Grüner Knopf: Vollbild", L"Green button: full screen"), L"greenFullScreen", 1,
+                                    T(L"Wie am Mac; Dock und Menüleiste erscheinen am Bildschirmrand. Mit Alt-Klick vergrößert er wie unter Windows. Bleibt der Zeiger auf dem Knopf, erscheint das Menü zum Anordnen.",
+                                      L"Like on the Mac; the Dock and menu bar appear at the screen edge. Alt-click maximises like Windows. Resting the pointer on it shows the arrange menu."));
+                green.enabled = [this] { return geti(L"titlebars", 1) != 0; };
+                w.rows.push_back(green);
+            }
+            w.rows.push_back(toggle(T(L"Mac-App-Umschalter", L"Mac app switcher"), L"macAltTab", 1,
+                                    T(L"Alt + Tab zeigt die Apps als Symbole; Alt + ^ wechselt zwischen den Fenstern einer App.",
+                                      L"Alt + Tab shows the apps as icons; Alt + ` switches between the windows of an app.")));
             w.rows.push_back(toggle(T(L"Mac-Mauszeiger", L"Mac pointers"), L"cursors", 1));
             w.rows.push_back(toggle(T(L"In Bildschirmfotos und Aufnahmen zeigen", L"Show in screenshots and recordings"), L"captureVisible", 1,
                                     T(L"QuasarOS erscheint in OBS, Snipping Tool und beim Bildschirm teilen.",
@@ -476,6 +492,11 @@ public:
             l.rows.push_back(slider(T(L"Lichtwinkel", L"Light angle"), &gp.lightAngle, -180, 180, L"%.0f°"));
             l.rows.push_back(slider(T(L"Verschmelzen", L"Morph radius"), &gp.smooth, 0, 40, L"%.0f"));
             p.sections.push_back(l);
+            SSection lv{T(L"Hintergrund", L"Background")};
+            lv.rows.push_back(toggle(T(L"Fenster hinter dem Glas zeigen", L"Show windows behind the glass"), L"glassLive", 1,
+                                     T(L"Dock, Menüleiste und Menüs zeigen live, was dahinter liegt, auch Fenster. Aus: nur das Hintergrundbild, etwas weniger Grafikleistung.",
+                                       L"The Dock, menu bar and menus show live what is behind them, windows included. Off: only the wallpaper, a little less graphics load.")));
+            p.sections.push_back(lv);
             SSection r;
             r.rows.push_back(button(T(L"Glas-Einstellungen", L"Glass settings"), T(L"Standard wiederherstellen", L"Restore Defaults"), [] {
                 glassParams = GlassParams();
@@ -545,7 +566,21 @@ public:
                                     T(L"Genie beim Minimieren ins Dock, Zoom beim Öffnen, Schreibtisch zeigen mit Win+D.",
                                       L"Genie when minimising into the Dock, zoom when opening, Show Desktop with Win+D.")));
             k.rows.push_back(toggle(T(L"Anzeige für geöffnete Apps einblenden", L"Show indicators for open applications"), L"dockDots", 1));
+            k.rows.push_back(toggle(T(L"Downloads als Stapel", L"Show Downloads as a stack"), L"downloadsStack", 1,
+                                    T(L"Ein Klick auf Downloads zeigt die neuesten Dateien über dem Symbol.", L"A click on Downloads shows the newest files above the icon.")));
             p.sections.push_back(k);
+            SSection hc{T(L"Aktive Ecken", L"Hot Corners"), T(L"Bleibt der Zeiger kurz in einer Bildschirmecke, startet die gewählte Aktion. Nicht in Spielen und Vollbild-Videos.",
+                                                              L"When the pointer rests in a screen corner, the chosen action starts. Not in games and fullscreen videos.")};
+            {
+                const wchar_t* keys[4] = {L"corner.tl", L"corner.tr", L"corner.bl", L"corner.br"};
+                std::wstring names[4] = {T(L"Oben links", L"Top left"), T(L"Oben rechts", L"Top right"), T(L"Unten links", L"Bottom left"), T(L"Unten rechts", L"Bottom right")};
+                for (int i = 0; i < 4; ++i) {
+                    const wchar_t* key = keys[i];
+                    int def = i == 3 ? 3 : 0;
+                    hc.rows.push_back(button(names[i], cornerName(geti(key, def)) + L"  \u2304", [this, key, def] { cornerMenu(key, def); }));
+                }
+            }
+            p.sections.push_back(hc);
             pages.push_back(p);
         }
         // Menu bar
@@ -556,6 +591,25 @@ public:
             c.rows.push_back(toggle(T(L"Datum anzeigen", L"Show date"), L"clockDate", 1));
             c.rows.push_back(toggle(T(L"Sekunden anzeigen", L"Display the time with seconds"), L"clockSeconds", 0));
             p.sections.push_back(c);
+            SSection ex{T(L"Symbole", L"Icons"), T(L"Ein Klick auf die Uhr öffnet die Mitteilungszentrale.", L"A click on the clock opens Notification Center.")};
+            ex.rows.push_back(toggle(T(L"Symbole von Apps", L"App icons"), L"menuExtras", 1,
+                                     T(L"Die Symbole aus dem Infobereich der Taskleiste, etwa Discord, Steam oder OneDrive. Zu viele landen hinter »",
+                                       L"The icons from the taskbar's notification area, such as Discord, Steam or OneDrive. Too many go behind »")));
+            p.sections.push_back(ex);
+            SSection bat{T(L"Batterie", L"Battery")};
+            bat.rows.push_back(toggle(T(L"Prozent anzeigen", L"Show percentage"), L"batteryPercent", 1));
+            {
+                SRow ps;
+                ps.kind = SRow::Choice;
+                ps.label = T(L"Stromsparmodus", L"Low Power Mode");
+                ps.sub = T(L"Weniger Bilder pro Sekunde für Animationen und Glas, damit die Batterie länger hält.",
+                           L"Fewer frames per second for animations and glass, so the battery lasts longer.");
+                ps.options = {T(L"Aus", L"Never"), T(L"Mit Batterie", L"On battery"), T(L"Immer", L"Always")};
+                ps.getI = [this] { return std::clamp(geti(L"powerSave", 1), 0, 2); };
+                ps.setI = [this](int i) { seti(L"powerSave", i); };
+                bat.rows.push_back(ps);
+            }
+            p.sections.push_back(bat);
             pages.push_back(p);
         }
         // ---- QuasarOS 2.0: Dynamic Island ----
@@ -649,6 +703,9 @@ public:
             sc(L"QuasarOS sofort beenden", L"Quit QuasarOS at once", T(L"Strg + Alt + Shift + Q", L"Ctrl + Alt + Shift + Q"));
             sc(L"Schreibwerkzeuge", L"Writing Tools", T(L"Strg + Alt + W", L"Ctrl + Alt + W"));
             sc(L"Quasar-Assistent", L"Quasar assistant", T(L"Strg zweimal drücken", L"Press Ctrl twice"));
+            sc(L"Mit Quasar sprechen", L"Talk to Quasar", T(L"Strg zweimal drücken und halten", L"Press Ctrl twice and hold"));
+            sc(L"App wechseln", L"Switch apps", L"Alt + Tab");
+            sc(L"Fenster einer App wechseln", L"Switch windows of an app", T(L"Alt + ^", L"Alt + `"));
             p.sections.push_back(s);
             SSection t;
             t.rows.push_back(toggle(T(L"Win-Taste öffnet Apps", L"Win key opens Apps"), L"winkey", 1));
@@ -723,6 +780,18 @@ public:
             setup.enabled = [] { return !VoiceAvailable(); };
             vo.rows.push_back(setup);
             p.sections.push_back(vo);
+            SSection sp{T(L"Spracheingabe", L"Speech input"), T(L"Whisper erkennt Deutsch, Englisch und viele weitere Sprachen auf diesem PC. Das Mikrofon ist nur an, während du sprichst.",
+                                                                L"Whisper recognises English, German and many other languages on this PC. The microphone is only on while you speak.")};
+            sp.rows.push_back(info(T(L"Status", L"Status"), [] {
+                return std::wstring(ear::Available() ? T(L"Bereit", L"Ready") : T(L"Nicht eingerichtet", L"Not set up"));
+            }));
+            {
+                SRow set = button(T(L"Spracheingabe einrichten", L"Set up speech input"), T(L"Einrichten", L"Set up"), [] { AiSetupStart(); },
+                                  T(L"Lädt whisper.cpp und das Whisper-Modell, etwa 190 MB.", L"Downloads whisper.cpp and the Whisper model, about 190 MB."));
+                set.enabled = [] { return !ear::Available() && !AiSetupRunning(); };
+                sp.rows.push_back(set);
+            }
+            p.sections.push_back(sp);
             SSection k{T(L"Kurzbefehle", L"Shortcuts")};
             k.rows.push_back(info(T(L"Schreibwerkzeuge", L"Writing Tools"), [] { return std::wstring(T(L"Strg + Alt + W", L"Ctrl + Alt + W")); }));
             k.rows.push_back(toggle(T(L"Assistent: Strg zweimal drücken", L"Assistant: press Ctrl twice"), L"aiCtrlTwice", 1,
@@ -732,6 +801,35 @@ public:
             pages.push_back(p);
         }
         page = std::clamp(page, 0, (int)pages.size() - 1);
+    }
+
+    // Hot corners: one action per corner (shell.cpp, LoadCorners).
+    static std::wstring cornerName(int a) {
+        switch (a) {
+        case 1: return L"Mission Control";
+        case 2: return T(L"Apps", L"Apps");
+        case 3: return T(L"Schreibtisch", L"Desktop");
+        case 4: return L"Spotlight";
+        case 5: return T(L"Mitteilungszentrale", L"Notification Center");
+        case 6: return T(L"Bildschirm sperren", L"Lock Screen");
+        case 7: return T(L"Quasar-Assistent", L"Quasar assistant");
+        default: return L"–";
+        }
+    }
+    void cornerMenu(const wchar_t* key, int def) {
+        int cur = geti(key, def);
+        std::vector<MenuItem> items;
+        for (int a = 0; a <= 7; ++a) {
+            MenuItem it;
+            it.text = cornerName(a);
+            it.checked = cur == a;
+            std::wstring k = key;
+            it.action = [this, k, a] { seti(k.c_str(), a); rebuildPending = true; invalidate(); };
+            items.push_back(it);
+        }
+        POINT pt;
+        GetCursorPos(&pt);
+        menu.open(items, pt.x, pt.y);
     }
 
     // Voice kind: natural (Qwen3-TTS) or fast (Piper); only what is installed can be picked.

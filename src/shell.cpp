@@ -372,6 +372,8 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
     else if (key == L"macAltTab") keys::SetMacSwitcher(v != 0);
+    else if (key == L"glassLive") capture.setLive(v != 0);
+    else if (key == L"batteryPercent" || key == L"powerSave") { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"corner.", 0) == 0) LoadCorners();
     else if (key == L"menuExtras") {
         if (v && g_systemApplied) StartTray();

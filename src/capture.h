@@ -54,6 +54,8 @@ public:
     void setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> glass, std::vector<RECT> windows);
     // Live pictures of the windows behind the glass (wincap.h) are running.
     bool live() const { return underlay_; }
+    // Settings: live glass on or off (restarts the capture thread).
+    void setLive(bool on);
     // UI thread: the wallpaper as the desktop shows it (fill), for the fixed rects. Reloads only
     // when the file or the screen size changed.
     void loadWallpaper();

@@ -52,6 +52,14 @@ void Capture::stop() {
     dupl_.Reset();
 }
 
+void Capture::setLive(bool on) {
+    if (!th_.joinable() || on == wantLive_) return;
+    HWND n = notify_;
+    stop();
+    start(n);   // reads glassLive again
+    Log(L"capture: live glass %s", on ? L"on" : L"off");
+}
+
 // The live pictures behind the glass (wincap.h): which windows, and their new frames.
 void Capture::trackLive() {
     double now = NowSeconds();
