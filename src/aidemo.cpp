@@ -18,6 +18,7 @@
 //   assistant-open | assistant-close   opens / closes it like the orb in the menu bar
 //   ai-wait <seconds>           runs until every AI request is done (then a few frames)
 //   voice-render <file.wav>|<language>|<text>   Qwen3-TTS into a file (nothing is played)
+//   voice-play <file.wav>                       plays a WAV through the normal voice playback
 // Spotlight: "spotlight; type <question>; key 9; ai-wait 30; shot s.png" (Tab asks Quasar).
 #include "ai.h"
 #include "shell.h"
@@ -204,7 +205,7 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
 // ---- Offscreen test script commands (--headless) -------------------------------------------------
 
 bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails) {
-    static const wchar_t* ops[] = {L"writing", L"writing-run", L"assistant", L"assistant-open", L"assistant-close", L"ai-wait", L"voice-render"};
+    static const wchar_t* ops[] = {L"writing", L"writing-run", L"assistant", L"assistant-open", L"assistant-close", L"ai-wait", L"voice-render", L"voice-play"};
     if (std::find_if(std::begin(ops), std::end(ops), [&](const wchar_t* o) { return op == o; }) == std::end(ops)) return false;
     g_aiDryRun = true;   // headless tests never open apps or change Windows settings
     RECT m = g.monitor;
@@ -232,6 +233,17 @@ bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fa
         }
         if (!good) ++fails;
         Log(L"headless: voice-render %s, %.2f s of audio after %.1f s (%s)", good ? L"ok" : L"FAILED", secs, NowSeconds() - t0, VoiceStatusText().c_str());
+    }
+    else if (op == L"voice-play") {
+        // voice-play <file.wav>: plays the file through the normal voice playback, waits until done.
+        VoicePlayFile(rest);
+        double t0 = NowSeconds();
+        while (NowSeconds() - t0 < 1 || (VoiceSpeaking() && NowSeconds() - t0 < 60)) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            Sleep(20);
+        }
+        Log(L"headless: voice-play done after %.1f s", NowSeconds() - t0);
     }
     else if (op == L"ai-wait") {
         double maxS = rest.empty() ? 30.0 : _wtof(rest.c_str());

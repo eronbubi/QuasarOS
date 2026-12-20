@@ -700,15 +700,26 @@ public:
             get.enabled = [] { AiStatus st = AiGetStatus(); return st.checked && !st.running; };
             mo.rows.push_back(get);
             p.sections.push_back(mo);
-            // Voice: Qwen3-TTS through a local Python worker (voice.h)
-            SSection vo{T(L"Stimme", L"Voice"), T(L"Liest die Antworten des Assistenten mit Qwen3-TTS vor, ganz auf diesem PC.",
-                                                  L"Reads the assistant's answers aloud with Qwen3-TTS, entirely on this PC.")};
+            // Voice: Qwen3-TTS (natural, graphics card) or Piper (fast, processor), local workers (voice.h)
+            SSection vo{T(L"Stimme", L"Voice"), T(L"Liest die Antworten des Assistenten vor, ganz auf diesem PC.",
+                                                  L"Reads the assistant's answers aloud, entirely on this PC.")};
             vo.rows.push_back(toggle(T(L"Antworten vorlesen", L"Speak answers"), L"aiVoice", 1));
             vo.rows.push_back(info(T(L"Status", L"Status"), [] { return VoiceStatusText(); }));
-            vo.rows.push_back(button(T(L"Stimme", L"Voice"), SettingS(L"voiceSpeaker", L"Ryan") + L" \u2026", [this] { voiceMenu(); }));
+            {
+                std::wstring e = VoiceEngine();
+                std::wstring name = e == L"piper" ? T(L"Schnell (Piper)", L"Fast (Piper)") : e == L"qwen" ? T(L"Natürlich (Qwen3-TTS)", L"Natural (Qwen3-TTS)") : T(L"Keine", L"None");
+                SRow eng = button(T(L"Art", L"Kind"), name + L" \u2026", [this] { voiceEngineMenu(); },
+                                  T(L"Natürlich klingt am besten und braucht die Grafikkarte; Schnell antwortet sofort und läuft auf dem Prozessor.",
+                                    L"Natural sounds best and needs the graphics card; Fast answers at once and runs on the processor."));
+                eng.enabled = [] { return VoiceNaturalAvailable() && VoiceFastAvailable(); };
+                vo.rows.push_back(eng);
+            }
+            SRow spk = button(T(L"Stimme", L"Voice"), SettingS(L"voiceSpeaker", L"Ryan") + L" \u2026", [this] { voiceMenu(); });
+            spk.enabled = [] { return VoiceEngine() == L"qwen"; };
+            vo.rows.push_back(spk);
             SRow setup = button(T(L"Einrichten", L"Set up"), T(L"Anleitung …", L"Guide…"), [] {
                 apps::Open(L"https://github.com/eronbubi/QuasarOS#stimme-voice");
-            }, T(L"Python mit dem Paket qwen-tts, etwa 4 GB Modell.", L"Python with the qwen-tts package, a model of about 4 GB."));
+            }, T(L"Oder oben „Alles einrichten“: richtet die passende Stimme für diesen PC ein.", L"Or \u201cSet up everything\u201d above: sets up the right voice for this PC."));
             setup.enabled = [] { return !VoiceAvailable(); };
             vo.rows.push_back(setup);
             p.sections.push_back(vo);
@@ -721,6 +732,26 @@ public:
             pages.push_back(p);
         }
         page = std::clamp(page, 0, (int)pages.size() - 1);
+    }
+
+    // Voice kind: natural (Qwen3-TTS) or fast (Piper); only what is installed can be picked.
+    void voiceEngineMenu() {
+        std::wstring cur = VoiceEngine();
+        std::vector<MenuItem> items;
+        auto add = [&](const wchar_t* label, const wchar_t* value, bool there) {
+            MenuItem it;
+            it.text = label;
+            it.checked = cur == value;
+            it.disabled = !there;
+            std::wstring v = value;
+            it.action = [this, v] { SetSettingS(L"voiceEngine", v); VoiceStop(); rebuildPending = true; invalidate(); };
+            items.push_back(it);
+        };
+        add(T(L"Natürlich (Qwen3-TTS)", L"Natural (Qwen3-TTS)"), L"qwen", VoiceNaturalAvailable());
+        add(T(L"Schnell (Piper)", L"Fast (Piper)"), L"piper", VoiceFastAvailable());
+        POINT pt;
+        GetCursorPos(&pt);
+        menu.open(items, pt.x, pt.y);
     }
 
     // Speaker picker of the Quasar Intelligence page (Qwen3-TTS CustomVoice speakers).

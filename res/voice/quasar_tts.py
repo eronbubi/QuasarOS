@@ -60,11 +60,16 @@ def main():
             lang = req.get("language") or "English"
             speaker = req.get("speaker") or "Ryan"
             instruct = req.get("instruct") or None
+            # The codec runs at about 12.5 frames per second. Capping the frames at a generous
+            # speaking time for the longest line stops runaway audio (the model sometimes keeps going).
+            longest = max(len(it["text"]) for it in items)
+            cap = int(13 * (longest / 7 + 3))
             wavs, sr = model.generate_custom_voice(
                 text=[it["text"] for it in items],
                 language=[lang] * n,
                 speaker=[speaker] * n,
                 instruct=[instruct] * n if instruct else None,
+                max_new_tokens=cap,
             )
             for it, wav in zip(items, wavs):
                 out = it["out"]

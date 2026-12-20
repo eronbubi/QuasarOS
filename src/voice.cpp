@@ -45,15 +45,72 @@ std::wstring VoicePython() {
     return L"";
 }
 
-bool VoiceAvailable() { return !VoicePython().empty() && !WorkerScript().empty(); }
+static bool QwenAvailable() { return !VoicePython().empty() && !WorkerScript().empty(); }
+
+// Piper (fast voice on the processor): piper.exe and voices\*.onnx in data\piper (setup) or next to the exe.
+static std::wstring PiperDir() {
+    std::wstring s = SettingS(L"piperDir");
+    for (const std::wstring& d : {s, g.dataDir + L"\\piper", g.exeDir + L"\\piper"})
+        if (!d.empty() && FileThere(d + L"\\piper.exe")) return d;
+    return L"";
+}
+
+// Language name (as AiDetectLanguage writes it) to the locale prefix of Piper voice files.
+static const wchar_t* PiperPrefix(const std::wstring& lang) {
+    static const std::pair<const wchar_t*, const wchar_t*> map[] = {
+        {L"English", L"en_"}, {L"German", L"de_"}, {L"French", L"fr_"}, {L"Spanish", L"es_"}, {L"Italian", L"it_"},
+        {L"Portuguese", L"pt_"}, {L"Russian", L"ru_"}, {L"Chinese", L"zh_"}, {L"Hindi", L"hi_"}, {L"Arabic", L"ar_"}};
+    for (auto& m : map) if (lang == m.first) return m.second;
+    return nullptr;
+}
+
+// The voice file for a language, or "" when none is installed.
+static std::wstring PiperVoice(const std::wstring& lang) {
+    std::wstring dir = PiperDir();
+    const wchar_t* pre = PiperPrefix(lang);
+    if (dir.empty() || !pre) return L"";
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"\\voices\\" + pre + L"*.onnx").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return L"";
+    std::wstring best = dir + L"\\voices\\" + fd.cFileName;
+    FindClose(h);
+    return best;
+}
+
+static bool PiperAvailable() { return !PiperVoice(L"German").empty() || !PiperVoice(L"English").empty(); }
+
+// "qwen" (natural, graphics card) or "piper" (fast, processor). The setting wins when that engine is there.
+static std::wstring Engine() {
+    std::wstring e = SettingS(L"voiceEngine");
+    if (e == L"piper" && PiperAvailable()) return L"piper";
+    if (e == L"qwen" && QwenAvailable()) return L"qwen";
+    return QwenAvailable() ? L"qwen" : PiperAvailable() ? L"piper" : L"";
+}
+
+bool VoiceAvailable() { return QwenAvailable() || PiperAvailable(); }
+bool VoiceFastAvailable() { return PiperAvailable(); }
+bool VoiceNaturalAvailable() { return QwenAvailable(); }
+std::wstring VoiceEngine() { return Engine(); }
 
 // Qwen3-TTS knows these languages (names as AiDetectLanguage writes them).
-static bool Supported(const std::wstring& lang) {
+static bool QwenSpeaks(const std::wstring& lang) {
     for (const wchar_t* l : {L"English", L"German", L"Chinese", L"Japanese", L"Korean", L"Russian", L"French",
                              L"Spanish", L"Italian", L"Portuguese"})
         if (lang == l) return true;
     return false;
 }
+
+// Which worker speaks this language: the chosen engine, else the other one when it can.
+// "qwen", "piper:<voice file>" or "" (no voice for this language).
+static std::wstring KindFor(const std::wstring& lang) {
+    std::wstring e = Engine(), v = PiperVoice(lang);
+    bool qwen = QwenAvailable() && QwenSpeaks(lang);
+    if (e == L"piper") return !v.empty() ? L"piper:" + v : qwen ? L"qwen" : L"";
+    if (e == L"qwen") return qwen ? L"qwen" : !v.empty() ? L"piper:" + v : L"";
+    return L"";
+}
+
+static bool Supported(const std::wstring& lang) { return !KindFor(lang).empty(); }
 
 // ---- Worker process ---------------------------------------------------------------------------
 enum class WState { Off, Starting, Ready, Failed };
@@ -75,6 +132,8 @@ static std::vector<Item> g_external;       // render-to-file items
 static std::vector<std::string> g_unsent;  // requests waiting for the worker to be ready
 static double g_lastUse = 0;
 static UINT_PTR g_timer = 0;
+static std::wstring g_workerKind;          // "qwen" or "piper:<voice file>" of the running worker
+static int g_gen = 0;                      // counts worker starts; messages of an old worker are ignored
 
 // Playback
 static std::vector<uint8_t> g_wav;          // the WAV that plays now (must live while it plays)
@@ -133,6 +192,7 @@ static void WriteLine(const std::string& line) {
 }
 
 static void OnWorkerLine(const std::string& line);
+static bool LoadWav(const std::wstring& path, std::vector<uint8_t>& data, std::vector<float>& env, double& seconds);
 
 // now: kill the worker and wait for the reader (QuasarOS exits). Otherwise the worker only gets
 // its stdin closed and ends by itself; the reader thread notices and cleans up (no waiting on the
@@ -146,12 +206,15 @@ static void StopWorker(bool now) {
     g_state = WState::Off;
 }
 
-static bool StartWorker() {
-    std::wstring py = VoicePython(), script = WorkerScript();
-    if (py.empty() || script.empty()) {
+// Starts the worker: the Qwen3-TTS Python worker, or piper.exe for one voice ("piper:<file>").
+static bool StartWorker(const std::wstring& kind) {
+    bool piper = kind.rfind(L"piper:", 0) == 0;
+    std::wstring py = VoicePython(), script = WorkerScript(), voice = piper ? kind.substr(6) : L"", dir = PiperDir();
+    if (piper ? (dir.empty() || voice.empty()) : (py.empty() || script.empty())) {
         g_state = WState::Failed;
-        g_error = py.empty() ? T(L"Kein Python mit qwen-tts gefunden", L"No Python with qwen-tts found")
-                             : T(L"voice\\quasar_tts.py fehlt", L"voice\\quasar_tts.py is missing");
+        g_error = piper ? T(L"Piper oder die Stimme fehlt", L"Piper or the voice is missing")
+                 : py.empty() ? T(L"Kein Python mit qwen-tts gefunden", L"No Python with qwen-tts found")
+                              : T(L"voice\\quasar_tts.py fehlt", L"voice\\quasar_tts.py is missing");
         return false;
     }
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -171,18 +234,21 @@ static bool StartWorker() {
     env += std::wstring(L"PYTHONIOENCODING=utf-8") + L'\0';
     env += std::wstring(L"PYTHONUNBUFFERED=1") + L'\0';
     env += L'\0';
-    std::wstring cmd = L"\"" + py + L"\" -u \"" + script + L"\"";
+    std::wstring exe = piper ? dir + L"\\piper.exe" : py;
+    // Piper: lines of JSON in, the path of each finished WAV out; -q keeps the log quiet.
+    std::wstring cmd = piper ? L"\"" + exe + L"\" -q --json-input -m \"" + voice + L"\""
+                             : L"\"" + py + L"\" -u \"" + script + L"\"";
     STARTUPINFOW si{sizeof(si)};
-    // A hidden console instead of none: the packages start helpers through cmd.exe (a check for
-    // "sox"), which would open a visible console window of their own and take the focus.
+    // Qwen: a hidden console instead of none: the packages start helpers through cmd.exe (a check
+    // for "sox"), which would open a visible console window of their own and take the focus.
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     si.hStdInput = inR;
     si.hStdOutput = outW;
     si.hStdError = outW;   // errors end up as unparsed lines in the log
     PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessW(py.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT | BELOW_NORMAL_PRIORITY_CLASS,
-                             env.data(), nullptr, &si, &pi);
+    DWORD flags = (piper ? CREATE_NO_WINDOW : CREATE_NEW_CONSOLE) | CREATE_UNICODE_ENVIRONMENT | BELOW_NORMAL_PRIORITY_CLASS;
+    BOOL ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, flags, env.data(), piper ? dir.c_str() : nullptr, &si, &pi);
     CloseHandle(inR);
     CloseHandle(outW);
     if (!ok) {
@@ -204,10 +270,13 @@ static bool StartWorker() {
     CloseHandle(pi.hThread);
     g_proc = pi.hProcess;
     g_in = inW;
-    g_state = WState::Starting;
+    g_workerKind = kind;
+    int gen = ++g_gen;
+    // Piper prints nothing when its model is loaded; lines wait in the pipe until it reads them.
+    g_state = piper ? WState::Ready : WState::Starting;
     g_error.clear();
-    Log(L"voice: worker started (%s)", py.c_str());
-    g_reader = std::thread([outR] {
+    Log(L"voice: worker started (%s)", piper ? voice.c_str() : py.c_str());
+    g_reader = std::thread([outR, gen] {
         SetThreadDescription(GetCurrentThread(), L"QuasarOS voice");
         std::string buf;
         char chunk[4096];
@@ -219,11 +288,12 @@ static bool StartWorker() {
                 std::string line = buf.substr(0, e);
                 buf.erase(0, e + 1);
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (!line.empty()) PostToMain([line] { OnWorkerLine(line); });
+                if (!line.empty()) PostToMain([line, gen] { if (gen == g_gen) OnWorkerLine(line); });
             }
         }
         CloseHandle(outR);
-        PostToMain([] {
+        PostToMain([gen] {
+            if (gen != g_gen) return;   // replaced by a newer worker, which owns the handles now
             Log(L"voice: worker ended");
             if (g_state == WState::Starting && g_error.empty()) g_error = T(L"Sprachmodell startet nicht", L"Voice model does not start");
             if (g_state == WState::Starting) g_state = WState::Failed;
@@ -242,6 +312,14 @@ static bool StartWorker() {
 // One request for several sentences: the worker generates them together.
 static void Send(const std::vector<const Item*>& items, const std::wstring& language) {
     if (items.empty()) return;
+    if (g_workerKind.rfind(L"piper:", 0) == 0) {
+        for (auto* it : items) {
+            std::string l = "{\"text\": " + JsonStr(it->text) + ", \"output_file\": " + JsonStr(it->file) + "}";
+            if (g_state == WState::Ready) WriteLine(l);
+            else g_unsent.push_back(l);
+        }
+        return;
+    }
     std::wstring speaker = SettingS(L"voiceSpeaker", L"Ryan");
     std::string line = "{\"language\": " + JsonStr(language) + ", \"speaker\": " + JsonStr(speaker) + ", \"instruct\": " +
                        JsonStr(L"Calm, warm and clear, like a friendly assistant.") + ", \"items\": [";
@@ -253,12 +331,23 @@ static void Send(const std::vector<const Item*>& items, const std::wstring& lang
     else g_unsent.push_back(line);
 }
 
-static bool EnsureWorker() {
-    if ((g_state == WState::Ready || g_state == WState::Starting) && g_proc && WaitForSingleObject(g_proc, 0) == WAIT_TIMEOUT) return true;
+// The worker for this language: Qwen3-TTS speaks all its languages in one process; Piper loads one
+// voice per process, so another language restarts it (about a second).
+static bool EnsureWorker(const std::wstring& lang) {
+    if (Engine().empty()) { g_error = T(L"Keine Stimme eingerichtet", L"No voice set up"); return false; }
+    std::wstring kind = KindFor(lang);
+    if (kind.empty()) { g_error = T(L"Keine Stimme für diese Sprache", L"No voice for this language"); return false; }
+    bool alive = g_proc && WaitForSingleObject(g_proc, 0) == WAIT_TIMEOUT;
+    if ((g_state == WState::Ready || g_state == WState::Starting) && alive && kind == g_workerKind) return true;
+    if (alive && kind != g_workerKind) {
+        Log(L"voice: switching worker to %s", kind.c_str());
+        for (auto& it : g_queue) if (!it.ready) it.failed = true;   // lines of the old worker are dropped
+        StopWorker(true);
+    }
     if (g_proc && !g_in) return false;   // an idle worker is still ending; the next answer starts a new one
     if (g_reader.joinable()) g_reader.join();
     if (g_proc) { CloseHandle(g_proc); g_proc = nullptr; }
-    return StartWorker();
+    return StartWorker(kind);
 }
 
 // ---- WAV playback -------------------------------------------------------------------------------
@@ -323,7 +412,9 @@ static void PlayNext() {
     g_playLen = secs;
     g_playing = true;
     BOOL played = PlaySoundW((LPCWSTR)g_wav.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-    Log(L"voice: playing %.1f s%s", secs, played ? L"" : L" (PlaySound failed)");
+    float loud = 0;
+    for (float e : g_env) loud = std::max(loud, e);
+    Log(L"voice: playing %.1f s, loudness %.2f%s", secs, loud, played ? L"" : L" (PlaySound failed)");
 }
 
 static void Tick() {
@@ -347,7 +438,28 @@ static void Tick() {
 }
 
 static void OnWorkerLine(const std::string& line) {
-    if (line[0] != '{') { Log(L"voice: %s", Utf8ToWide(line.substr(0, 300)).c_str()); return; }
+    if (line[0] != '{') {
+        // Piper: the path of a finished WAV.
+        std::wstring path = Utf8ToWide(line);
+        auto same = [&](const std::wstring& f) { return !f.empty() && _wcsicmp(f.c_str(), path.c_str()) == 0; };
+        for (auto it = g_external.begin(); it != g_external.end(); ++it)
+            if (same(it->file)) {
+                std::vector<uint8_t> d; std::vector<float> env; double secs = 0;
+                bool ok = LoadWav(it->file, d, env, secs);
+                auto done = it->done;
+                g_external.erase(it);
+                if (done) done(ok, secs);
+                return;
+            }
+        for (auto& it : g_queue)
+            if (same(it.file)) { it.ready = true; EnsureTimer(); return; }
+        if (path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".wav") == 0 && path.find(L"\\voice\\") != std::wstring::npos) {
+            DeleteFileW(path.c_str());   // a line that was stopped
+            return;
+        }
+        Log(L"voice: %s", path.substr(0, 300).c_str());
+        return;
+    }
     if (JHas(line, "ready", "true")) {
         g_state = WState::Ready;
         Log(L"voice: ready (%s, %s)", Utf8ToWide(JText(line, "device")).c_str(), Utf8ToWide(JText(line, "model")).c_str());
@@ -388,11 +500,18 @@ static void OnWorkerLine(const std::string& line) {
 }
 
 // ---- Text --------------------------------------------------------------------------------------
-// Markdown marks, links and code are not read out.
+// Markdown marks, links, emojis and symbols are not read out (the voice model rambles on them).
+static bool Symbol(wchar_t c) {
+    return (c >= 0xD800 && c <= 0xDFFF) ||        // emojis and other characters outside the BMP
+           (c >= 0x2190 && c <= 0x2BFF) ||        // arrows, technical symbols, box drawing, dingbats
+           c == 0x200D || c == 0xFE0F || c == 0xFE0E || c == 0x20E3 || c == 0x00A9 || c == 0x00AE || c == 0x2122;
+}
+
 static std::wstring Speakable(const std::wstring& in) {
     std::wstring s;
     for (size_t i = 0; i < in.size(); ++i) {
         wchar_t c = in[i];
+        if (Symbol(c)) { s += L' '; continue; }
         if (c == L'*' || c == L'#' || c == L'`' || c == L'_' || c == L'|' || c == L'>' || c == L'[' || c == L']') continue;
         if ((in.compare(i, 7, L"http://") == 0 || in.compare(i, 8, L"https://") == 0)) {
             while (i < in.size() && !iswspace(in[i])) ++i;
@@ -430,10 +549,10 @@ static std::vector<std::wstring> Sentences(const std::wstring& t) {
 void VoiceSpeak(const std::wstring& text, const std::wstring& language) {
     if (!VoiceWanted() || g.headless) return;
     std::wstring lang = language.empty() ? L"English" : language;
-    if (!Supported(lang)) { Log(L"voice: %s is not spoken by Qwen3-TTS", lang.c_str()); return; }
+    if (!Supported(lang)) { Log(L"voice: no %s voice (%s)", lang.c_str(), Engine().c_str()); return; }
     std::wstring t = Speakable(text);
     if (t.empty()) return;
-    if (!EnsureWorker()) { Log(L"voice: not available (%s)", g_error.c_str()); return; }
+    if (!EnsureWorker(lang)) { Log(L"voice: not available (%s)", g_error.c_str()); return; }
     CreateDirectoryW((g.dataDir + L"\\voice").c_str(), nullptr);
     auto parts = Sentences(t);
     if (parts.size() > 10) parts.resize(10);   // long answers: the first sentences only
@@ -445,9 +564,12 @@ void VoiceSpeak(const std::wstring& text, const std::wstring& language) {
         it.file = g.dataDir + L"\\voice\\" + std::to_wstring(it.id) + L".wav";
         g_queue.push_back(it);
     }
+    // The first sentence goes alone so the first sound comes quickly; the rest is made as one
+    // batch while it plays (a batch is faster per sentence, but waits for its longest line).
     std::vector<const Item*> batch;
-    for (size_t i = first; i < g_queue.size(); ++i) batch.push_back(&g_queue[i]);
-    Send(batch, lang);
+    if (g_queue.size() > first) Send({&g_queue[first]}, lang);
+    for (size_t i = first + 1; i < g_queue.size(); ++i) batch.push_back(&g_queue[i]);
+    if (!batch.empty()) Send(batch, lang);
     g_lastUse = NowSeconds();
     EnsureTimer();
 }
@@ -462,9 +584,26 @@ void VoiceStop() {
 
 bool VoiceSpeaking() { return g_playing || !g_queue.empty(); }
 
+void VoicePlayFile(const std::wstring& wav) {
+    // Plays a copy (PlayNext deletes the file once it is loaded).
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring copy = std::wstring(tmp) + L"quasaros-voice-test.wav";
+    if (!CopyFileW(wav.c_str(), copy.c_str(), FALSE)) { Log(L"voice: cannot copy %s", wav.c_str()); return; }
+    Item it;
+    it.id = g_nextId++;
+    it.file = copy;
+    it.ready = true;
+    g_queue.push_back(it);
+    EnsureTimer();
+}
+
 void VoicePrepare() {
     if (!VoiceWanted() || g.headless || !VoiceAvailable()) return;
-    if (EnsureWorker()) { g_lastUse = NowSeconds(); EnsureTimer(); }
+    // Loads the voice of the interface language (the answer usually comes in it).
+    const wchar_t* lang = g.lang == Lang::de ? L"German" : g.lang == Lang::ru ? L"Russian" : g.lang == Lang::zh ? L"Chinese"
+                        : g.lang == Lang::hi ? L"Hindi" : g.lang == Lang::ar ? L"Arabic" : L"English";
+    if (EnsureWorker(lang)) { g_lastUse = NowSeconds(); EnsureTimer(); }
 }
 
 float VoiceLevel() {
@@ -480,6 +619,7 @@ void VoiceShutdown() {
 
 std::wstring VoiceStatusText() {
     if (!VoiceAvailable()) return T(L"Nicht eingerichtet", L"Not set up");
+    if (Engine() == L"piper" && g_state != WState::Failed) return T(L"Bereit (schnelle Stimme)", L"Ready (fast voice)");
     switch (g_state) {
     case WState::Starting: return T(L"Lädt das Sprachmodell …", L"Loading the voice model…");
     case WState::Ready: return T(L"Bereit", L"Ready");
@@ -490,7 +630,7 @@ std::wstring VoiceStatusText() {
 
 void VoiceRenderToFile(const std::wstring& text, const std::wstring& language, const std::wstring& wav,
                        std::function<void(bool ok, double seconds)> done) {
-    if (!EnsureWorker()) { if (done) done(false, 0); return; }
+    if (!EnsureWorker(language.empty() ? L"English" : language)) { if (done) done(false, 0); return; }
     Item it;
     it.id = g_nextId++;
     it.text = Speakable(text);

@@ -10,12 +10,16 @@ namespace q {
 
 bool VoiceWanted();                    // settings.ini aiVoice (default 1)
 std::wstring VoicePython();            // python.exe with qwen-tts ("" if none was found)
-bool VoiceAvailable();                 // Python and the worker script are there
+bool VoiceAvailable();                 // a voice is set up (Qwen3-TTS or Piper)
+bool VoiceNaturalAvailable();          // Qwen3-TTS: Python environment and worker script
+bool VoiceFastAvailable();             // Piper: piper.exe and at least a German or English voice
+std::wstring VoiceEngine();            // "qwen", "piper" or "" (setting voiceEngine, else what is there)
 std::wstring VoiceStatusText();        // for the settings page
 // Speaks text (split into sentences, queued). language: English name from AiDetectLanguage.
 // Languages Qwen3-TTS does not know (Hindi, Arabic, ...) are skipped.
 void VoiceSpeak(const std::wstring& text, const std::wstring& language);
 void VoiceStop();                      // stops at once and drops everything queued
+void VoicePlayFile(const std::wstring& wav);   // plays a WAV file through the normal playback path (tests)
 void VoicePrepare();                   // loads the voice model in the background (assistant opened)
 bool VoiceSpeaking();                  // playing, or waiting for queued audio
 float VoiceLevel();                    // loudness of what plays now, 0..1 (assistant orb)

@@ -1,4 +1,4 @@
-﻿// QuasarOS - Quasar assistant (Quasar Intelligence): press Ctrl twice, type, get an answer.
+// QuasarOS - Quasar assistant (Quasar Intelligence): press Ctrl twice, type, get an answer.
 // Lives in the Dynamic Island like Siri in iOS 27 (wine red and white orb) and reads its answers
 // out with Qwen3-TTS (voice.h).
 // Simple actions: open an app, start a timer, light/dark mode, volume. Obvious requests are
@@ -52,7 +52,7 @@ struct AiAction {
 static std::wstring Normalize(const std::wstring& s) {
     std::wstring r = L" " + ToLower(s) + L" ";
     for (wchar_t& c : r)
-        if (!(iswalnum(c) || c == L'%' || c == L'-' || c == L'.' || c == L',' || c == L':' || wcschr(L"Ã¤Ã¶Ã¼ÃŸ", c))) c = L' ';
+        if (!(iswalnum(c) || c == L'%' || c == L'-' || c == L'.' || c == L',' || c == L':' || wcschr(L"äöüß", c))) c = L' ';
     // collapse spaces
     std::wstring o;
     for (wchar_t c : r)
@@ -67,10 +67,10 @@ static bool Has(const std::wstring& n, const wchar_t* w) { return n.find(w) != s
 static int WordNumber(const std::wstring& w) {
     static const std::pair<const wchar_t*, int> nums[] = {
         {L"ein", 1}, {L"eine", 1}, {L"einen", 1}, {L"einer", 1}, {L"one", 1}, {L"a", 1}, {L"an", 1}, {L"zwei", 2}, {L"two", 2},
-        {L"drei", 3}, {L"three", 3}, {L"vier", 4}, {L"four", 4}, {L"fÃ¼nf", 5}, {L"five", 5}, {L"sechs", 6}, {L"six", 6},
+        {L"drei", 3}, {L"three", 3}, {L"vier", 4}, {L"four", 4}, {L"fünf", 5}, {L"five", 5}, {L"sechs", 6}, {L"six", 6},
         {L"sieben", 7}, {L"seven", 7}, {L"acht", 8}, {L"eight", 8}, {L"neun", 9}, {L"nine", 9}, {L"zehn", 10}, {L"ten", 10},
-        {L"fÃ¼nfzehn", 15}, {L"fifteen", 15}, {L"zwanzig", 20}, {L"twenty", 20}, {L"dreiÃŸig", 30}, {L"thirty", 30},
-        {L"vierzig", 40}, {L"forty", 40}, {L"fÃ¼nfzig", 50}, {L"fifty", 50}, {L"sechzig", 60}, {L"sixty", 60},
+        {L"fünfzehn", 15}, {L"fifteen", 15}, {L"zwanzig", 20}, {L"twenty", 20}, {L"dreißig", 30}, {L"thirty", 30},
+        {L"vierzig", 40}, {L"forty", 40}, {L"fünfzig", 50}, {L"fifty", 50}, {L"sechzig", 60}, {L"sixty", 60},
     };
     for (auto& [k, v] : nums)
         if (w == k) return v;
@@ -124,11 +124,11 @@ static bool IsTimerRequest(const std::wstring& n) {
 
 static std::wstring TimerLabel(const std::wstring& original) {
     std::wstring n = Normalize(original);
-    for (const wchar_t* key : {L" fÃ¼r ", L" for ", L" namens ", L" called ", L" named "}) {
+    for (const wchar_t* key : {L" für ", L" for ", L" namens ", L" called ", L" named "}) {
         size_t p = n.rfind(key);
         if (p == std::wstring::npos) continue;
         std::wstring rest = AiTrim(n.substr(p + wcslen(key)));
-        // "fÃ¼r 5 minuten" is the duration, not a label
+        // "für 5 minuten" is the duration, not a label
         auto w = Words(rest);
         if (w.empty() || WordNumber(w[0]) >= 0) continue;
         if (!rest.empty()) { rest[0] = towupper(rest[0]); return rest; }
@@ -136,16 +136,16 @@ static std::wstring TimerLabel(const std::wstring& original) {
     return T(L"Timer", L"Timer");
 }
 
-static const wchar_t* kOpenVerbs[] = {L" Ã¶ffne ", L" Ã¶ffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch ",
+static const wchar_t* kOpenVerbs[] = {L" öffne ", L" öffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch ",
                                       L" start ", L" run ", L" mach ", L" zeig ", L" show "};
-static const wchar_t* kStrongOpenVerbs[] = {L" Ã¶ffne ", L" Ã¶ffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch "};
+static const wchar_t* kStrongOpenVerbs[] = {L" öffne ", L" öffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch "};
 
-// The app phrase of "Ã¶ffne den rechner", "open spotify please", "spotify starten", "mach spotify auf".
+// The app phrase of "öffne den rechner", "open spotify please", "spotify starten", "mach spotify auf".
 // strong: the user clearly asked to open something (otherwise only a matching app counts).
 static std::wstring OpenTarget(const std::wstring& n, bool& strong) {
     std::wstring s = n;
-    static const wchar_t* fillers[] = {L" bitte ", L" please ", L" mal ", L" kannst du ", L" kÃ¶nntest du ", L" can you ", L" could you ",
-                                       L" fÃ¼r mich ", L" for me ", L" die app ", L" the app ", L" das programm ", L" app ", L" programm ",
+    static const wchar_t* fillers[] = {L" bitte ", L" please ", L" mal ", L" kannst du ", L" könntest du ", L" can you ", L" could you ",
+                                       L" für mich ", L" for me ", L" die app ", L" the app ", L" das programm ", L" app ", L" programm ",
                                        L" den ", L" die ", L" das ", L" the ", L" mir ", L" me ", L" jetzt ", L" now ", L" auf ", L" up "};
     strong = false;
     for (auto v : kStrongOpenVerbs)
@@ -246,7 +246,7 @@ static AiAction ParseRules(const std::wstring& text) {
         }
     }
     // Volume
-    bool vol = Has(n, L"lautstÃ¤rke") || Has(n, L"volume") || Has(n, L" lauter") || Has(n, L" leiser") || Has(n, L" louder") ||
+    bool vol = Has(n, L"lautstärke") || Has(n, L"volume") || Has(n, L" lauter") || Has(n, L" leiser") || Has(n, L" louder") ||
                Has(n, L" quieter") || Has(n, L" stumm") || Has(n, L" mute") || Has(n, L" unmute") || Has(n, L" ton aus") ||
                Has(n, L" ton an ") || Has(n, L" sound off") || Has(n, L" sound on");
     if (vol && !question) {
@@ -264,7 +264,7 @@ static AiAction ParseRules(const std::wstring& text) {
                 return a;
             }
         }
-        if (Has(n, L" lauter") || Has(n, L" louder") || Has(n, L" up ") || Has(n, L" erhÃ¶h") || Has(n, L" hÃ¶her")) { a.kind = AiAction::VolumeUp; return a; }
+        if (Has(n, L" lauter") || Has(n, L" louder") || Has(n, L" up ") || Has(n, L" erhöh") || Has(n, L" höher")) { a.kind = AiAction::VolumeUp; return a; }
         if (Has(n, L" leiser") || Has(n, L" quieter") || Has(n, L" down ") || Has(n, L" senk") || Has(n, L" runter") || Has(n, L" niedriger")) {
             a.kind = AiAction::VolumeDown;
             return a;
@@ -377,21 +377,21 @@ static std::wstring Execute(const AiAction& a) {
             q == L"systemeinstellungen" || q == L"system settings") {
             Log(L"assistant: open settings%s", g_aiDryRun ? L" (dry run)" : L"");
             if (!g_aiDryRun) OpenSettings();
-            return T(L"Ã–ffne die Einstellungen.", L"Opening Settings.");
+            return T(L"Öffne die Einstellungen.", L"Opening Settings.");
         }
         if (q == L"dateien" || q == L"files" || q == L"finder" || q == L"explorer" || q == L"datei-explorer" || q == L"file explorer") {
             Log(L"assistant: open files%s", g_aiDryRun ? L" (dry run)" : L"");
             if (!g_aiDryRun) apps::OpenInFiles(L"");
-            return T(L"Ã–ffne Dateien.", L"Opening Files.");
+            return T(L"Öffne Dateien.", L"Opening Files.");
         }
         AppEntry e;
         if (!FindApp(a.arg, e)) {
-            swprintf_s(b, T(L"Ich finde keine App namens â€ž%sâ€œ.", L"I can't find an app called â€œ%sâ€."), a.arg.c_str());
+            swprintf_s(b, T(L"Ich finde keine App namens „%s“.", L"I can't find an app called “%s”."), a.arg.c_str());
             return b;
         }
         Log(L"assistant: open %s%s", e.name.c_str(), g_aiDryRun ? L" (dry run)" : L"");
         if (!g_aiDryRun) apps::Launch(e);
-        swprintf_s(b, T(L"Ã–ffne %s.", L"Opening %s."), e.name.c_str());
+        swprintf_s(b, T(L"Öffne %s.", L"Opening %s."), e.name.c_str());
         return b;
     }
     case AiAction::Timer: {
@@ -405,7 +405,7 @@ static std::wstring Execute(const AiAction& a) {
                 if (id) g_timers[id] = a.arg;
             }
         }
-        swprintf_s(b, T(L"Timer lÃ¤uft: %s (%s).", L"Timer started: %s (%s)."), DurationText(secs).c_str(), a.arg.c_str());
+        swprintf_s(b, T(L"Timer läuft: %s (%s).", L"Timer started: %s (%s)."), DurationText(secs).c_str(), a.arg.c_str());
         return b;
     }
     case AiAction::Dark:
@@ -440,8 +440,8 @@ static std::wstring Execute(const AiAction& a) {
             ep->SetMasterVolumeLevelScalar(v, nullptr);
             if (v > 0) ep->SetMute(FALSE, nullptr);
         }
-        if (!ep) return T(L"Ich finde kein AudiogerÃ¤t.", L"No audio device found.");
-        swprintf_s(b, T(L"LautstÃ¤rke: %d %%.", L"Volume: %d%%."), (int)std::lround(v * 100));
+        if (!ep) return T(L"Ich finde kein Audiogerät.", L"No audio device found.");
+        swprintf_s(b, T(L"Lautstärke: %d %%.", L"Volume: %d%%."), (int)std::lround(v * 100));
         return b;
     }
     default: return L"";

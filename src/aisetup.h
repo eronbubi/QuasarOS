@@ -8,9 +8,10 @@ struct AiSetupPlan {
     int ramMB = 0, vramMB = 0;
     bool nvidia = false;
     bool bigVoice = false;          // Qwen3-TTS 1.7B (NVIDIA, 6 GB graphics memory, 16 GB RAM), else 0.6B
-    bool voiceOk = true;            // enough RAM for a voice at all (8 GB)
+    bool voiceOk = true;            // Qwen3-TTS fits (NVIDIA with 4 GB and 12 GB RAM); otherwise only Piper
     std::wstring ttsModel;
-    bool needOllama = false, needModel = false, needVoice = false;
+    bool needOllama = false, needModel = false, needVoice = false;   // needVoice: Qwen3-TTS
+    bool needPiper = false;         // the fast voice, on every PC (small, runs on the processor)
     int downloadMB = 0;             // rough size of everything that is missing
 };
 AiSetupPlan AiSetupMakePlan();

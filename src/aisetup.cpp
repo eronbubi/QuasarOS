@@ -31,26 +31,29 @@ AiSetupPlan AiSetupMakePlan() {
     // The big voice needs a graphics card with room next to games and Ollama; otherwise the small one.
     p.bigVoice = p.nvidia && p.vramMB >= 6000 && p.ramMB >= 15000;
     p.ttsModel = p.bigVoice ? L"Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" : L"Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice";
-    p.voiceOk = p.ramMB >= 7500;   // under 8 GB the voice would slow everything down
+    // Qwen3-TTS on the processor is far too slow: without a fitting graphics card only Piper.
+    p.voiceOk = p.nvidia && p.vramMB >= 4000 && p.ramMB >= 11000;
     AiStatus st = AiGetStatus();
     p.needOllama = !st.running;
     p.needModel = !st.running || !st.hasModel;
-    p.needVoice = p.voiceOk && !VoiceAvailable();
-    p.downloadMB = (p.needOllama ? 1100 : 0) + (p.needModel ? 800 : 0) +
-                   (p.needVoice ? (p.nvidia ? 3300 : 600) + (p.bigVoice ? 4500 : 2500) : 0);
+    p.needVoice = p.voiceOk && !VoiceNaturalAvailable();
+    p.needPiper = !VoiceFastAvailable();
+    p.downloadMB = (p.needOllama ? 1100 : 0) + (p.needModel ? 800 : 0) + (p.needPiper ? 200 : 0) +
+                   (p.needVoice ? 3300 + (p.bigVoice ? 4500 : 2500) : 0);
     return p;
 }
 
 std::wstring AiSetupPlanText(const AiSetupPlan& p) {
-    wchar_t b[160];
-    swprintf_s(b, L"RAM %d MB, %s %d MB, voice %s%s", p.ramMB, p.nvidia ? L"NVIDIA" : L"no NVIDIA GPU", p.vramMB,
-              p.voiceOk ? p.ttsModel.c_str() : L"off (little RAM)", p.needVoice ? L"" : L" (already there)");
+    wchar_t b[240];
+    swprintf_s(b, L"RAM %d MB, %s %d MB, voice %s%s, fast voice Piper%s", p.ramMB, p.nvidia ? L"NVIDIA" : L"no NVIDIA GPU", p.vramMB,
+              p.voiceOk ? p.ttsModel.c_str() : L"Piper only (no fitting graphics card)", p.voiceOk && !p.needVoice ? L" (already there)" : L"",
+              p.needPiper ? L"" : L" (already there)");
     return b;
 }
 
 // ---- Card ------------------------------------------------------------------------------------------
 namespace {
-enum class Step { Ask, Ollama, Model, Voice, Done, Failed };
+enum class Step { Ask, Ollama, Model, Piper, Voice, Done, Failed };
 
 class SetupCard : public Layer {
 public:
@@ -90,7 +93,7 @@ public:
         show(false);
     }
 
-    bool running() const { return step == Step::Ollama || step == Step::Model || step == Step::Voice; }
+    bool running() const { return step == Step::Ollama || step == Step::Model || step == Step::Piper || step == Step::Voice; }
 
     // ---- steps ----
     void start() {
@@ -109,7 +112,7 @@ public:
         statusFile = g.dataDir + L"\\aisetup-status.txt";
         DeleteFileW(statusFile.c_str());
         std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + script + L"\" -Part " + part +
-                           L" -EnvDir \"" + g.dataDir + L"\\voice-env\" -TtsModel " + plan.ttsModel + L" -Torch " +
+                           L" -EnvDir \"" + g.dataDir + L"\\voice-env\" -PiperDir \"" + g.dataDir + L"\\piper\" -TtsModel " + plan.ttsModel + L" -Torch " +
                            (plan.nvidia ? L"cu128" : L"cpu") + L" -Status \"" + statusFile + L"\"";
         STARTUPINFOW si{sizeof(si)};
         si.dwFlags = STARTF_USESHOWWINDOW;
@@ -166,6 +169,17 @@ public:
         invalidate();
     }
     void afterModel() {
+        if (plan.needPiper) runPiper();
+        else afterPiper();
+    }
+    void runPiper() {
+        step = Step::Piper;
+        status = T(L"Schnelle Stimme wird geladen …", L"Downloading the fast voice…");
+        progress = 0;
+        runScript(L"piper");
+        invalidate();
+    }
+    void afterPiper() {
         if (plan.needVoice) runVoice();
         else finish();
     }
@@ -180,7 +194,7 @@ public:
         step = Step::Done;
         progress = 1;
         if (plan.voiceOk && plan.needVoice && !plan.bigVoice) SetSettingS(L"voiceModel", plan.ttsModel);
-        if (!plan.voiceOk) SetSettingI(L"aiVoice", 0);
+        if (!plan.voiceOk && SettingS(L"voiceEngine").empty()) SetSettingS(L"voiceEngine", L"piper");
         SetSettingI(L"aiSetupDone", 1);
         status = T(L"Quasar Intelligence ist bereit. Drücke zweimal Strg.", L"Quasar Intelligence is ready. Press Ctrl twice.");
         doneAt = NowSeconds();
@@ -207,7 +221,7 @@ public:
             invalidate();
             return;
         }
-        if ((step == Step::Ollama || step == Step::Voice) && proc) {
+        if ((step == Step::Ollama || step == Step::Piper || step == Step::Voice) && proc) {
             std::wstring text;
             int pct = readStatus(text);
             if (pct >= 0) { progress = pct / 100.0f; if (!text.empty()) status = text; }
@@ -218,6 +232,7 @@ public:
                 proc = nullptr;
                 if (code != 0 || pct < 0) { fail(pct == -1 && !text.empty() ? text : L"exit " + std::to_wstring(code)); return; }
                 if (step == Step::Ollama) afterOllama();
+                else if (step == Step::Piper) afterPiper();
                 else finish();
             }
             invalidate();
@@ -330,7 +345,7 @@ void AiSetupMaybeOffer() {
     AiRefreshStatus([] {
         AiSetupPlan p = AiSetupMakePlan();
         Log(L"ai setup: %s", AiSetupPlanText(p).c_str());
-        if (!p.needOllama && !p.needModel && !p.needVoice) { SetSettingI(L"aiSetupDone", 1); return; }   // all there already
+        if (!p.needOllama && !p.needModel && !p.needVoice && !p.needPiper) { SetSettingI(L"aiSetupDone", 1); return; }   // all there already
         auto* c = Card();
         if (!c) return;
         c->plan = p;
