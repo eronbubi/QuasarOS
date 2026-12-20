@@ -411,3 +411,38 @@ bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pi
 }
 
 } // namespace q
+
+namespace q {
+// Continuous corner as UIKit draws it (constants of the iOS 7 rounded rect, corner local units of the
+// radius). Every corner: line, curve into the bend, the bend, curve out of it.
+ComPtr<ID2D1PathGeometry> SquircleGeometry(const D2D1_RECT_F& rc, float radius) {
+    ComPtr<ID2D1PathGeometry> p;
+    gfx.d2d->CreatePathGeometry(&p);
+    ComPtr<ID2D1GeometrySink> s;
+    if (!p || FAILED(p->Open(&s))) return p;
+    float w = rc.right - rc.left, h = rc.bottom - rc.top;
+    const float K = 1.52866483f;
+    float r = std::max(0.0f, std::min(radius, std::min(w, h) / 2 / K));
+    auto P = [](float x, float y) { return D2D1::Point2F(x, y); };
+    auto curve = [&](D2D1_POINT_2F c1, D2D1_POINT_2F c2, D2D1_POINT_2F e) { s->AddBezier(D2D1::BezierSegment(c1, c2, e)); };
+    // Corner in local coordinates: (u, v) = distance along the first edge to the corner, distance
+    // from that edge; map(u, v) turns them into screen points for each corner.
+    auto corner = [&](auto map) {
+        s->AddLine(map(K * r, 0));
+        curve(map(1.08849323f * r, 0), map(0.86840689f * r, 0), map(0.66993427f * r, 0.06549600f * r));
+        s->AddLine(map(0.63149399f * r, 0.07491100f * r));
+        curve(map(0.37282392f * r, 0.16905899f * r), map(0.16905899f * r, 0.37282392f * r), map(0.07491100f * r, 0.63149399f * r));
+        s->AddLine(map(0.06549600f * r, 0.66993427f * r));
+        curve(map(0, 0.86840689f * r), map(0, 1.08849323f * r), map(0, K * r));
+    };
+    float L = rc.left, T = rc.top, R = rc.right, B = rc.bottom;
+    s->BeginFigure(P(L + K * r, T), D2D1_FIGURE_BEGIN_FILLED);
+    corner([&](float u, float v) { return P(R - u, T + v); });   // top right: along the top edge, then down
+    corner([&](float u, float v) { return P(R - v, B - u); });   // bottom right
+    corner([&](float u, float v) { return P(L + u, B - v); });   // bottom left
+    corner([&](float u, float v) { return P(L + v, T + u); });   // top left
+    s->EndFigure(D2D1_FIGURE_END_CLOSED);
+    s->Close();
+    return p;
+}
+} // namespace q

@@ -51,6 +51,9 @@ void DrawBitmapUnmirrored(ID2D1DeviceContext* dc, ID2D1Bitmap* bmp, const D2D1_R
 
 // ---- Brushes ------------------------------------------------------------
 ID2D1SolidColorBrush* Brush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c);
+// Rounded rectangle with Apple's continuous corners ("squircle"): the bend starts about 1.53 x radius
+// before the corner and runs smoothly into the straight edges. The radius shrinks to fit small shapes.
+Microsoft::WRL::ComPtr<ID2D1PathGeometry> SquircleGeometry(const D2D1_RECT_F& r, float radius);
 
 // ---- Shapes -------------------------------------------------------------
 // Continuous-curvature ("squircle") rounded rectangle path.

@@ -821,7 +821,8 @@ public:
         float rad = radius();
         if (notchStyle) b.top -= rad;   // MacBook notch: hangs from the top edge
         s.rect = b;
-        s.radius = rad;
+        // The glass is a circular rounded rect; a larger radius keeps it inside the squircle drawn on top.
+        s.radius = std::min(rad * 1.52866483f, std::min(b.bottom - b.top, b.right - b.left) / 2);
         s.opacity = k;
         s.regular = false;   // clear glass like the Dock
         s.noClamp = true;
@@ -848,7 +849,7 @@ public:
             if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, bb.bottom - band), D2D1::Point2F(0, bb.bottom)), gs.Get(), &fill);
             if (fill) {
                 fill->SetOpacity(k);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(bb, rad, rad), fill.Get());
+                dc->FillGeometry(SquircleGeometry(bb, rad).Get(), fill.Get());
             }
             // The edge: almost invisible on top, a bright lip at the bottom.
             D2D1_GRADIENT_STOP es[4] = {{0.0f, Rgba(1, 1, 1, 0.06f)}, {0.6f, Rgba(1, 1, 1, 0.09f)},
@@ -860,14 +861,11 @@ public:
             if (edge) {
                 edge->SetOpacity(k);
                 D2D1_RECT_F o = D2D1::RectF(bb.left + S(0.6f), bb.top + S(0.6f), bb.right - S(0.6f), bb.bottom - S(0.6f));
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(o, rad - S(0.6f), rad - S(0.6f)), edge.Get(), S(1.2f));
+                dc->DrawGeometry(SquircleGeometry(o, rad - S(0.6f)).Get(), edge.Get(), S(1.2f));
             }
         }
-        D2D1_RECT_F in = bb;
-        float inR = rad;
         // Everything inside is clipped by the bubble.
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(in, inR, inR), &geo);
+        auto geo = SquircleGeometry(bb, rad);
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geo.Get()), nullptr);
         double now = NowSeconds();
         // The light grows from a point in the middle of the island.
