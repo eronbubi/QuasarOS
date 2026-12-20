@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-2.5.1-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-2.6.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -40,9 +40,21 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 
 <br>
 
-## Neu in 2.5
+## Neu in 2.6
 
-2.5.1: „Jetzt suchen“ unter Einstellungen → Allgemein → Softwareupdate antwortet jetzt immer sichtbar: oben rechts erscheint „Nach Updates suchen …“, danach die neue Version, „QuasarOS … ist aktuell.“ oder „Keine Verbindung zu GitHub“. Bisher blieb es still, wenn schon die neueste Version lief.
+| | |
+|---|---|
+| **StandBy frei gestalten** | Rechtsklick in StandBy oder Einstellungen → Sperrbildschirm → „StandBy gestalten …“ öffnet einen Editor: oben die Seite als Vorschau, unten elf Bereiche. Jede Änderung ist sofort zu sehen. |
+| **Designs** | Acht fertige Designs (Minimal, Kräftig, Retro-Flip, Editorial, Sport, Terminal, Pastell, Mono) und vier Plätze für eigene. Ein Design ändert nur das Aussehen, Seiten, Widgets und Fotos bleiben. |
+| **Uhr und Schrift** | Sieben Uhren: Digital, Gestapelt, Flip-Karten, Analog (Klassisch, Minimal, Sport, Römisch), Wörter („Es ist zwanzig vor acht“, Deutsch und Englisch), Punktmatrix und Umriss. Alle Windows-Schriften der Auswahl, Stärke von 100 bis 900, Größe 40 bis 200 %, 24 Stunden, Sekunden, drei Datumsformate. |
+| **Farben und Hintergrund** | Eigene Farben für Uhr, Datum, Akzent, Hintergrund und Nacht (Vorlagen, Farbton, Sättigung, Helligkeit), auf Wunsch wandernd. Hintergrund Schwarz, Farbe, Hintergrundbild (auch unscharf und abgedunkelt) oder bewegt: Sterne, Linien, schwebende Punkte. |
+| **Anordnung** | Uhr, Datum, Wetter, Akku und Musik frei ziehen; sie rasten an der Mitte, an Dritteln und aneinander ein. Das Mausrad ändert die Größe. Fünf fertige Anordnungen. |
+| **Animationen** | Ziffern rollen, klappen, blenden über, schieben oder federn; Flip-Karten klappen echt um. Seiten wischen, blenden oder zoomen. Gleitender Sekundenzeiger, blinkender Doppelpunkt, Atmen und ein Einbrennschutz, der alles unmerklich wandern lässt. |
+| **Sechs Seiten** | Uhr, Widgets (eins bis drei aus allen 58, nebeneinander, groß und klein oder als Stapel, der selbst weiterblättert), Fotos (eigener Ordner, Überblenden, Ken Burns oder Schieben, Uhr darauf), Musik mit Steuerung, Weltuhr (bis vier Städte) und Kalender. Jede Seite an oder aus, Reihenfolge frei. |
+| **Nacht** | Nicht mehr fest rot: aus, dimmen, rot oder eigene Farbe, Zeitraum frei wählbar. |
+| **Softwareupdate** | „Jetzt suchen“ antwortet jetzt immer sichtbar: oben rechts erscheint „Nach Updates suchen …“, danach die neue Version, „QuasarOS … ist aktuell.“ oder „Keine Verbindung zu GitHub“. Bisher blieb es still, wenn schon die neueste Version lief. |
+
+## Neu in 2.5
 
 | | |
 |---|---|

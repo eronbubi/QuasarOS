@@ -563,6 +563,13 @@ bool NeedCity(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, const 
 int WorldClockCityCount() { return (int)Zones().size(); }
 std::wstring WorldClockCityName(int i) { auto& z = Zones(); return i >= 0 && i < (int)z.size() ? std::wstring(T(z[i].de, z[i].en)) : L""; }
 std::vector<int> WorldClockCities(const std::wstring& opt) { return CitiesOf(opt); }
+bool WorldClockTime(int i, SYSTEMTIME& out) {
+    auto& z = Zones();
+    SYSTEMTIME utc;
+    GetSystemTime(&utc);
+    out = utc;
+    return i >= 0 && i < (int)z.size() && z[i].ok && SystemTimeToTzSpecificLocalTimeEx(&z[i].tz, &utc, &out);
+}
 
 void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal& p, const std::wstring& opt) {
     int x = type - kFirstExtra;

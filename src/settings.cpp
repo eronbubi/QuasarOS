@@ -11,7 +11,7 @@
 #include "ear.h"
 #include "iconstyle.h"
 #include "clipboard.h"
-namespace q::standby { void ShowNow(); }
+namespace q::standby { void ShowNow(); void ShowEditor(); }
 #include "voice.h"
 #include "aisetup.h"
 
@@ -712,34 +712,23 @@ public:
                                       L"For the picture at startup Windows asks once for administrator rights. That picture stays after quitting QuasarOS until you switch this option off here. If Windows Spotlight was on before, you have to switch it back on yourself afterwards.")));
             p.sections.push_back(s);
             // StandBy (standby.cpp)
-            SSection sb{L"StandBy", T(L"Nach einer Pause zeigt der Bildschirm eine große Uhr, zwei Widgets oder deine Fotos. Pfeiltasten oder Mausrad wechseln die Seite, jede andere Taste, ein Klick oder die Maus beendet StandBy. Nicht über Vollbild-Apps, Spielen und Videos.",
-                                      L"After a pause the screen shows a big clock, two widgets or your photos. Arrow keys or the mouse wheel switch the page; any other key, a click or the mouse ends StandBy. Not over full-screen apps, games and videos.")};
+            SSection sb{L"StandBy", T(L"Nach einer Pause zeigt der Bildschirm eine Uhr, Widgets, Fotos, Musik, eine Weltuhr oder den Kalender. Pfeiltasten oder Mausrad wechseln die Seite, jede andere Taste, ein Klick oder die Maus beendet StandBy, ein Rechtsklick öffnet den Editor. Nicht über Vollbild-Apps, Spielen und Videos.",
+                                      L"After a pause the screen shows a clock, widgets, photos, music, a world clock or the calendar. Arrow keys or the mouse wheel switch the page; any other key, a click or the mouse ends StandBy, a right click opens the editor. Not over full-screen apps, games and videos.")};
             sb.rows.push_back(toggle(L"StandBy", L"standby", 1));
-            auto choice = [&](const std::wstring& label, const wchar_t* key, int def, std::vector<std::wstring> opts, std::function<int(int)> toValue = nullptr, std::function<int(int)> toIndex = nullptr) {
+            {
+                static const int mins[] = {2, 5, 10, 15, 30};
                 SRow r;
                 r.kind = SRow::Choice;
-                r.label = label;
-                r.options = std::move(opts);
-                std::wstring k = key;
-                int n = (int)r.options.size();
-                r.getI = [this, k, def, n, toIndex] { int v = geti(k.c_str(), def); return std::clamp(toIndex ? toIndex(v) : v, 0, n - 1); };
-                r.setI = [this, k, toValue](int i) { seti(k.c_str(), toValue ? toValue(i) : i); };
+                r.label = T(L"Nach", L"After");
+                r.options = {L"2 min", L"5 min", L"10 min", L"15 min", L"30 min"};
+                r.getI = [this] { int v = geti(L"standbyMin", 5), best = 0; for (int i = 0; i < 5; ++i) if (std::abs(mins[i] - v) < std::abs(mins[best] - v)) best = i; return best; };
+                r.setI = [this](int i) { seti(L"standbyMin", mins[i]); };
                 r.enabled = [this] { return geti(L"standby", 1) != 0; };
                 sb.rows.push_back(r);
-            };
-            static const int mins[] = {2, 5, 10, 15, 30};
-            choice(T(L"Nach", L"After"), L"standbyMin", 5, {L"2 min", L"5 min", L"10 min", L"15 min", L"30 min"},
-                   [](int i) { return mins[i]; }, [](int v) { int best = 0; for (int i = 0; i < 5; ++i) if (std::abs(mins[i] - v) < std::abs(mins[best] - v)) best = i; return best; });
-            choice(T(L"Uhr", L"Clock"), L"standbyClock", 0, {T(L"Digital", L"Digital"), T(L"Analog", L"Analog"), T(L"Schmal", L"Thin")});
-            choice(T(L"Farbe", L"Colour"), L"standbyColor", 1, {T(L"Weiß", L"White"), T(L"Rot", L"Red"), T(L"Orange", L"Orange"), T(L"Gelb", L"Yellow"), T(L"Grün", L"Green"), T(L"Blau", L"Blue"), T(L"Lila", L"Purple")});
-            std::vector<std::wstring> wnames = {T(L"Kalender", L"Calendar"), T(L"Uhr", L"Clock"), T(L"Wetter", L"Weather"), T(L"Musik", L"Music"), L"Hardware", T(L"Weltuhr", L"World Clock")};
-            choice(T(L"Widget links", L"Left widget"), L"standbyLeft", 0, wnames);
-            choice(T(L"Widget rechts", L"Right widget"), L"standbyRight", 2, wnames);
-            {
-                SRow night = toggle(T(L"Nachtmodus", L"Night mode"), L"standbyNight", 1, T(L"Von 22 bis 6 Uhr alles in gedämpftem Rot, das stört im Dunkeln nicht.", L"From 22:00 to 6:00 everything in a dim red that does not glare in the dark."));
-                night.enabled = [this] { return geti(L"standby", 1) != 0; };
-                sb.rows.push_back(night);
             }
+            sb.rows.push_back(button(T(L"Aussehen", L"Look"), T(L"StandBy gestalten …", L"Design StandBy…"), [] { CloseSettings(); standby::ShowEditor(); },
+                                     T(L"Uhr, Schrift, Farben, Hintergrund, Anordnung, Animationen, Seiten und Nacht. Auch per Rechtsklick in StandBy.",
+                                       L"Clock, font, colours, background, layout, animations, pages and night. Also by right-clicking in StandBy.")));
             sb.rows.push_back(button(T(L"Vorschau", L"Preview"), T(L"StandBy zeigen", L"Show StandBy"), [] { CloseSettings(); standby::ShowNow(); }));
             p.sections.push_back(sb);
             pages.push_back(p);
