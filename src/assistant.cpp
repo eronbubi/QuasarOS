@@ -873,8 +873,8 @@ public:
         float lk = closing ? contentAlpha() : (float)(1.0 - std::pow(1.0 - la, 3.0));
         float lightTop = S(by.x) + (notchStyle ? S(4) : 0.0f);
         float lightCy = std::min(lightTop + S(kLightH) / 2 + S(2), (b.top + b.bottom) / 2);
-        float len = S(kW) * 0.46f * (0.2f + 0.8f * lk) * (0.35f + 0.65f * k);
-        float thick = S(kLightH) * 0.15f * (1.0f + 0.9f * VoiceLevel()) * (0.5f + 0.5f * k);
+        float len = S(kW) * 0.70f * (0.2f + 0.8f * lk) * (0.35f + 0.65f * k);
+        float thick = S(kLightH) * 0.19f * (1.0f + 0.9f * VoiceLevel()) * (0.5f + 0.5f * k);
         AiDrawStreak(dc, cx(), lightCy, len, thick, now, energy(), busy, la);
         float ca = contentAlpha();
         if (ca > 0.01f) {
