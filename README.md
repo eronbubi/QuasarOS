@@ -171,6 +171,10 @@ hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
 
 ## So sieht es aus
 
+<img src="docs/assistant.png" alt="Quasar-Assistent: schwarze Blase mit weinrotem Lichtstreifen, Eingabefeld und Antwort" width="100%">
+<p align="center"><sub>Der Quasar-Assistent wächst aus der Dynamic Island. Die Antwort kommt lokal von Quasar-1.0 (hier
+unverändert übernommen) und wird vorgelesen.</sub></p>
+
 <table>
 <tr>
 <td width="50%"><img src="docs/settings.png" alt="QuasarOS-Einstellungen"></td>

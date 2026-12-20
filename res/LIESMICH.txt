@@ -16,8 +16,16 @@ Einstellungen:       Logo-Menue > QuasarOS-Einstellungen
 Mit Windows starten: Einstellungen > Allgemein > "Bei der Anmeldung starten"
 Dateimanager:        QuasarFiles.exe muss neben QuasarOS.exe liegen.
 
+Quasar Intelligence (Assistent, Schreibwerkzeuge, Stimme):
+   Beim ersten Start fragt QuasarOS oben rechts, ob es alles einrichten soll. Ein Klick
+   installiert Ollama, das Modell Quasar-1.0 und die Stimme (schnelle Stimme auf jedem PC,
+   natuerliche Stimme nur mit passender NVIDIA-Grafikkarte). Download je nach PC etwa
+   2 bis 10 GB. Spaeter: Einstellungen > Quasar Intelligence > "Alles einrichten".
+   Der Ordner "voice" muss neben QuasarOS.exe liegen. Assistent: zweimal Strg druecken.
+
 Entfernen: Autostart in den Einstellungen ausschalten, QuasarOS beenden, diesen Ordner
-und den Ordner %LOCALAPPDATA%\QuasarOS loeschen.
+und den Ordner %LOCALAPPDATA%\QuasarOS loeschen (darin liegen auch die Stimmen).
+Ollama, falls ueber QuasarOS installiert: Windows-Einstellungen > Apps.
 
 Lizenz: siehe LICENSE.txt. Nutzen und unveraendert weitergeben ist erlaubt,
 bearbeiten und neu veroeffentlichen nicht.
