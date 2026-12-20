@@ -570,9 +570,10 @@ public:
             SRow style;
             style.kind = SRow::Choice;
             style.label = T(L"Stil", L"Style");
-            style.options = {L"Dynamic Island", T(L"MacBook-Notch", L"MacBook notch")};
-            style.getI = [this] { return std::clamp(geti(L"islandStyle", 0), 0, 1); };
-            style.setI = [this](int i) { seti(L"islandStyle", i); };
+            // islandStyle: 0 new island (iPhone 18 Pro), 1 MacBook notch, 2 classic island (iPhone 14 to 17 Pro)
+            style.options = {T(L"Neue Island", L"New island"), T(L"Alte Island", L"Classic island"), T(L"MacBook-Notch", L"MacBook notch")};
+            style.getI = [this] { int v = std::clamp(geti(L"islandStyle", 0), 0, 2); return v == 0 ? 0 : v == 2 ? 1 : 2; };
+            style.setI = [this](int i) { seti(L"islandStyle", i == 0 ? 0 : i == 1 ? 2 : 1); };
             style.enabled = islandOn;
             s.rows.push_back(style);
             p.sections.push_back(s);

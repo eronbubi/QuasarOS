@@ -41,7 +41,7 @@ void Options::load() {
     k.load(SettingsPath());
     auto b = [&](const wchar_t* key) { return k.geti(key, 1) != 0; };
     on = b(L"islandOn");
-    style = std::clamp(k.geti(L"islandStyle", 0), 0, 1);
+    style = std::clamp(k.geti(L"islandStyle", 0), 0, 2);
     music = b(L"islandMusic"); volume = b(L"islandVolume"); battery = b(L"islandBattery");
     audio = b(L"islandAudio"); shot = b(L"islandShot"); copy = b(L"islandCopy");
     timer = b(L"islandTimer"); privacy = b(L"islandPrivacy"); keys = b(L"islandKeys");
@@ -194,7 +194,8 @@ public:
 
     // design-px geometry
     bool notch() const { return opt.style == 1; }
-    float coreW() const { return notch() ? 185.0f : 83.0f; }
+    // Idle widths at 1080p: new island (iPhone 18 Pro) 83, classic island (iPhone 14 to 17 Pro, about 25 % wider) 110.
+    float coreW() const { return notch() ? 185.0f : opt.style == 2 ? 110.0f : 83.0f; }
     float topY() const { return notch() ? 0.0f : 4.0f; }
     float ear() const { return 6.0f; }
     static constexpr float kMaxW = 440, kMaxH = 440, kPad = 26;
@@ -1246,7 +1247,7 @@ void IslandOnGlobalClick(POINT p) {
 bool IslandMenuGap(float& left, float& right) {
     if (!g_started || !opt.on) return false;
     // The widest compact form (music, timer, volume ...) plus a little air.
-    float half = (opt.style == 1 ? 185.0f : 83.0f) / 2 + 80 + 12 + (opt.style == 1 ? 0 : 40);   // island: room for the second circle
+    float half = (opt.style == 1 ? 185.0f : opt.style == 2 ? 110.0f : 83.0f) / 2 + 80 + 12 + (opt.style == 1 ? 0 : 40);   // island: room for the second circle
     float cx = (g.monitor.left + g.monitor.right) / 2.0f;
     left = cx - S(half);
     right = cx + S(half);
@@ -1566,6 +1567,7 @@ bool IslandHeadlessCommand(const std::wstring& op, const std::wstring& rest) {
         }
         if (Has(L"notch")) opt.style = 1;
         if (Has(L"island")) opt.style = 0;
+        if (Has(L"classic")) opt.style = 2;
         if (Has(L"off")) opt.on = false;
         if (Has(L"on")) opt.on = true;
         if (Has(L"dark")) g.dark = true;

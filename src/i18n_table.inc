@@ -395,3 +395,6 @@
 {L"Setup failed: ", L"Ошибка настройки: ", L"设置失败：", L"सेट अप विफल: ", L"فشل الإعداد: "},
 {L"Try again", L"Повторить", L"重试", L"फिर से कोशिश करें", L"حاول مجددًا"},
 {L"voice\\setup-ai.ps1 is missing", L"Нет файла voice\\setup-ai.ps1", L"缺少 voice\\setup-ai.ps1", L"voice\\setup-ai.ps1 नहीं मिला", L"الملف voice\\setup-ai.ps1 مفقود"},
+// Island styles (settings)
+{L"New island", L"Новый остров", L"新灵动岛", L"नया आइलैंड", L"الجزيرة الجديدة"},
+{L"Classic island", L"Классический остров", L"经典灵动岛", L"क्लासिक आइलैंड", L"الجزيرة الكلاسيكية"},

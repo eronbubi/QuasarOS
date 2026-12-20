@@ -8,7 +8,7 @@ namespace q::isl {
 // Settings (settings.ini, keys island*).
 struct Options {
     bool on = true;
-    int style = 0;              // 0 Dynamic Island, 1 MacBook notch
+    int style = 0;              // 0 Dynamic Island (new, iPhone 18 Pro), 1 MacBook notch, 2 classic island (iPhone 14-17 Pro)
     bool music = true, volume = true, battery = true, audio = true, shot = true, copy = true;
     bool timer = true, privacy = true, keys = true, notify = true, banners = true;
     void load();
