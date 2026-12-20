@@ -103,7 +103,7 @@ try {
         if (-not $DryRun) {
             $test = Join-Path $env:TEMP 'quasaros-piper-test.wav'
             $voice = Join-Path $PiperDir "voices\$($wanted[0].Name).onnx"
-            'Hallo.' | & $exe -q -m $voice -f $test
+            'Hallo.' | & $exe -q -m $voice -f $test | Out-Null   # Piper prints the path of the file
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $test)) { throw "Piper does not speak ($LASTEXITCODE)" }
             Remove-Item $test -ErrorAction SilentlyContinue
         }
