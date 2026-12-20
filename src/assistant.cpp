@@ -1,4 +1,4 @@
-// QuasarOS - Quasar assistant (Quasar Intelligence): press Ctrl twice, type, get an answer.
+﻿// QuasarOS - Quasar assistant (Quasar Intelligence): press Ctrl twice, type, get an answer.
 // Lives in the Dynamic Island like Siri in iOS 27 (wine red and white orb) and reads its answers
 // out with Qwen3-TTS (voice.h).
 // Simple actions: open an app, start a timer, light/dark mode, volume. Obvious requests are
@@ -52,7 +52,7 @@ struct AiAction {
 static std::wstring Normalize(const std::wstring& s) {
     std::wstring r = L" " + ToLower(s) + L" ";
     for (wchar_t& c : r)
-        if (!(iswalnum(c) || c == L'%' || c == L'-' || c == L'.' || c == L',' || c == L':' || wcschr(L"äöüß", c))) c = L' ';
+        if (!(iswalnum(c) || c == L'%' || c == L'-' || c == L'.' || c == L',' || c == L':' || wcschr(L"Ã¤Ã¶Ã¼ÃŸ", c))) c = L' ';
     // collapse spaces
     std::wstring o;
     for (wchar_t c : r)
@@ -67,10 +67,10 @@ static bool Has(const std::wstring& n, const wchar_t* w) { return n.find(w) != s
 static int WordNumber(const std::wstring& w) {
     static const std::pair<const wchar_t*, int> nums[] = {
         {L"ein", 1}, {L"eine", 1}, {L"einen", 1}, {L"einer", 1}, {L"one", 1}, {L"a", 1}, {L"an", 1}, {L"zwei", 2}, {L"two", 2},
-        {L"drei", 3}, {L"three", 3}, {L"vier", 4}, {L"four", 4}, {L"fünf", 5}, {L"five", 5}, {L"sechs", 6}, {L"six", 6},
+        {L"drei", 3}, {L"three", 3}, {L"vier", 4}, {L"four", 4}, {L"fÃ¼nf", 5}, {L"five", 5}, {L"sechs", 6}, {L"six", 6},
         {L"sieben", 7}, {L"seven", 7}, {L"acht", 8}, {L"eight", 8}, {L"neun", 9}, {L"nine", 9}, {L"zehn", 10}, {L"ten", 10},
-        {L"fünfzehn", 15}, {L"fifteen", 15}, {L"zwanzig", 20}, {L"twenty", 20}, {L"dreißig", 30}, {L"thirty", 30},
-        {L"vierzig", 40}, {L"forty", 40}, {L"fünfzig", 50}, {L"fifty", 50}, {L"sechzig", 60}, {L"sixty", 60},
+        {L"fÃ¼nfzehn", 15}, {L"fifteen", 15}, {L"zwanzig", 20}, {L"twenty", 20}, {L"dreiÃŸig", 30}, {L"thirty", 30},
+        {L"vierzig", 40}, {L"forty", 40}, {L"fÃ¼nfzig", 50}, {L"fifty", 50}, {L"sechzig", 60}, {L"sixty", 60},
     };
     for (auto& [k, v] : nums)
         if (w == k) return v;
@@ -124,11 +124,11 @@ static bool IsTimerRequest(const std::wstring& n) {
 
 static std::wstring TimerLabel(const std::wstring& original) {
     std::wstring n = Normalize(original);
-    for (const wchar_t* key : {L" für ", L" for ", L" namens ", L" called ", L" named "}) {
+    for (const wchar_t* key : {L" fÃ¼r ", L" for ", L" namens ", L" called ", L" named "}) {
         size_t p = n.rfind(key);
         if (p == std::wstring::npos) continue;
         std::wstring rest = AiTrim(n.substr(p + wcslen(key)));
-        // "für 5 minuten" is the duration, not a label
+        // "fÃ¼r 5 minuten" is the duration, not a label
         auto w = Words(rest);
         if (w.empty() || WordNumber(w[0]) >= 0) continue;
         if (!rest.empty()) { rest[0] = towupper(rest[0]); return rest; }
@@ -136,16 +136,16 @@ static std::wstring TimerLabel(const std::wstring& original) {
     return T(L"Timer", L"Timer");
 }
 
-static const wchar_t* kOpenVerbs[] = {L" öffne ", L" öffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch ",
+static const wchar_t* kOpenVerbs[] = {L" Ã¶ffne ", L" Ã¶ffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch ",
                                       L" start ", L" run ", L" mach ", L" zeig ", L" show "};
-static const wchar_t* kStrongOpenVerbs[] = {L" öffne ", L" öffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch "};
+static const wchar_t* kStrongOpenVerbs[] = {L" Ã¶ffne ", L" Ã¶ffnen ", L" starte ", L" starten ", L" aufmachen ", L" open ", L" launch "};
 
-// The app phrase of "öffne den rechner", "open spotify please", "spotify starten", "mach spotify auf".
+// The app phrase of "Ã¶ffne den rechner", "open spotify please", "spotify starten", "mach spotify auf".
 // strong: the user clearly asked to open something (otherwise only a matching app counts).
 static std::wstring OpenTarget(const std::wstring& n, bool& strong) {
     std::wstring s = n;
-    static const wchar_t* fillers[] = {L" bitte ", L" please ", L" mal ", L" kannst du ", L" könntest du ", L" can you ", L" could you ",
-                                       L" für mich ", L" for me ", L" die app ", L" the app ", L" das programm ", L" app ", L" programm ",
+    static const wchar_t* fillers[] = {L" bitte ", L" please ", L" mal ", L" kannst du ", L" kÃ¶nntest du ", L" can you ", L" could you ",
+                                       L" fÃ¼r mich ", L" for me ", L" die app ", L" the app ", L" das programm ", L" app ", L" programm ",
                                        L" den ", L" die ", L" das ", L" the ", L" mir ", L" me ", L" jetzt ", L" now ", L" auf ", L" up "};
     strong = false;
     for (auto v : kStrongOpenVerbs)
@@ -246,7 +246,7 @@ static AiAction ParseRules(const std::wstring& text) {
         }
     }
     // Volume
-    bool vol = Has(n, L"lautstärke") || Has(n, L"volume") || Has(n, L" lauter") || Has(n, L" leiser") || Has(n, L" louder") ||
+    bool vol = Has(n, L"lautstÃ¤rke") || Has(n, L"volume") || Has(n, L" lauter") || Has(n, L" leiser") || Has(n, L" louder") ||
                Has(n, L" quieter") || Has(n, L" stumm") || Has(n, L" mute") || Has(n, L" unmute") || Has(n, L" ton aus") ||
                Has(n, L" ton an ") || Has(n, L" sound off") || Has(n, L" sound on");
     if (vol && !question) {
@@ -264,7 +264,7 @@ static AiAction ParseRules(const std::wstring& text) {
                 return a;
             }
         }
-        if (Has(n, L" lauter") || Has(n, L" louder") || Has(n, L" up ") || Has(n, L" erhöh") || Has(n, L" höher")) { a.kind = AiAction::VolumeUp; return a; }
+        if (Has(n, L" lauter") || Has(n, L" louder") || Has(n, L" up ") || Has(n, L" erhÃ¶h") || Has(n, L" hÃ¶her")) { a.kind = AiAction::VolumeUp; return a; }
         if (Has(n, L" leiser") || Has(n, L" quieter") || Has(n, L" down ") || Has(n, L" senk") || Has(n, L" runter") || Has(n, L" niedriger")) {
             a.kind = AiAction::VolumeDown;
             return a;
@@ -377,21 +377,21 @@ static std::wstring Execute(const AiAction& a) {
             q == L"systemeinstellungen" || q == L"system settings") {
             Log(L"assistant: open settings%s", g_aiDryRun ? L" (dry run)" : L"");
             if (!g_aiDryRun) OpenSettings();
-            return T(L"Öffne die Einstellungen.", L"Opening Settings.");
+            return T(L"Ã–ffne die Einstellungen.", L"Opening Settings.");
         }
         if (q == L"dateien" || q == L"files" || q == L"finder" || q == L"explorer" || q == L"datei-explorer" || q == L"file explorer") {
             Log(L"assistant: open files%s", g_aiDryRun ? L" (dry run)" : L"");
             if (!g_aiDryRun) apps::OpenInFiles(L"");
-            return T(L"Öffne Dateien.", L"Opening Files.");
+            return T(L"Ã–ffne Dateien.", L"Opening Files.");
         }
         AppEntry e;
         if (!FindApp(a.arg, e)) {
-            swprintf_s(b, T(L"Ich finde keine App namens „%s“.", L"I can't find an app called “%s”."), a.arg.c_str());
+            swprintf_s(b, T(L"Ich finde keine App namens â€ž%sâ€œ.", L"I can't find an app called â€œ%sâ€."), a.arg.c_str());
             return b;
         }
         Log(L"assistant: open %s%s", e.name.c_str(), g_aiDryRun ? L" (dry run)" : L"");
         if (!g_aiDryRun) apps::Launch(e);
-        swprintf_s(b, T(L"Öffne %s.", L"Opening %s."), e.name.c_str());
+        swprintf_s(b, T(L"Ã–ffne %s.", L"Opening %s."), e.name.c_str());
         return b;
     }
     case AiAction::Timer: {
@@ -405,7 +405,7 @@ static std::wstring Execute(const AiAction& a) {
                 if (id) g_timers[id] = a.arg;
             }
         }
-        swprintf_s(b, T(L"Timer läuft: %s (%s).", L"Timer started: %s (%s)."), DurationText(secs).c_str(), a.arg.c_str());
+        swprintf_s(b, T(L"Timer lÃ¤uft: %s (%s).", L"Timer started: %s (%s)."), DurationText(secs).c_str(), a.arg.c_str());
         return b;
     }
     case AiAction::Dark:
@@ -440,8 +440,8 @@ static std::wstring Execute(const AiAction& a) {
             ep->SetMasterVolumeLevelScalar(v, nullptr);
             if (v > 0) ep->SetMute(FALSE, nullptr);
         }
-        if (!ep) return T(L"Ich finde kein Audiogerät.", L"No audio device found.");
-        swprintf_s(b, T(L"Lautstärke: %d %%.", L"Volume: %d%%."), (int)std::lround(v * 100));
+        if (!ep) return T(L"Ich finde kein AudiogerÃ¤t.", L"No audio device found.");
+        swprintf_s(b, T(L"LautstÃ¤rke: %d %%.", L"Volume: %d%%."), (int)std::lround(v * 100));
         return b;
     }
     default: return L"";
@@ -449,10 +449,10 @@ static std::wstring Execute(const AiAction& a) {
 }
 
 // ---- The assistant: Siri-like, inside the Dynamic Island -----------------------------------
-// Ctrl twice (or the logo in the menu bar): the island's black shape grows into a large oval lens
-// with a glowing streak of wine red and white light (listening, thinking, speaking). The question
-// field pops out of the island under it, the answer pops out as a black card under the field and
-// is read out (voice.h). Esc or a click elsewhere: everything goes back into the island.
+// Ctrl twice (or the logo in the menu bar): the island grows into one black bubble with a Liquid
+// Glass edge. On top a glowing streak of wine red and white light (listening, thinking, speaking),
+// under it the question field; the answer appears below in the same bubble, which grows downward,
+// and is read out (voice.h). Esc or a click elsewhere: the bubble shrinks back into the island.
 static void DrawSpeaker(ID2D1DeviceContext* dc, float cx, float cy, float s, bool on, const D2D1_COLOR_F& c) {
     ComPtr<ID2D1PathGeometry> p;
     gfx.d2d->CreatePathGeometry(&p);
@@ -496,9 +496,7 @@ public:
     TextField field;
     bool open = false, closing = false, busy = false, showCard = false;
     double openedAt = 0, lastUse = 0, closeAt = 0;
-    Spring pw, ph, pr, py;      // the lens (design px): width, height, corner radius, top
-    Spring fieldA;              // question field: pop (0..1, overshoots)
-    Spring cardA, cardH;        // answer card: pop (0..1, overshoots) and height (physical px)
+    Spring bw, bh, br, by;      // the bubble (design px): width, height, corner radius, top
     bool notchStyle = false;
     AiRequestPtr req;
     int gen = 0;
@@ -507,88 +505,87 @@ public:
     float scroll = 0;
     bool userScrolled = false;
 
-    static constexpr float kLensW = 156, kLensH = 92, kW = 420, kFieldH = 46, kGap = 10, kCardMax = 360, kPad = 40, kTop = 4;
+    // One bubble that grows out of the island: the light on top, the question field under it and
+    // the answer below that (design px). The edge is real Liquid Glass (kRim wide).
+    static constexpr float kW = 440, kLightH = 78, kFieldH = 46, kAnswerMax = 340, kRadius = 44, kPad = 40, kTop = 4, kRim = 5;
 
     void init() {
         create(L"QuasarOS Assistant", true);
-        cardH.stiffness = 300; cardH.damping = 30;
         shell.add(this);
     }
 
     void springs(bool fast) {
-        for (Spring* s : {&pw, &ph, &pr, &py}) { s->stiffness = fast ? 420.0f : 230.0f; s->damping = fast ? 36.0f : 19.0f; }
-        for (Spring* s : {&fieldA, &cardA}) { s->stiffness = fast ? 520.0f : 260.0f; s->damping = fast ? 44.0f : 17.0f; }
+        for (Spring* s : {&bw, &bh, &br, &by}) { s->stiffness = fast ? 420.0f : 230.0f; s->damping = fast ? 36.0f : 20.0f; }
     }
 
     void place() {
         RECT m = g.monitor;
-        int W = Si(kW + 2 * kPad), H = Si(kTop + kLensH + kGap + kFieldH + 8 + kCardMax + kPad);
+        int W = Si(kW + 2 * kPad), H = Si(kTop + kLightH + kFieldH + kAnswerMax + 30 + kPad);
         setBounds((m.left + m.right) / 2 - W / 2, m.top, W, H);
     }
     float cx() const { return (float)w / 2; }
-    D2D1_RECT_F pill() const {   // the lens
-        float W = S(std::max(0.0f, pw.x)), H = S(std::max(0.0f, ph.x)), top = S(py.x);
+    D2D1_RECT_F bubble() const {
+        float W = S(std::max(0.0f, bw.x)), H = S(std::max(0.0f, bh.x)), top = S(by.x);
         return D2D1::RectF(cx() - W / 2, top, cx() + W / 2, top + H);
     }
-    // The field and the card hang under where the lens ends up (they do not wobble with it).
-    D2D1_RECT_F fieldRect() const {
-        float top = S((notchStyle ? 0.0f : kTop) + kLensH + kGap);
-        return D2D1::RectF(cx() - S(kW) / 2, top, cx() + S(kW) / 2, top + S(kFieldH));
+    float radius() const {
+        D2D1_RECT_F b = bubble();
+        return std::min(S(std::max(0.0f, br.x)), std::min(b.bottom - b.top, b.right - b.left) / 2);
     }
-    D2D1_RECT_F cardRect() const {
-        float top = fieldRect().bottom + S(8);
-        return D2D1::RectF(cx() - S(kW) / 2, top, cx() + S(kW) / 2, top + std::max(0.0f, cardH.x));
+    // How far the island has grown into the bubble (0 island, 1 bubble).
+    float grow() const { return std::clamp((bw.x - 83.0f) / (kW - 83.0f), 0.0f, 1.0f); }
+    // The parts sit where the full bubble puts them; while it grows they are clipped by it.
+    D2D1_RECT_F fieldRect() const {
+        float top = S(by.x) + S(kLightH);
+        return D2D1::RectF(cx() - S(kW) / 2 + S(kRim), top, cx() + S(kW) / 2 - S(kRim), top + S(kFieldH));
+    }
+    D2D1_RECT_F answerRect() const {
+        D2D1_RECT_F f = fieldRect();
+        return D2D1::RectF(f.left, f.bottom, f.right, f.bottom + std::min(contentH(), S(kAnswerMax)));
     }
 
-    // ---- card content: the last question and its answer ----
+    // ---- answer content: the last question and its answer ----
     const Msg* lastUser() const {
         for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) if (it->user) return &*it;
         return nullptr;
     }
     const Msg* lastAnswer() const { return !msgs.empty() && !msgs.back().user ? &msgs.back() : nullptr; }
-    float textW() const { return S(kW) - S(48); }
+    float textW() const { return S(kW) - S(52); }
     IDWriteTextFormat* qFont() const { return AiWrapFont(S(13), false, Weight::Medium); }
     IDWriteTextFormat* aFont() const { return AiWrapFont(S(15)); }
+    bool showQuestion() const { return lastUser() && (msgs.back().user || msgs.size() >= 2); }
     float qH() const {
         auto* u = lastUser();
-        if (!u || (lastAnswer() == nullptr && false)) return 0;
-        return u ? std::min(AiTextHeight(u->text, qFont(), textW()), S(38)) : 0;
+        if (!u) return 0;
+        return std::min(AiTextHeight(u->text, qFont(), textW()), S(38));
     }
     float aH() const {
         auto* a = lastAnswer();
-        if (!a) return S(22);
-        if (a->pending && a->text.empty()) return S(22);
+        if (!a || (a->pending && a->text.empty())) return S(22);
         return AiTextHeight(a->text, aFont(), textW());
     }
-    float contentH() const {
+    float contentH() const {   // physical px
         if (!showCard || msgs.empty()) return 0;
-        float h = S(18);
-        if (lastUser() && (msgs.back().user || msgs.size() >= 2)) h += qH() + S(8);
+        float h = S(14);
+        if (showQuestion()) h += qH() + S(8);
         return h + aH() + S(20);
+    }
+    float targetH() const {
+        float a = std::min(contentH(), S(kAnswerMax)) / S(1.0f);
+        return kLightH + kFieldH + (a > 0 ? a : 6.0f);
     }
 
     void relayout() {
-        float ch = contentH();
-        cardH.target = std::min(ch, S(kCardMax));
-        cardA.target = (ch > 0 && !closing) ? 1.0f : 0.0f;
-        if (!userScrolled) scroll = std::max(0.0f, ch - S(kCardMax));
+        if (!closing) bh.target = targetH();
+        if (!userScrolled) scroll = std::max(0.0f, contentH() - S(kAnswerMax));
         invalidate();
     }
 
     void updateRegion() {
-        D2D1_RECT_F p = pill();
+        D2D1_RECT_F b = bubble();
         float pad = S(6);
-        std::vector<RegionRect> rr{{D2D1::RectF(p.left - pad, std::max(0.0f, p.top - pad), p.right + pad, p.bottom + pad), S(std::max(0.0f, pr.x)) + pad}};
-        if (fieldA.target > 0 || fieldA.x > 0.02f) {
-            D2D1_RECT_F f = fieldRect();
-            rr.push_back({D2D1::RectF(f.left - pad, f.top - pad, f.right + pad, f.bottom + pad), S(kFieldH / 2) + pad});
-        }
-        if (cardA.target > 0 || cardA.x > 0.02f) {
-            D2D1_RECT_F c = cardRect();
-            float hgt = std::max(cardH.x, cardH.target);
-            rr.push_back({D2D1::RectF(c.left - pad, c.top - pad, c.right + pad, c.top + hgt + pad), S(30) + pad});
-        }
-        setHitRegion(rr);
+        float H = std::max(bh.x, bh.target);
+        setHitRegion({{D2D1::RectF(b.left - pad, std::max(0.0f, b.top - pad), b.right + pad, b.top + S(H) + pad), radius() + pad}});
     }
 
     void islandFrom(float& W, float& H, float& R, float& T) {
@@ -612,20 +609,19 @@ public:
     void show_(bool activate) {
         if (NowSeconds() - lastUse > 600 && !busy) msgs.clear();   // a fresh start after 10 minutes
         place();
-        float W, H, R, T;
         notchStyle = false;
+        float W, H, R, T;
         if (!(open && closing)) {
             islandFrom(W, H, R, T);
-            pw.snap(W); ph.snap(H); pr.snap(R); py.snap(T);
-            fieldA.snap(0);
-            cardA.snap(0);
-            cardH.snap(0);
+            bw.snap(W); bh.snap(H); br.snap(R); by.snap(T);
             showCard = false;
+        } else {
+            islandFrom(W, H, R, T);   // only for notchStyle
         }
         springs(false);
-        pw.target = kLensW; ph.target = kLensH; pr.target = kLensH / 2; py.target = notchStyle ? 0.0f : kTop;
         open = true;
         closing = false;
+        bw.target = kW; br.target = kRadius; by.target = notchStyle ? 0.0f : kTop;
         openedAt = NowSeconds();
         scroll = 0;
         userScrolled = false;
@@ -655,9 +651,7 @@ public:
         float W, H, R, T;
         islandFrom(W, H, R, T);
         springs(true);
-        pw.target = W; ph.target = H; pr.target = R; py.target = T;
-        fieldA.target = 0;
-        cardA.target = 0;
+        bw.target = W; bh.target = H; br.target = R; by.target = T;
         invalidate();
     }
 
@@ -786,19 +780,15 @@ public:
     }
 
     // ---- Layer ----
-    bool usesGlass() const override { return false; }
     bool animating() const override {
-        return visible() && (!pw.settled() || !ph.settled() || !pr.settled() || !py.settled() || !fieldA.settled() || !cardA.settled() || !cardH.settled() ||
-                             busy || VoiceSpeaking() || NowSeconds() - openedAt < 0.5 || closing || open);
+        return visible() && (!bw.settled() || !bh.settled() || !br.settled() || !by.settled() || busy || VoiceSpeaking() || closing || open);
     }
     void update(float dt) override {
         if (!visible()) return;
-        // The field pops out a moment after the lens.
-        if (open && !closing && NowSeconds() - openedAt > 0.10) fieldA.target = 1;
-        for (Spring* s : {&pw, &ph, &pr, &py, &fieldA, &cardA, &cardH}) s->step(dt);
+        for (Spring* s : {&bw, &bh, &br, &by}) s->step(dt);
         updateRegion();
         if (closing) {
-            bool done = pw.settled() && ph.settled() && py.settled() && cardA.x < 0.02f && fieldA.x < 0.02f;
+            bool done = bw.settled() && bh.settled() && by.settled();
             if (done || NowSeconds() - closeAt > 0.8) finishClose();
         }
     }
@@ -806,7 +796,7 @@ public:
     float contentAlpha() const {
         double now = NowSeconds();
         if (closing) return (float)std::clamp(1.0 - (now - closeAt) / 0.12, 0.0, 1.0);
-        return (float)std::clamp((now - openedAt - 0.10) / 0.18, 0.0, 1.0);
+        return (float)std::clamp((now - openedAt - 0.12) / 0.18, 0.0, 1.0);
     }
     float energy() const {
         double t = NowSeconds();
@@ -816,75 +806,84 @@ public:
     }
 
     D2D1_RECT_F voiceRect() const {
-        D2D1_RECT_F p = fieldRect();
-        float cy = (p.top + p.bottom) / 2;
-        return D2D1::RectF(p.right - S(44), cy - S(16), p.right - S(10), cy + S(16));
+        D2D1_RECT_F f = fieldRect();
+        float cy = (f.top + f.bottom) / 2;
+        return D2D1::RectF(f.right - S(46), cy - S(16), f.right - S(12), cy + S(16));
     }
 
-    void drawShadow(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, float rad, float a) {
-        const int n = 6;
-        for (int i = n; i >= 1; --i) {
-            float t = (float)i / n, grow = S(8) * t;
-            D2D1_RECT_F r = D2D1::RectF(b.left - grow, b.top - grow + S(3) * t, b.right + grow, b.bottom + grow + S(3) * t);
-            float rr = std::min(rad + grow, (r.bottom - r.top) / 2);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(r, rr, rr), Brush(dc, Rgba(0, 0, 0, 0.05f * a * (1.0f - t * 0.8f))));
-        }
-    }
-
-    // Pop transform: grows out of the lens (scale around the lens' bottom centre).
-    void pushPop(ID2D1DeviceContext* dc, float k, D2D1_MATRIX_3X2_F& old) {
-        dc->GetTransform(&old);
-        float sc = 0.5f + 0.5f * std::max(0.0f, k);
-        D2D1_RECT_F p = pill();
-        dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(cx(), p.bottom - S(10))) * old);
+    // The edge of the bubble is real Liquid Glass (the shader of the Dock); the black inside is
+    // drawn over it and leaves only the rim.
+    void glassShapes(std::vector<GlassShape>& out) override {
+        float k = grow();
+        if (k <= 0.01f) return;
+        GlassShape s;
+        D2D1_RECT_F b = bubble();
+        float rad = radius();
+        if (notchStyle) b.top -= rad;   // MacBook notch: hangs from the top edge
+        s.rect = b;
+        s.radius = rad;
+        s.opacity = k;
+        s.regular = false;   // clear glass like the Dock
+        s.noClamp = true;
+        out.push_back(s);
     }
 
     void draw(ID2D1DeviceContext* dc) override {
-        if (cardA.x > 0.01f && cardH.x > 1) drawCard(dc);
-        if (fieldA.x > 0.01f) drawField(dc);
-        D2D1_RECT_F p = pill();
-        float rad = std::min(S(std::max(0.0f, pr.x)), std::min(p.bottom - p.top, p.right - p.left) / 2);
-        D2D1_RECT_F pp = p;
-        if (notchStyle) pp.top -= rad;   // MacBook notch: hangs from the top edge
-        drawShadow(dc, p, rad, 1);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(pp, rad, rad), Brush(dc, Rgba(0, 0, 0, 1)));
-        // Glass edge of the lens.
-        float grow = std::clamp((pw.x - 83.0f) / (kLensW - 83.0f), 0.0f, 1.0f);
-        if (grow > 0.02f) {
-            D2D1_RECT_F e = D2D1::RectF(pp.left + S(0.75f), pp.top + S(0.75f), pp.right - S(0.75f), pp.bottom - S(0.75f));
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(e, rad - S(0.75f), rad - S(0.75f)), Brush(dc, Rgba(1, 1, 1, 0.20f * grow)), S(1.5f));
+        D2D1_RECT_F b = bubble();
+        float rad = radius();
+        D2D1_RECT_F bb = b;
+        if (notchStyle) bb.top -= rad;
+        float k = grow();
+        // Black inside; the island itself (no rim yet) is all black.
+        float rim = S(kRim) * k;
+        D2D1_RECT_F in = D2D1::RectF(bb.left + rim, bb.top + rim, bb.right - rim, bb.bottom - rim);
+        float inR = std::max(0.0f, rad - rim);
+        if (k < 1.0f) dc->FillRoundedRectangle(D2D1::RoundedRect(bb, rad, rad), Brush(dc, Rgba(0, 0, 0, 1.0f - k)));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(in, inR, inR), Brush(dc, Rgba(0, 0, 0, 1)));
+        // Light on the glass: a bright line along the outer edge (stronger at the top) and a fine
+        // line where the glass meets the black.
+        if (k > 0.01f) {
+            D2D1_RECT_F o = D2D1::RectF(bb.left + S(0.75f), bb.top + S(0.75f), bb.right - S(0.75f), bb.bottom - S(0.75f));
+            ComPtr<ID2D1GradientStopCollection> gs;
+            D2D1_GRADIENT_STOP st[3] = {{0.0f, Rgba(1, 1, 1, 0.85f * k)}, {0.45f, Rgba(1, 1, 1, 0.30f * k)}, {1.0f, Rgba(1, 1, 1, 0.55f * k)}};
+            dc->CreateGradientStopCollection(st, 3, &gs);
+            ComPtr<ID2D1LinearGradientBrush> lb;
+            if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, b.top), D2D1::Point2F(0, b.bottom)), gs.Get(), &lb);
+            if (lb) dc->DrawRoundedRectangle(D2D1::RoundedRect(o, rad - S(0.75f), rad - S(0.75f)), lb.Get(), S(1.5f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(in, inR, inR), Brush(dc, Rgba(1, 1, 1, 0.16f * k)), S(1));
         }
-        // The light: grows from a point in the middle of the island.
+        // Everything inside is clipped by the bubble.
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(in, inR, inR), &geo);
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geo.Get()), nullptr);
         double now = NowSeconds();
+        // The light grows from a point in the middle of the island.
         float la = closing ? contentAlpha() : (float)std::clamp((now - openedAt) / 0.22, 0.0, 1.0);
         float lk = closing ? contentAlpha() : (float)(1.0 - std::pow(1.0 - la, 3.0));
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(pp, rad, rad), &geo);
-        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geo.Get()), nullptr);
-        float len = (p.right - p.left) * 0.78f * (0.25f + 0.75f * lk);
-        float thick = (p.bottom - p.top) * 0.16f * (1.0f + 0.9f * VoiceLevel());
-        AiDrawStreak(dc, cx(), (p.top + p.bottom) / 2, len, thick, now, energy(), busy, la);
+        float lightTop = S(by.x) + (notchStyle ? S(4) : 0.0f);
+        float lightCy = std::min(lightTop + S(kLightH) / 2 + S(2), (b.top + b.bottom) / 2);
+        float len = S(kW) * 0.46f * (0.2f + 0.8f * lk) * (0.35f + 0.65f * k);
+        float thick = S(kLightH) * 0.15f * (1.0f + 0.9f * VoiceLevel()) * (0.5f + 0.5f * k);
+        AiDrawStreak(dc, cx(), lightCy, len, thick, now, energy(), busy, la);
+        float ca = contentAlpha();
+        if (ca > 0.01f) {
+            drawField(dc, ca);
+            if (contentH() > 0) drawAnswer(dc, ca);
+        }
         dc->PopLayer();
     }
 
-    void drawField(ID2D1DeviceContext* dc) {
-        D2D1_MATRIX_3X2_F old;
-        pushPop(dc, fieldA.x, old);
+    void drawField(ID2D1DeviceContext* dc, float a) {
         D2D1_RECT_F f = fieldRect();
-        float a = std::clamp(fieldA.x * 1.6f, 0.0f, 1.0f);
-        if (closing) a *= contentAlpha();
-        float rad = (f.bottom - f.top) / 2;
-        drawShadow(dc, f, rad, a);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(f, rad, rad), Brush(dc, Rgba(0.04f, 0.04f, 0.045f, a)));
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(f.left + S(0.5f), f.top + S(0.5f), f.right - S(0.5f), f.bottom - S(0.5f)), rad, rad),
-                                 Brush(dc, Rgba(1, 1, 1, 0.10f * a)), S(1));
-        float cy = (f.top + f.bottom) / 2;
-        AiDrawLogo(dc, f.left + S(12) + S(11), cy, S(11), NowSeconds(), energy(), a);
-        D2D1_RECT_F tr = D2D1::RectF(f.left + S(12) + S(22) + S(12), f.top, f.right - S(50), f.bottom);
+        D2D1_RECT_F pillR = D2D1::RectF(f.left + S(10), f.top + S(3), f.right - S(10), f.bottom - S(5));
+        float pr = (pillR.bottom - pillR.top) / 2;
+        dc->FillRoundedRectangle(D2D1::RoundedRect(pillR, pr, pr), Brush(dc, Rgba(1, 1, 1, 0.08f * a)));
+        float cy = (pillR.top + pillR.bottom) / 2;
+        D2D1_RECT_F tr = D2D1::RectF(pillR.left + S(16), pillR.top, pillR.right - S(44), pillR.bottom);
         dc->PushAxisAlignedClip(tr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto* fnt = Font(S(16));
+        auto* fnt = Font(S(15));
         if (field.text.empty())
-            DrawText(dc, busy ? std::wstring(T(L"Denkt nach …", L"Thinking…")) : std::wstring(T(L"Quasar fragen", L"Ask Quasar")), fnt, tr, Rgba(1, 1, 1, 0.42f * a), true);
+            DrawText(dc, busy ? std::wstring(T(L"Denkt nach â€¦", L"Thinkingâ€¦")) : std::wstring(T(L"Quasar fragen", L"Ask Quasar")), fnt, tr, Rgba(1, 1, 1, 0.45f * a), true);
         else {
             // Long questions scroll to the left so the end stays visible.
             float tw = MeasureText(field.text, fnt).width;
@@ -894,45 +893,31 @@ public:
         if (field.caretOn && (g.headless || GetForegroundWindow() == hwnd) && !closing) {
             float tw = field.text.empty() ? 0 : std::min(MeasureText(field.text, fnt).width, tr.right - tr.left - S(4));
             float x0 = tr.left + tw + S(1);
-            dc->FillRectangle(D2D1::RectF(x0, cy - S(10), x0 + S(2), cy + S(10)), Brush(dc, D2D1::ColorF(0xD8456A, a)));
+            dc->FillRectangle(D2D1::RectF(x0, cy - S(9), x0 + S(2), cy + S(9)), Brush(dc, D2D1::ColorF(0xD8456A, a)));
         }
         dc->PopAxisAlignedClip();
         if (VoiceAvailable()) {
             D2D1_RECT_F v = voiceRect();
-            DrawSpeaker(dc, (v.left + v.right) / 2, (v.top + v.bottom) / 2, S(18), VoiceWanted(), Rgba(1, 1, 1, (VoiceWanted() ? 0.75f : 0.4f) * a));
+            DrawSpeaker(dc, (v.left + v.right) / 2 - S(4), cy, S(17), VoiceWanted(), Rgba(1, 1, 1, (VoiceWanted() ? 0.75f : 0.4f) * a));
         }
-        dc->SetTransform(old);
     }
 
-    void drawCard(ID2D1DeviceContext* dc) {
-        D2D1_RECT_F c = cardRect();
-        float k = std::max(0.0f, cardA.x);
-        float a = std::clamp(k * 1.6f, 0.0f, 1.0f) * (closing ? contentAlpha() * 0.6f + 0.4f * std::clamp(k, 0.0f, 1.0f) : 1.0f);
-        D2D1_MATRIX_3X2_F old;
-        pushPop(dc, k, old);   // pops out of the island (overshoots a little)
-        float rad = std::min(S(30), (c.bottom - c.top) / 2);
-        drawShadow(dc, c, rad, a);
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(c, rad, rad), &geo);
-        D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(D2D1::InfiniteRect(), geo.Get());
-        lp.opacity = a;
-        dc->PushLayer(lp, nullptr);
-        dc->FillRectangle(c, Brush(dc, Rgba(0.04f, 0.04f, 0.045f, 1)));
-        float x0 = c.left + S(24);
-        float yy = c.top + S(18) - scroll;
-        auto* u = lastUser();
-        if (u && (msgs.back().user || msgs.size() >= 2)) {
+    void drawAnswer(ID2D1DeviceContext* dc, float a) {
+        D2D1_RECT_F r = answerRect();
+        dc->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        float x0 = cx() - S(kW) / 2 + S(26);
+        float yy = r.top + S(14) - scroll;
+        if (showQuestion()) {
             float h = qH();
             dc->PushAxisAlignedClip(D2D1::RectF(x0, yy, x0 + textW(), yy + h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            AiDrawWrapped(dc, u->text, qFont(), D2D1::RectF(x0, yy, x0 + textW(), yy + h + S(40)), D2D1::ColorF(0xF2C4D1, 0.72f));
+            AiDrawWrapped(dc, lastUser()->text, qFont(), D2D1::RectF(x0, yy, x0 + textW(), yy + h + S(40)), D2D1::ColorF(0xF2C4D1, 0.72f * a));
             dc->PopAxisAlignedClip();
             yy += h + S(8);
         }
         auto* ans = lastAnswer();
-        if (!ans || (ans->pending && ans->text.empty())) AiDrawDots(dc, x0, yy + S(11), S(7), D2D1::ColorF(0xF6D3DD, 0.8f));
-        else AiDrawWrapped(dc, ans->text, aFont(), D2D1::RectF(x0, yy, x0 + textW(), yy + aH() + S(4)), Rgba(1, 1, 1, ans->error ? 0.55f : 0.94f));
-        dc->PopLayer();
-        dc->SetTransform(old);
+        if (!ans || (ans->pending && ans->text.empty())) AiDrawDots(dc, x0, yy + S(11), S(7), D2D1::ColorF(0xF6D3DD, 0.8f * a));
+        else AiDrawWrapped(dc, ans->text, aFont(), D2D1::RectF(x0, yy, x0 + textW(), yy + aH() + S(4)), Rgba(1, 1, 1, (ans->error ? 0.55f : 0.94f) * a));
+        dc->PopAxisAlignedClip();
     }
 
     bool onKey(UINT vk, bool down) override {
@@ -948,7 +933,7 @@ public:
         if (field.onChar(c)) invalidate();
     }
     void onWheel(float delta) override {
-        float maxS = std::max(0.0f, contentH() - S(kCardMax));
+        float maxS = std::max(0.0f, contentH() - S(kAnswerMax));
         scroll = std::clamp(scroll - delta * S(48), 0.0f, maxS);
         userScrolled = scroll < maxS - 1;
         invalidate();
@@ -962,8 +947,7 @@ public:
             invalidate();
             return;
         }
-        D2D1_RECT_F c = cardRect();
-        if (!PtIn(pill(), mx, my) && !(fieldA.x > 0.5f && PtIn(fieldRect(), mx, my)) && !(cardA.x > 0.5f && PtIn(c, mx, my))) close();
+        if (!PtIn(bubble(), mx, my)) close();
     }
     void onActivate(bool active) override {
         if (!active && open && !closing && NowSeconds() - openedAt > 0.4) {
@@ -1029,8 +1013,7 @@ void AiAssistantAsk(const std::wstring& text) {
 bool AiAssistantContains(POINT p) {
     if (!g_asst || !g_asst->open) return false;
     float mx = (float)(p.x - g_asst->x), my = (float)(p.y - g_asst->y);
-    return PtIn(g_asst->pill(), mx, my) || (g_asst->fieldA.x > 0.5f && PtIn(g_asst->fieldRect(), mx, my)) ||
-           (g_asst->cardA.x > 0.5f && PtIn(g_asst->cardRect(), mx, my));
+    return PtIn(g_asst->bubble(), mx, my);
 }
 
 void AiAssistantClose() { if (g_asst) g_asst->close(); }
