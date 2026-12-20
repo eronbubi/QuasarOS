@@ -16,7 +16,7 @@
 
 namespace q {
 
-const wchar_t* kQuasarVersion = L"2.0.1";
+const wchar_t* kQuasarVersion = L"2.0.2";
 
 namespace {
 
@@ -316,8 +316,8 @@ std::atomic<bool> g_checking{false};
 // Offscreen tests: the card for a made-up newer version.
 void HeadlessUpdateCard() {
     Release r;
-    r.tag = L"v2.0.1";
-    r.version = L"2.0.1";
+    r.tag = L"v2.0.3";
+    r.version = L"2.0.3";
     if (!g_card) g_card = new UpdateCard();
     g_card->open(r);
 }
@@ -366,6 +366,26 @@ int ApplyUpdate(const std::wstring& src, const std::wstring& dst, DWORD pid) {
             if (!copied) Sleep(250);
         }
         ok &= copied;
+    }
+    // The scripts for Quasar Intelligence and the voice (voice\*.ps1, *.py) come with each release.
+    {
+        std::wstring vsrc = src + L"\\voice", vdst = dst + L"\\voice";
+        WIN32_FIND_DATAW fd{};
+        HANDLE fh = FindFirstFileW((vsrc + L"\\*").c_str(), &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            CreateDirectoryW(vdst.c_str(), nullptr);
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                std::wstring from = vsrc + L"\\" + fd.cFileName, to = vdst + L"\\" + fd.cFileName;
+                bool copied = false;
+                for (int i = 0; i < 40 && !copied; ++i) {
+                    copied = CopyFileW(from.c_str(), to.c_str(), FALSE) != 0;
+                    if (!copied) Sleep(250);
+                }
+                ok &= copied;
+            } while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+        }
     }
     if (!ok) {
         MessageBoxW(nullptr, T(L"Das Update konnte nicht alle Dateien ersetzen. Bitte QuasarOS schließen und erneut versuchen.",

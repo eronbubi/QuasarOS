@@ -336,7 +336,7 @@ bool StartShell() {
     AddTray();
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
-    SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 6 hours
+    SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 30 minutes
     SetTimer(g.mainWnd, kAiSetupTimer, 12 * 1000, nullptr);  // first start of a new version: set up Quasar Intelligence
     PumpPending();
     TitlebarsStart();
@@ -510,7 +510,9 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
         if (wp == kAiSetupTimer) { KillTimer(h, kAiSetupTimer); AiSetupMaybeOffer(); return true; }
         if (wp == kUpdateTimer) {
-            SetTimer(h, kUpdateTimer, 6 * 60 * 60 * 1000, nullptr);
+            // Every 30 minutes: 48 requests a day stay far below GitHub's limit of 60 per hour,
+            // and a version the user put off with "Later" is not shown again automatically.
+            SetTimer(h, kUpdateTimer, 30 * 60 * 1000, nullptr);
             if (!g.testMode) CheckForUpdates(false);
             return true;
         }
@@ -556,6 +558,11 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         DesktopMenuAt(p);
         return true;
     }
+    case WM_POWERBROADCAST:
+        // After sleep the next check could be up to 30 minutes away: check a minute after waking
+        // up (the network needs a moment).
+        if (wp == PBT_APMRESUMEAUTOMATIC) SetTimer(g.mainWnd, kUpdateTimer, 60 * 1000, nullptr);
+        return false;
     case WM_Q_FULLSCREEN:
         if (HWND fg = GetForegroundWindow(); fg && !IsOwnWindow(fg)) {
             HWND root = GetAncestor(fg, GA_ROOTOWNER);
