@@ -83,8 +83,9 @@ https://github.com/eronbubi/QuasarOS als Quelle.
 2. Prüfe die SHA-256-Prüfsumme des Zips gegen SHA256SUMS.txt. Stimmt sie nicht,
    brich ab und sag mir Bescheid.
 3. Läuft QuasarOS schon, frag mich, ob du es beenden darfst (Strg+Alt+Shift+Q).
-4. Entpacke das Zip nach %LOCALAPPDATA%\Programs\QuasarOS, sodass QuasarOS.exe und
-   QuasarFiles.exe direkt in diesem Ordner liegen. Ersetze dabei nur diese Dateien.
+4. Entpacke das Zip nach %LOCALAPPDATA%\Programs\QuasarOS, sodass QuasarOS.exe,
+   QuasarFiles.exe und der Ordner voice direkt in diesem Ordner liegen. Ersetze dabei nur
+   die Dateien aus dem Zip.
 5. Lege im Startmenü eine Verknüpfung "QuasarOS" auf QuasarOS.exe an.
 6. Starte QuasarOS.exe. Fragt Windows SmartScreen nach, erkläre mir, dass die exe nicht
    signiert ist, und lass mich selbst entscheiden.
@@ -94,6 +95,38 @@ https://github.com/eronbubi/QuasarOS als Quelle.
 Ändere ohne meine Zustimmung keine weiteren Windows-Einstellungen (Autostart,
 Sperrbildschirm) und schalte keine Sicherheitsfunktionen aus.
 ```
+
+<details>
+<summary><b>Prompt: auf die neueste Version aktualisieren</b></summary>
+
+<br>
+
+```text
+Aktualisiere QuasarOS auf diesem PC auf die neueste Version. Nutze nur das offizielle
+Repository https://github.com/eronbubi/QuasarOS als Quelle.
+
+1. Finde heraus, wo QuasarOS installiert ist: Pfad des laufenden Prozesses QuasarOS.exe,
+   sonst die Aufgabe "QuasarOS" in der Aufgabenplanung, die Startmenü-Verknüpfung oder
+   %LOCALAPPDATA%\Programs\QuasarOS. Zeig mir den Ordner und die installierte Version
+   (Dateiversion von QuasarOS.exe), bevor du etwas änderst.
+2. Lade aus dem neuesten Release (https://github.com/eronbubi/QuasarOS/releases/latest)
+   QuasarOS-Windows-x64.zip und SHA256SUMS.txt in einen leeren Ordner und prüfe die
+   SHA-256-Prüfsumme. Stimmt sie nicht, brich ab und sag mir Bescheid.
+3. Läuft QuasarOS, bitte mich, es mit Strg+Alt+Shift+Q zu beenden, und warte, bis der
+   Prozess weg ist. Beende QuasarOS nicht selbst mit Gewalt.
+4. Ersetze im Installationsordner nur die Dateien aus dem Zip (QuasarOS.exe,
+   QuasarFiles.exe, den Ordner voice, LIESMICH.txt, LICENSE.txt). Lass den Datenordner
+   %LOCALAPPDATA%\QuasarOS mit meinen Einstellungen unverändert.
+5. Starte QuasarOS.exe aus dem Installationsordner und zeig mir die neue Version.
+6. Sag mir zum Schluss: Beim ersten Start fragt QuasarOS oben rechts, ob es Quasar
+   Intelligence einrichten soll. Das lädt je nach PC 2 bis 10 GB und passiert nur,
+   wenn ich selbst auf "Set up" klicke.
+
+Ändere ohne meine Zustimmung keine weiteren Windows-Einstellungen und schalte keine
+Sicherheitsfunktionen aus.
+```
+
+</details>
 
 <details>
 <summary><b>Prompt: aus dem Quellcode bauen</b></summary>
