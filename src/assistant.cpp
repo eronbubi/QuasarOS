@@ -489,6 +489,22 @@ static void DrawSpeaker(ID2D1DeviceContext* dc, float cx, float cy, float s, boo
     }
 }
 
+// The small model likes Markdown; the bubble shows plain text (**bold** -> bold, no # headings).
+static std::wstring PlainText(const std::wstring& in) {
+    std::wstring out;
+    out.reserve(in.size());
+    bool lineStart = true;
+    for (size_t i = 0; i < in.size(); ++i) {
+        wchar_t c = in[i];
+        if ((c == L'*' || c == L'_') && i + 1 < in.size() && in[i + 1] == c) { ++i; continue; }   // ** and __
+        if (c == L'`') continue;
+        if (lineStart && c == L'#') { while (i + 1 < in.size() && (in[i + 1] == L'#' || in[i + 1] == L' ')) ++i; continue; }
+        out += c;
+        lineStart = c == L'\n';
+    }
+    return out;
+}
+
 class Assistant : public Layer {
 public:
     struct Msg { bool user; std::wstring text; bool pending = false; bool error = false; };
@@ -746,7 +762,7 @@ public:
                          if (my != gen || msgs.empty()) return;
                          std::wstring cleaned;
                          ParseModelCommands(t, lastQuestion, cleaned);
-                         msgs.back().text = cleaned;
+                         msgs.back().text = PlainText(cleaned);
                          relayout();
                      },
                      [this, my, text](const std::wstring& t, const std::wstring& err) {
@@ -769,8 +785,8 @@ public:
                              }
                              if (!done.empty()) cleaned = cleaned.empty() ? done : cleaned + L"\n" + done;
                              if (cleaned.empty()) cleaned = T(L"Das kann ich leider noch nicht.", L"Sorry, I can't do that yet.");
-                             last.text = cleaned;
-                             speakProgress(cleaned, true);
+                             last.text = PlainText(cleaned);
+                             speakProgress(last.text, true);
                          }
                          lastUse = NowSeconds();
                          if (g_aiDryRun) Log(L"assistant answer: %s", last.text.c_str());   // developer runs only

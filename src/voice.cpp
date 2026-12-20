@@ -322,7 +322,8 @@ static void PlayNext() {
     g_playStart = NowSeconds();
     g_playLen = secs;
     g_playing = true;
-    PlaySoundW((LPCWSTR)g_wav.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    BOOL played = PlaySoundW((LPCWSTR)g_wav.data(), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    Log(L"voice: playing %.1f s%s", secs, played ? L"" : L" (PlaySound failed)");
 }
 
 static void Tick() {
