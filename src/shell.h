@@ -35,6 +35,7 @@ bool AutostartEnabled();
 void ApplySettingChange(const std::wstring& key);
 void TakeScreenshot(bool area);
 bool IsOwnWindow(HWND h);
+bool BarsHidden();   // menu bar, Dock and island hidden for a fullscreen window
 void RefreshDock();
 
 namespace desk {

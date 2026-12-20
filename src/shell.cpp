@@ -44,6 +44,8 @@ static HWINEVENTHOOK g_hookFg = nullptr, g_hookObj = nullptr, g_hookMin = nullpt
 static NOTIFYICONDATAW g_tray{};
 static bool g_started = false, g_stopped = false;
 static bool g_barsHidden = false;
+static int g_guardTicks = 0;
+static double g_lastReserve = 0;
 static bool g_systemApplied = false;
 
 bool IsOwnWindow(HWND h) {
@@ -62,9 +64,21 @@ void SendChord(std::initializer_list<WORD> vks) {
     SendInput((UINT)in.size(), in.data(), sizeof(INPUT));
 }
 
+bool BarsHidden() { return g_barsHidden; }
+
 static void SetBarsHidden(bool hidden) {
     if (hidden == g_barsHidden) return;
     g_barsHidden = hidden;
+    if (hidden) {
+        HWND fg = GetForegroundWindow();
+        HWND root = fg ? GetAncestor(fg, GA_ROOTOWNER) : nullptr;
+        if (root) fg = root;
+        wchar_t cls[64] = {};
+        if (fg) GetClassNameW(fg, cls, 64);
+        RECT r{};
+        if (fg && FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(fg, &r);
+        Log(L"bars hidden: fullscreen window %s (maximized %d, %d,%d-%d,%d)", cls, fg ? (int)IsZoomed(fg) : 0, r.left, r.top, r.right, r.bottom);
+    } else Log(L"bars shown");
     if (menubar) menubar->show(!hidden);
     if (dock) dock->show(!hidden);
     IslandSetHidden(hidden);   // QuasarOS 2.0: Dynamic Island
@@ -110,7 +124,7 @@ static void UpdateFocus(HWND fg) {
     }
     bool changed = f.hwnd != focus.hwnd || f.key != focus.key || f.name != focus.name;
     focus = f;
-    SetBarsHidden(!desktop && sys::IsFullscreenWindow(fg));
+    SetBarsHidden(!desktop && sys::IsFullscreenWindow(fg, true));
     if (changed && menubar) menubar->focusChanged();
     TitlebarsFocusChanged();
 }
@@ -475,8 +489,20 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
                 wchar_t cls[64] = {};
                 GetClassNameW(fg, cls, 64);
                 bool desk = !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Shell_TrayWnd");
-                bool fs = !desk && sys::IsFullscreenWindow(fg);
+                bool fs = !desk && sys::IsFullscreenWindow(fg, true);
                 if (fs != g_barsHidden) SetBarsHidden(fs);
+            }
+            // The space of the bars can get lost (Explorer forgot the appbars, another program reset
+            // the work area): windows would then maximize behind the menu bar and the Dock.
+            if (g_systemApplied && ++g_guardTicks % 25 == 0 && !sys::WorkAreaReserved() && NowSeconds() - g_lastReserve > 30) {
+                g_lastReserve = NowSeconds();
+                RECT wa{};
+                SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+                Log(L"work area %d,%d-%d,%d lost the space of the bars, reserving it again", wa.left, wa.top, wa.right, wa.bottom);
+                sys::UnregisterAppbars();
+                sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+                SetTimer(g.mainWnd, kIconTimer1, 1200, nullptr);
+                SetTimer(g.mainWnd, kIconTimer2, 4000, nullptr);
             }
             TitlebarsTick();
             return true;
@@ -531,7 +557,10 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         return true;
     }
     case WM_Q_FULLSCREEN:
-        SetBarsHidden(wp != 0 && sys::IsFullscreenWindow(GetForegroundWindow()));
+        if (HWND fg = GetForegroundWindow(); fg && !IsOwnWindow(fg)) {
+            HWND root = GetAncestor(fg, GA_ROOTOWNER);
+            SetBarsHidden(wp != 0 && sys::IsFullscreenWindow(root ? root : fg, true));
+        }
         return true;
     case WM_Q_TRAY:
         if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_LBUTTONUP) TrayMenu();

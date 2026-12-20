@@ -16,7 +16,7 @@
 
 namespace q {
 
-const wchar_t* kQuasarVersion = L"2.0.0";
+const wchar_t* kQuasarVersion = L"2.0.1";
 
 namespace {
 

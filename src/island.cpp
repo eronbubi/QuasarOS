@@ -1174,12 +1174,7 @@ void IslandStart() {
         SetTimer(g_island->hwnd, kTickTimer, 250, nullptr);
     }
     g_started = true;
-    if (!demo) {
-        HWND fg = GetForegroundWindow();
-        wchar_t cls[64] = {};
-        if (fg) GetClassNameW(fg, cls, 64);
-        g_island->hidden = fg && !IsOwnWindow(fg) && wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && sys::IsFullscreenWindow(fg);
-    }
+    if (!demo) g_island->hidden = BarsHidden();   // same state as the menu bar and the Dock
     ApplySources();
     ApplyKeyFlags();
     g_island->refresh();

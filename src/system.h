@@ -62,7 +62,12 @@ void StopWatchdog();
 // App icon drawn at runtime (tray, windows).
 HICON MakeLogoIcon(int size);
 
-// Fullscreen detection for hiding the bars.
-bool IsFullscreenWindow(HWND h);
+// Fullscreen detection. A window counts when it covers the whole monitor and is not maximized.
+// With maximizedToo a maximized window that covers the whole monitor counts as well (used for
+// hiding the bars, which would otherwise sit on top of it).
+bool IsFullscreenWindow(HWND h, bool maximizedToo = false);
+
+// False when the work area no longer keeps the space of the menu bar and the Dock free.
+bool WorkAreaReserved();
 
 } // namespace q::sys

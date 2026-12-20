@@ -153,6 +153,14 @@ void RegisterAppbars(int topH, int bottomH) {
     Log(L"appbars set, work area %d,%d-%d,%d", wa.left, wa.top, wa.right, wa.bottom);
 }
 
+bool WorkAreaReserved() {
+    if (!g_barTop || !g_barBottom) return true;   // nothing registered, nothing to keep
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(MonitorFromRect(&g.monitor, MONITOR_DEFAULTTOPRIMARY), &mi)) return true;
+    // Other appbars (a visible taskbar) may take more space, never less.
+    return mi.rcWork.top >= mi.rcMonitor.top + g_topH - 1 && mi.rcWork.bottom <= mi.rcMonitor.bottom - g_bottomH + 1;
+}
+
 void UnregisterAppbars() {
     for (HWND* h : {&g_barTop, &g_barBottom}) {
         if (!*h) continue;
@@ -722,11 +730,13 @@ void StopWatchdog() {
 }
 
 // ---- Fullscreen -----------------------------------------------------------
-bool IsFullscreenWindow(HWND h) {
+bool IsFullscreenWindow(HWND h, bool maximizedToo) {
     if (!h || !IsWindowVisible(h)) return false;
-    // A maximized window is never fullscreen. (Before the menu bar reserves its space, e.g. right
-    // after sign-in, a maximized window covers the whole screen and looked fullscreen.)
-    if (IsZoomed(h)) return false;
+    // A maximized window normally stops at the space kept free for the menu bar and the Dock, so
+    // it is not fullscreen. One that covers the whole screen anyway (the app ignores the reserved
+    // space, or the space is not reserved yet, e.g. right after sign-in) only counts where the
+    // caller asks for it: the bars hide then, because their glass cannot show what is behind them.
+    if (IsZoomed(h) && !maximizedToo) return false;
     wchar_t cls[64];
     GetClassNameW(h, cls, 64);
     if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) return false;
