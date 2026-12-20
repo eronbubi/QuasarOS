@@ -310,7 +310,8 @@ public:
         if (now - greenSince < 0.6) return;
         greenMenuShown = true;
         auto c = lightCenter(2);
-        arrange::ShowMenu(target, POINT{x + (LONG)(c.x - S(6)), y + (LONG)(c.y + S(10))});
+        RECT btn{x + (LONG)(c.x - S(10)), y + (LONG)(c.y - S(10)), x + (LONG)(c.x + S(10)), y + (LONG)(c.y + S(10))};
+        arrange::ShowMenu(target, POINT{x + (LONG)(c.x - S(6)), y + (LONG)(c.y + S(10))}, btn);
     }
     void onMouseDown(float mx, float my, int button) override {
         POINT sp;
@@ -321,6 +322,7 @@ public:
             return;
         }
         int b = buttonAt(mx, my);
+        arrange::CloseMenu();   // a click on the title bar closes the green button's menu
         if (b >= 0) { pressBtn = b; invalidate(); return; }
         // Drag the window with the native move loop (keeps Snap working).
         apps::ForceForeground(target);
@@ -729,6 +731,7 @@ void TitlebarsFocusChanged() {
 void TitlebarsTick() {
     if (!g_enabled) return;
     double now = NowSeconds();
+    arrange::TickMenu();
     std::vector<HWND> reprobe;
     for (auto& [h, o] : g_over) {
         o->syncZ();

@@ -17,8 +17,11 @@ void Arrange(HWND h, Place p);
 // Back to the size and place from before full screen or tiling. False if there is none.
 bool Restore(HWND h);
 bool CanRestore(HWND h);
-// The green button's menu (opens below the screen point).
-void ShowMenu(HWND h, POINT at);
+// The menu of the green button, opened below the screen point by resting the pointer on the button
+// (anchor: the button on screen). Like macOS it goes away once the pointer has left the button and the menu for a moment.
+void ShowMenu(HWND h, POINT at, RECT anchor = RECT{});
+void TickMenu();      // from the title bar tick
+void CloseMenu();
 // A window closed: forget it.
 void Forget(HWND h);
 

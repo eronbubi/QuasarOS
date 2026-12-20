@@ -13,6 +13,8 @@ struct Saved {
 };
 std::map<HWND, Saved> g_saved;
 PopupMenu* g_menu = nullptr;
+RECT g_anchor{};
+double g_awaySince = 0;
 
 // The invisible resize borders: how far the window rect reaches beyond its visible frame.
 RECT Borders(HWND h) {
@@ -127,9 +129,11 @@ void Arrange(HWND h, Place p) {
     PlaceFrame(h, r);
 }
 
-void ShowMenu(HWND h, POINT at) {
+void ShowMenu(HWND h, POINT at, RECT anchor) {
     if (!h || !IsWindow(h)) return;
     if (!g_menu) g_menu = new PopupMenu();
+    g_anchor = anchor;
+    g_awaySince = 0;
     bool fs = IsFullScreen(h);
     std::vector<MenuItem> m;
     m.push_back(Item(fs ? T(L"Vollbildmodus beenden", L"Exit Full Screen") : T(L"Vollbildmodus", L"Enter Full Screen"),
@@ -155,6 +159,21 @@ void ShowMenu(HWND h, POINT at) {
     m.push_back(Item(T(L"Zurück zur vorherigen Größe", L"Return to Previous Size"), [h] { Restore(h); }, !CanRestore(h)));
     g_menu->open(std::move(m), at.x, at.y);
 }
+
+void TickMenu() {
+    if (!g_menu || !g_menu->isOpen()) return;
+    POINT p;
+    GetCursorPos(&p);
+    RECT a = g_anchor;
+    InflateRect(&a, Si(6), Si(6));
+    bool close = g_menu->containsScreenPoint(p) || (a.right > a.left && PtInRect(&a, p));
+    if (close) { g_awaySince = 0; return; }
+    double now = NowSeconds();
+    if (g_awaySince == 0) g_awaySince = now;
+    else if (now - g_awaySince > 0.5) g_menu->close();
+}
+
+void CloseMenu() { if (g_menu && g_menu->isOpen()) g_menu->close(); }
 
 void Forget(HWND h) { g_saved.erase(h); }
 
