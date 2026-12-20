@@ -1,6 +1,7 @@
 // QuasarOS - reversible changes to Windows (taskbar, reserved space, pointers, wallpaper, lock screen).
 #include "system.h"
 #include "gfx.h"
+#include "tray.h"
 #include <shobjidl.h>
 #include <thread>
 
@@ -32,7 +33,8 @@ struct RestoreLock {
 bool HasPendingBackup() { return GetFileAttributesW(BackupPath().c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 // ---- Taskbar --------------------------------------------------------------
-static HWND Tray() { return FindWindowW(L"Shell_TrayWnd", nullptr); }
+// Explorer's taskbar (the menu bar icons have a window of the same class, tray.h).
+static HWND Tray() { return tray::ExplorerTray(); }
 
 static std::vector<HWND> SecondaryTrays() {
     std::vector<HWND> v;

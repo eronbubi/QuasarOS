@@ -279,7 +279,104 @@ void MenuBar::layout() {
     addR(sSearch, L"", S(34));
     if (battery_) addR(sBattery, L"", S(40));
     if (wifi_) addR(sWifi, L"", S(36));
+    // Icons of other apps, left of the system ones (like menu bar extras on macOS). What does not
+    // fit between the menus and the system items goes behind "»".
+    trayMore_.clear();
+    float tw = S(30);
+    float leftEnd = xx + S(24);
+    for (int i = (int)trayIcons_.size() - 1; i >= 0; --i) {
+        bool last = i == 0;
+        float need = last ? tw : tw * 2;   // keep room for "»" while more icons follow
+        if (rx - need < leftEnd) {
+            for (int j = 0; j <= i; ++j) trayMore_.push_back(trayIcons_[j]);
+            break;
+        }
+        if (gap && rx - tw < gapR && rx > gapL) rx = gapL;
+        right.push_back({kTray, i, L"", D2D1::RectF(rx - tw, 0, rx, hgt)});
+        rx -= tw;
+    }
+    if (!trayMore_.empty() && rx - S(26) >= leftEnd) {
+        if (gap && rx - S(26) < gapR && rx > gapL) rx = gapL;
+        right.push_back({kTrayMore, 0, L"\u00BB", D2D1::RectF(rx - S(26), 0, rx, hgt)});
+        rx -= S(26);
+    }
     for (auto it = right.rbegin(); it != right.rend(); ++it) items_.push_back(*it);
+    // Apps that ask where their icon is (to put their own menu next to it).
+    for (auto& it : items_)
+        if (it.kind == kTray && it.id < (int)trayIcons_.size())
+            tray::SetIconRect(trayIcons_[it.id], RECT{x + (LONG)it.r.left, y + (LONG)it.r.top, x + (LONG)it.r.right, y + (LONG)it.r.bottom});
+}
+
+void MenuBar::testTray(int count) {
+    trayIcons_.clear();
+    trayBmps_.clear();
+    LPCWSTR ids[] = {IDI_APPLICATION, IDI_INFORMATION, IDI_WARNING, IDI_ERROR, IDI_SHIELD, IDI_QUESTION};
+    for (int i = 0; i < count; ++i) {
+        tray::Icon ic;
+        ic.icon = CopyIcon(LoadIconW(nullptr, ids[i % 6]));
+        ic.tip = L"Test " + std::to_wstring(i + 1);
+        ic.serial = 900000 + (uint64_t)i;
+        trayIcons_.push_back(ic);
+    }
+    layout();
+    invalidate();
+}
+
+void MenuBar::trayChanged() {
+    trayIcons_ = tray::Running() ? tray::Visible() : std::vector<tray::Icon>{};
+    // Pictures of icons that are gone or changed.
+    for (auto it = trayBmps_.begin(); it != trayBmps_.end();) {
+        bool used = false;
+        for (auto& ic : trayIcons_) if (ic.serial == it->first) { used = true; break; }
+        if (!used) it = trayBmps_.erase(it);
+        else ++it;
+    }
+    layout();
+    invalidate();
+}
+
+ID2D1Bitmap* MenuBar::trayBitmap(ID2D1DeviceContext* dc, const tray::Icon& ic) {
+    auto f = trayBmps_.find(ic.serial);
+    if (f != trayBmps_.end()) return f->second.Get();
+    ComPtr<ID2D1Bitmap> bmp;
+    ComPtr<IWICBitmap> wb;
+    if (ic.icon && SUCCEEDED(gfx.wic->CreateBitmapFromHICON(ic.icon, &wb))) {
+        ComPtr<IWICFormatConverter> conv;
+        gfx.wic->CreateFormatConverter(&conv);
+        if (SUCCEEDED(conv->Initialize(wb.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+            dc->CreateBitmapFromWicBitmap(conv.Get(), nullptr, &bmp);
+    }
+    trayBmps_[ic.serial] = bmp;
+    return bmp.Get();
+}
+
+void MenuBar::trayClick(int i, int button, bool dbl) {
+    if (i < 0 || i >= (int)items_.size()) return;
+    auto& it = items_[i];
+    POINT at{x + (LONG)((it.r.left + it.r.right) / 2), y + h};
+    if (it.kind == kTray && it.id < (int)trayIcons_.size()) {
+        popup_.close();
+        tray::Click(trayIcons_[it.id], at, button, dbl);
+        return;
+    }
+    if (it.kind == kTrayMore && !dbl) {
+        // The icons without room, as a menu: a click there is a left click on the icon.
+        std::vector<MenuItem> m;
+        for (auto& ic : trayMore_) {
+            std::wstring t = ic.tip;
+            size_t nl = t.find(L'\n');
+            if (nl != std::wstring::npos) t = t.substr(0, nl);
+            if (t.empty()) t = T(L"Symbol", L"Icon");
+            tray::Icon c = ic;
+            m.push_back(Act(t, L"", [c, at] { tray::Click(c, at, 0, false); }));
+        }
+        if (m.empty()) return;
+        open_ = i;
+        invalidate();
+        popup_.open(std::move(m), x + (int)it.r.left, y + h + Si(2), [this, i] {
+            if (open_ == i) { open_ = -1; invalidate(); }
+        });
+    }
 }
 
 int MenuBar::itemAt(float px) const {
@@ -326,6 +423,16 @@ void MenuBar::draw(ID2D1DeviceContext* dc) {
             case sWifi: glyph::Wifi(dc, cx, cy, S(17), fg, wifiBars_); break;
             case sBattery: glyph::Battery(dc, cx, cy, S(18), fg, batteryLevel_, charging_); break;
             }
+            break;
+        case kTray:
+            if (it.id < (int)trayIcons_.size())
+                if (ID2D1Bitmap* b = trayBitmap(dc, trayIcons_[it.id])) {
+                    float s = S(16);
+                    dc->DrawBitmap(b, D2D1::RectF(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                }
+            break;
+        case kTrayMore:
+            DrawText(dc, it.text, Font(S(15), Weight::Regular, true), it.r, fg);
             break;
         }
     }
@@ -500,24 +607,40 @@ void MenuBar::openItem(int i) {
 }
 
 void MenuBar::onMouseDown(float mx, float, int button) {
-    if (button != 0) return;
     int i = itemAt(mx);
+    if (i >= 0 && (items_[i].kind == kTray || items_[i].kind == kTrayMore)) {
+        if (items_[i].kind == kTrayMore && i == open_ && popup_.isOpen()) { popup_.close(); open_ = -1; invalidate(); return; }
+        trayClick(i, button, false);
+        return;
+    }
+    if (button != 0) return;
     if (i < 0) { popup_.close(); return; }
     if (i == open_ && popup_.isOpen()) { popup_.close(); open_ = -1; invalidate(); return; }
     popup_.close();
     openItem(i);
 }
 
+void MenuBar::onDoubleClick(float mx, float) {
+    int i = itemAt(mx);
+    if (i >= 0 && items_[i].kind == kTray) trayClick(i, 0, true);
+}
+
 void MenuBar::onMouseMove(float mx, float) {
     int i = itemAt(mx);
     hot_ = i;
+    int th = i >= 0 && items_[i].kind == kTray ? items_[i].id : -1;
+    if (th != trayHot_) {
+        trayHot_ = th;
+        if (th >= 0 && th < (int)trayIcons_.size())
+            tray::Hover(trayIcons_[th], POINT{x + (LONG)((items_[i].r.left + items_[i].r.right) / 2), y + h / 2});
+    }
     // While a menu is open, sliding over other titles switches menus (like macOS).
-    if (open_ >= 0 && popup_.isOpen() && i >= 0 && i != open_ && items_[i].kind != kStatus) {
+    if (open_ >= 0 && popup_.isOpen() && i >= 0 && i != open_ && (items_[i].kind == kMenu || items_[i].kind == kApp || items_[i].kind == kLogo)) {
         popup_.close();
         openItem(i);
     }
 }
 
-void MenuBar::onMouseLeave() { hot_ = -1; }
+void MenuBar::onMouseLeave() { hot_ = -1; trayHot_ = -1; }
 
 } // namespace q

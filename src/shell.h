@@ -36,6 +36,8 @@ void ApplySettingChange(const std::wstring& key);
 void TakeScreenshot(bool area);
 bool IsOwnWindow(HWND h);
 bool BarsHidden();   // menu bar, Dock and island hidden for a fullscreen window
+// QuasarOS's own "TaskbarCreated" broadcast (tray.cpp) must not restart the shell's taskbar handling.
+void ShellSuppressTaskbarCreated(bool on);
 void RefreshDock();
 
 namespace desk {

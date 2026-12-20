@@ -1,5 +1,6 @@
 // QuasarOS - shell startup/shutdown, focus tracking, system events.
 #include "shell.h"
+#include "tray.h"
 #include "windowfx.h"
 #include "update.h"
 #include <shellscalingapi.h>
@@ -45,6 +46,7 @@ static NOTIFYICONDATAW g_tray{};
 static bool g_started = false, g_stopped = false;
 static bool g_barsHidden = false;
 static int g_guardTicks = 0;
+static bool g_suppressTbc = false;
 static double g_lastReserve = 0;
 static bool g_systemApplied = false;
 
@@ -65,6 +67,13 @@ void SendChord(std::initializer_list<WORD> vks) {
 }
 
 bool BarsHidden() { return g_barsHidden; }
+void ShellSuppressTaskbarCreated(bool on) { g_suppressTbc = on; }
+
+// Notification area icons of other apps in the menu bar (tray.h).
+static void StartTray() {
+    if (g.testMode || !SettingI(L"menuExtras", 1)) return;
+    tray::Start([] { if (menubar) menubar->trayChanged(); });
+}
 
 static void SetBarsHidden(bool hidden) {
     if (hidden == g_barsHidden) return;
@@ -259,6 +268,11 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
     else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
+    else if (key == L"menuExtras") {
+        if (v && g_systemApplied) StartTray();
+        else tray::Stop();
+        if (menubar) menubar->trayChanged();
+    }
     else if (key == L"captureVisible") {
         // Screenshots, recordings and screen sharing show QuasarOS (masked capture) or not.
         g.excludeFromCapture = v == 0;
@@ -334,6 +348,7 @@ bool StartShell() {
     }
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
+    if (g_systemApplied) StartTray();
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
     SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 30 minutes
@@ -364,6 +379,7 @@ void StopShell(bool endingSession) {
     KillTimer(g.mainWnd, kClockTimer);
     KillTimer(g.mainWnd, kGuardTimer);
     Shell_NotifyIconW(NIM_DELETE, &g_tray);
+    tray::Stop();   // Explorer already has every icon (each message was passed on)
     if (menubar) menubar->show(false);
     if (dock) dock->show(false);
     if (g_applyThread.joinable()) g_applyThread.join();
@@ -449,12 +465,20 @@ void TakeScreenshot(bool area) {
 bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result) {
     if (!g_started) return false;
     if (g_taskbarCreated && msg == g_taskbarCreated) {
+        if (g_suppressTbc) return true;   // our own broadcast for the menu bar icons
         AddTray();
         if (g_systemApplied) {
             // A new Explorer knows nothing about our appbars: register them again from scratch.
             sys::HideTaskbar();
             sys::UnregisterAppbars();
             sys::RegisterAppbars(menubar->barHeight(), dock->reservedHeight());
+        }
+        // The new Explorer's taskbar window may be in front of ours now: start over, so the apps
+        // send their icons to the menu bar again.
+        if (tray::Running()) {
+            tray::Stop();
+            StartTray();
+            if (menubar) menubar->trayChanged();
         }
         return true;
     }
