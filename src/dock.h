@@ -11,6 +11,7 @@ public:
     void refresh();                       // rebuild from pins + running windows
     int reservedHeight() const;           // space kept free at the bottom of the screen
     void applySettings();                 // re-reads the Dock options from settings.ini
+    void reloadPins() { loadPins(); refresh(); }   // 3.0: dock.ini came from the QuasarOS Account
     bool sampleClamp(RECT& screen) const override;
     D2D1_RECT_F barRect() const;          // layer-local
     bool iconScreenRect(const std::wstring& key, D2D1_RECT_F& out) const;   // where an app's icon is

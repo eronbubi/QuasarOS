@@ -16,6 +16,8 @@ namespace q::standby { void ShowNow(); void ShowEditor(); }
 #include "aisetup.h"
 #include "backup.h"
 #include "setup.h"
+#include "account.h"
+#include "qapps.h"
 
 namespace q {
 void ShowDesktopWidgetsGallery();
@@ -421,6 +423,16 @@ public:
                                       T(L"Ein leises Klicken bei der Lautstärke, ein Auslöser beim Bildschirmfoto und ein Puff im Dock.",
                                         L"A soft click for the volume, a shutter for screenshots and a poof in the Dock.")));
             p.sections.push_back(snd);
+            SSection acc{T(L"QuasarOS-Account", L"QuasarOS Account"),
+                         T(L"Einstellungen, Dock, Widgets, Notizen, Erinnerungen und Kalender auf allen deinen PCs, Ende-zu-Ende verschlüsselt.",
+                           L"Settings, Dock, widgets, notes, reminders and calendars on all your PCs, end-to-end encrypted.")};
+            {
+                account::Start();
+                std::wstring e = account::Email();
+                acc.rows.push_back(button(e.empty() ? T(L"Nicht angemeldet", L"Not signed in") : e,
+                                          e.empty() ? T(L"Anmelden …", L"Sign In…") : T(L"Öffnen …", L"Open…"), [] { qapps::Open(L"account"); }));
+            }
+            p.sections.push_back(acc);
             SSection bak{T(L"Sichern und übertragen", L"Back Up and Transfer"),
                          T(L"Eine Datei mit Einstellungen, Dock, Widgets, Notizen, Erinnerungen und Kalendern, zum Beispiel für einen anderen PC. Mit dem QuasarOS-Account geht das automatisch.",
                            L"One file with settings, Dock, widgets, notes, reminders and calendars, for example for another PC. With the QuasarOS Account this happens automatically.")};

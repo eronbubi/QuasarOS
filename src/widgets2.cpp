@@ -52,10 +52,10 @@ enum X {
     xEvents, xNotes, xScreenTime
 };
 
+bool g_dataLoaded = false;
 KeyFile& Data() {
     static KeyFile k;
-    static bool loaded = false;
-    if (!loaded) { loaded = true; k.load(g.dataDir + L"\\widgets-data.ini"); }
+    if (!g_dataLoaded) { g_dataLoaded = true; k = KeyFile(); k.load(g.dataDir + L"\\widgets-data.ini"); }
     return k;
 }
 void SaveData() { Data().save(g.dataDir + L"\\widgets-data.ini"); }
@@ -1441,6 +1441,9 @@ bool KeyExtra(UINT vk) {
     g_remEdit.onKey(vk);
     return true;
 }
+// 3.0: the QuasarOS Account replaced widgets-data.ini
+void ReloadData() { g_dataLoaded = false; Refresh(); }
+
 bool CharExtra(wchar_t c) { return g_remEditing && g_remEdit.onChar(c); }
 
 bool LiveExtra(int type) {

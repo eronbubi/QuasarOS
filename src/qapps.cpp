@@ -25,6 +25,7 @@ Q_APP_MODULE(activity)
 Q_APP_MODULE(calendar)
 Q_APP_MODULE(screentime)
 Q_APP_MODULE(account)
+#include "account.h"
 
 namespace q::qapps {
 
@@ -107,6 +108,8 @@ void TestCmd(const std::wstring& cmd) {
 void Tick() {
     static int n = 0;
     ++n;
+    if (n == 1) account::Start();
+    account::Tick();
     if (n % 5 == 0) screentime::Sample();
     if (n % 30 == 3) { reminders::Tick(); calendar::Tick(); }
     // dynamic wallpaper: a new light when the time of day changes
@@ -118,7 +121,7 @@ void Tick() {
     }
 }
 
-void Shutdown() { screentime::Flush(); }
+void Shutdown() { screentime::Flush(); account::Shutdown(); }
 
 // ---- icons (own artwork) ----------------------------------------------------------------------
 

@@ -790,6 +790,15 @@ void CALLBACK Tick(HWND, UINT, UINT_PTR, DWORD) {
 } // namespace
 
 void WidgetsTestTick() { Tick(nullptr, 0, 0, 0); }
+
+// 3.0: the QuasarOS Account replaced widgets.ini
+void ReloadDesktopWidgets() {
+    if (g_editing) return;
+    g_w.clear();
+    g_loaded = false;
+    Load();
+    macdesk::Refresh();
+}
 void ShowDesktopWidgetsGallery();
 // Tests (headless): the gallery on one category, or every widget of a category on the desktop.
 void WidgetsTestCategory(int cat, bool place) {
