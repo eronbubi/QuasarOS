@@ -1,6 +1,7 @@
 // QuasarOS - GPU device, Direct2D/DirectWrite helpers, icon cache.
 #include "gfx.h"
 #include "iconstyle.h"
+#include "qapps.h"
 #include "layer.h"
 #include <mutex>
 #include <condition_variable>
@@ -387,6 +388,7 @@ static ID2D1Bitmap* LoadShellImage(ID2D1DeviceContext* dc, const std::wstring& p
 
 void DrawAppIcon(ID2D1DeviceContext* dc, const std::wstring& path, const D2D1_RECT_F& r, float opacity) {
     // The app's own icon in full size, like on macOS; in the Dark, Clear or Tinted style on a plate (iconstyle.h).
+    if (path.rfind(L"quasaros:", 0) == 0) { qapps::DrawIcon(dc, path.substr(9), r, opacity); return; }   // built-in apps
     float w = r.right - r.left, h = r.bottom - r.top;
     ID2D1Bitmap* bmp = IconFor(dc, path, (int)std::max(w, h));
     if (!bmp) return;

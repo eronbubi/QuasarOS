@@ -15,6 +15,7 @@
 #include "island.h"
 #include "voice.h"
 #include "aisetup.h"
+#include "qapps.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -491,6 +492,7 @@ void StopShell(bool endingSession) {
     HangWatchStop();   // stopping blocks the UI thread for seconds on purpose
     g_stopped = true;
     VoiceShutdown();   // QuasarOS 2.0: the assistant's voice worker
+    qapps::Shutdown();   // 3.0: Screen Time and the built-in apps save what is pending
     g.shellRunning = false;
     Log(L"shell stopping");
     CloseSettings();
@@ -617,6 +619,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
             if (menubar) menubar->tick();
             style::AutoTick();
             standby::Tick();
+            qapps::Tick();
             CheckDisplayScale();
             if (capture.masked()) capture.loadWallpaper();   // reloads only when it changed
             // Live-reload the glass look when the settings window saves it.

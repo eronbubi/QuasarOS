@@ -1,0 +1,1402 @@
+// QuasarOS - Calendar: own calendars and events, subscriptions to Outlook, Google or iCloud
+// calendars by their ICS link (read only, refreshed every 30 minutes), repeating events, month,
+// week and day view, alerts in the Dynamic Island. Stored in calendar.txt and cal-<id>.ics.
+#include "appwin.h"
+#include "qapps.h"
+#include "calendar.h"
+#include "island.h"
+#include "net.h"
+#include <sstream>
+#include <fstream>
+#include <set>
+#include <thread>
+
+namespace q::calendar {
+
+// ---- local date helpers ------------------------------------------------------------------------
+
+static int DaysIn(int y, int m) {
+    static const int d[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
+    return d[(m - 1 + 12) % 12];
+}
+// local wall clock -> UTC seconds; days and months may overflow (they are normalised)
+static double Mk(int y, int m, int d, int hh = 0, int mi = 0, int ss = 0) {
+    while (m > 12) { m -= 12; ++y; }
+    while (m < 1) { m += 12; --y; }
+    SYSTEMTIME st{};
+    st.wYear = (WORD)y; st.wMonth = (WORD)m; st.wDay = 1;
+    FILETIME ft;
+    SystemTimeToFileTime(&st, &ft);
+    ULARGE_INTEGER u{ft.dwLowDateTime, ft.dwHighDateTime};
+    u.QuadPart += (ULONGLONG)((long long)(d - 1) * 86400LL + hh * 3600LL + mi * 60LL + ss) * 10000000ULL;
+    ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    FileTimeToSystemTime(&ft, &st);
+    return store::FromLocal(st);
+}
+static SYSTEMTIME Lt(double t) { return store::ToLocal(t); }
+static double DayStart(double t) { SYSTEMTIME s = Lt(t); return Mk(s.wYear, s.wMonth, s.wDay); }
+static double AddDays(double t, int n) { SYSTEMTIME s = Lt(t); return Mk(s.wYear, s.wMonth, s.wDay + n, s.wHour, s.wMinute, s.wSecond); }
+static int Dow(double t) { return Lt(t).wDayOfWeek; }   // 0 = Sunday
+static int WeekStartDow() { return g.lang == Lang::en ? 0 : 1; }
+static double WeekStart(double t) { double d = DayStart(t); int off = (Dow(d) - WeekStartDow() + 7) % 7; return AddDays(d, -off); }
+static double MonthStart(double t) { SYSTEMTIME s = Lt(t); return Mk(s.wYear, s.wMonth, 1); }
+static bool SameDay(double a, double b) { return store::DayKey(a) == store::DayKey(b); }
+
+static std::wstring MonthYear(double t) {
+    SYSTEMTIME s = Lt(t);
+    wchar_t buf[64] = L"";
+    GetDateFormatEx(LocaleName(), DATE_YEARMONTH, &s, nullptr, buf, 64, nullptr);
+    return buf;
+}
+static std::wstring WeekdayShort(int dow) {
+    SYSTEMTIME s{};
+    double t = Mk(2026, 1, 4 + dow);   // 4 Jan 2026 is a Sunday
+    s = Lt(t);
+    wchar_t buf[32] = L"";
+    GetDateFormatEx(LocaleName(), 0, &s, L"ddd", buf, 32, nullptr);
+    return buf;
+}
+static std::wstring DateShort(double t) {
+    SYSTEMTIME s = Lt(t);
+    wchar_t buf[64] = L"";
+    GetDateFormatEx(LocaleName(), DATE_SHORTDATE, &s, nullptr, buf, 64, nullptr);
+    return buf;
+}
+
+// ---- data ----------------------------------------------------------------------------------------
+
+struct Cal {
+    std::wstring id, name, url, status;
+    uint32_t color = 0x0A84FF;
+    double modified = 0, deleted = 0, fetched = 0;
+    bool visible = true, fetching = false;
+};
+struct Ev {
+    std::wstring id, cal, title, location, notes, rrule;
+    double start = 0, end = 0, modified = 0, deleted = 0;
+    bool allDay = false;
+    int alert = 10;
+};
+struct IcsEv {
+    std::wstring uid, title, location, notes, rrule;
+    double start = 0, end = 0, recurrenceId = 0;
+    bool allDay = false;
+    std::vector<double> exdates;
+};
+
+static std::vector<Cal> g_cals;
+static std::vector<Ev> g_events;
+static std::map<std::wstring, std::vector<IcsEv>> g_ics;
+static bool g_loaded = false;
+static const uint32_t kColors[] = {0xFF3B30, 0xFF9F0A, 0xFFCC00, 0x34C759, 0x0A84FF, 0x5E5CE6, 0xBF5AF2, 0xA2845E};
+static class CalendarApp* g_app = nullptr;
+static void RefreshApp();
+
+static std::wstring FilePath() { return store::Path(L"calendar.txt"); }
+static std::wstring IcsPath(const std::wstring& id) { return store::Path((L"cal-" + id + L".ics").c_str()); }
+
+static std::vector<IcsEv> ParseIcs(const std::string& utf8);
+
+static void Load() {
+    if (g_loaded) return;
+    g_loaded = true;
+    g_cals.clear();
+    g_events.clear();
+    g_ics.clear();
+    for (auto& line : store::ReadLines(FilePath())) {
+        auto f = store::Split(line);
+        if (f.size() >= 9 && f[0] == L"C") {
+            Cal c;
+            c.id = f[1]; c.name = store::Unesc(f[2]); c.color = (uint32_t)wcstoul(f[3].c_str(), nullptr, 16); c.url = store::Unesc(f[4]);
+            c.modified = _wtof(f[5].c_str()); c.deleted = _wtof(f[6].c_str()); c.visible = f[7] != L"0"; c.fetched = _wtof(f[8].c_str());
+            g_cals.push_back(c);
+        } else if (f.size() >= 13 && f[0] == L"E") {
+            Ev e;
+            e.id = f[1]; e.cal = f[2]; e.title = store::Unesc(f[3]); e.location = store::Unesc(f[4]); e.notes = store::Unesc(f[5]);
+            e.start = _wtof(f[6].c_str()); e.end = _wtof(f[7].c_str()); e.allDay = f[8] == L"1"; e.alert = _wtoi(f[9].c_str());
+            e.modified = _wtof(f[10].c_str()); e.deleted = _wtof(f[11].c_str()); e.rrule = f[12];
+            g_events.push_back(e);
+        }
+    }
+    bool has = false;
+    for (auto& c : g_cals) has |= c.id == L"default";
+    if (!has) g_cals.insert(g_cals.begin(), Cal{L"default", T(L"Privat", L"Home"), L"", L"", 0x0A84FF, 0, 0, 0, true});
+    for (auto& c : g_cals) {
+        if (c.url.empty() || c.deleted) continue;
+        std::ifstream f(IcsPath(c.id), std::ios::binary);
+        if (!f) continue;
+        std::stringstream ss;
+        ss << f.rdbuf();
+        g_ics[c.id] = ParseIcs(ss.str());
+    }
+}
+
+static void Save() {
+    std::vector<std::wstring> lines;
+    wchar_t buf[200];
+    for (auto& c : g_cals) {
+        swprintf_s(buf, L"%06X", c.color);
+        std::wstring nums;
+        swprintf_s(buf, L"%06X\t%s\t%.0f\t%.0f\t%d\t%.0f", c.color, store::Esc(c.url).c_str(), c.modified, c.deleted, c.visible ? 1 : 0, c.fetched);
+        lines.push_back(L"C\t" + c.id + L"\t" + store::Esc(c.name) + L"\t" + buf);
+    }
+    for (auto& e : g_events) {
+        swprintf_s(buf, L"%.0f\t%.0f\t%d\t%d\t%.0f\t%.0f", e.start, e.end, e.allDay ? 1 : 0, e.alert, e.modified, e.deleted);
+        lines.push_back(L"E\t" + e.id + L"\t" + e.cal + L"\t" + store::Esc(e.title) + L"\t" + store::Esc(e.location) + L"\t" + store::Esc(e.notes) + L"\t" + buf + L"\t" + e.rrule);
+    }
+    store::WriteLines(FilePath(), lines);
+    store::Touched(L"calendar");
+}
+
+void Reload() { g_loaded = false; Load(); RefreshApp(); }
+
+static Cal* FindCal(const std::wstring& id) { for (auto& c : g_cals) if (c.id == id) return &c; return nullptr; }
+static Ev* FindEv(const std::wstring& id) { for (auto& e : g_events) if (e.id == id) return &e; return nullptr; }
+
+// ---- ICS -------------------------------------------------------------------------------------------
+
+static std::wstring IcsText(const std::string& v) {
+    std::string o;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i] == '\\' && i + 1 < v.size()) {
+            char n = v[++i];
+            o += (n == 'n' || n == 'N') ? '\n' : n;
+        } else o += v[i];
+    }
+    return Utf8ToWide(o);
+}
+
+// "20261220T140000Z", "20261220T140000" (local) or "20261220" (all day)
+static double IcsTime(const std::string& params, const std::string& v, bool& allDay) {
+    allDay = v.size() == 8 || params.find("VALUE=DATE") != std::string::npos && v.find('T') == std::string::npos;
+    if (v.size() < 8) return 0;
+    int y = atoi(v.substr(0, 4).c_str()), m = atoi(v.substr(4, 2).c_str()), d = atoi(v.substr(6, 2).c_str());
+    if (allDay) return Mk(y, m, d);
+    int hh = v.size() >= 13 ? atoi(v.substr(9, 2).c_str()) : 0, mi = v.size() >= 13 ? atoi(v.substr(11, 2).c_str()) : 0, ss = v.size() >= 15 ? atoi(v.substr(13, 2).c_str()) : 0;
+    bool utc = !v.empty() && v.back() == 'Z';
+    if (!utc && (params.find("TZID=UTC") != std::string::npos || params.find("TZID=Etc/UTC") != std::string::npos || params.find("TZID=GMT") != std::string::npos)) utc = true;
+    if (utc) {
+        SYSTEMTIME st{};
+        st.wYear = (WORD)y; st.wMonth = (WORD)m; st.wDay = (WORD)d; st.wHour = (WORD)hh; st.wMinute = (WORD)mi; st.wSecond = (WORD)ss;
+        FILETIME ft;
+        SystemTimeToFileTime(&st, &ft);
+        ULARGE_INTEGER u{ft.dwLowDateTime, ft.dwHighDateTime};
+        return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
+    }
+    // with a TZID: taken as local time (most calendars are in the user's own time zone)
+    return Mk(y, m, d, hh, mi, ss);
+}
+
+static double IcsDuration(const std::string& v) {
+    // P1D, PT1H30M, P1W
+    double s = 0, num = 0;
+    bool t = false;
+    for (char ch : v) {
+        if (isdigit((unsigned char)ch)) { num = num * 10 + (ch - '0'); continue; }
+        if (ch == 'T') t = true;
+        else if (ch == 'W') s += num * 7 * 86400;
+        else if (ch == 'D') s += num * 86400;
+        else if (ch == 'H' && t) s += num * 3600;
+        else if (ch == 'M' && t) s += num * 60;
+        else if (ch == 'S' && t) s += num;
+        num = 0;
+    }
+    return s;
+}
+
+static std::vector<IcsEv> ParseIcs(const std::string& raw) {
+    std::vector<IcsEv> out;
+    // unfold: a line starting with a space or tab continues the previous one
+    std::vector<std::string> lines;
+    size_t a = 0;
+    while (a < raw.size()) {
+        size_t b = raw.find('\n', a);
+        std::string l = raw.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        if (!l.empty() && (l[0] == ' ' || l[0] == '\t') && !lines.empty()) lines.back() += l.substr(1);
+        else lines.push_back(l);
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    bool in = false;
+    int depth = 0;
+    IcsEv e;
+    double durationS = -1;
+    bool hasEnd = false;
+    for (auto& l : lines) {
+        if (l == "BEGIN:VEVENT") { in = true; depth = 0; e = IcsEv(); durationS = -1; hasEnd = false; continue; }
+        if (!in) continue;
+        if (l.rfind("BEGIN:", 0) == 0) { ++depth; continue; }   // VALARM inside an event
+        if (l.rfind("END:", 0) == 0 && l != "END:VEVENT") { --depth; continue; }
+        if (l == "END:VEVENT") {
+            in = false;
+            if (!hasEnd) e.end = durationS >= 0 ? e.start + durationS : (e.allDay ? AddDays(e.start, 1) : e.start + 3600);
+            if (e.start > 0) out.push_back(e);
+            continue;
+        }
+        if (depth > 0) continue;
+        size_t colon = std::string::npos;
+        bool q = false;
+        for (size_t i = 0; i < l.size(); ++i) { if (l[i] == '"') q = !q; else if (l[i] == ':' && !q) { colon = i; break; } }
+        if (colon == std::string::npos) continue;
+        std::string head = l.substr(0, colon), val = l.substr(colon + 1);
+        size_t semi = head.find(';');
+        std::string name = head.substr(0, semi), params = semi == std::string::npos ? "" : head.substr(semi + 1);
+        bool ad = false;
+        if (name == "UID") e.uid = Utf8ToWide(val);
+        else if (name == "SUMMARY") e.title = IcsText(val);
+        else if (name == "LOCATION") e.location = IcsText(val);
+        else if (name == "DESCRIPTION") e.notes = IcsText(val);
+        else if (name == "DTSTART") { e.start = IcsTime(params, val, ad); e.allDay = ad; }
+        else if (name == "DTEND") { e.end = IcsTime(params, val, ad); hasEnd = true; }
+        else if (name == "DURATION") durationS = IcsDuration(val);
+        else if (name == "RRULE") e.rrule = Utf8ToWide(val);
+        else if (name == "RECURRENCE-ID") e.recurrenceId = IcsTime(params, val, ad);
+        else if (name == "EXDATE") {
+            size_t p0 = 0;
+            while (p0 < val.size()) {
+                size_t p1 = val.find(',', p0);
+                e.exdates.push_back(IcsTime(params, val.substr(p0, p1 == std::string::npos ? std::string::npos : p1 - p0), ad));
+                if (p1 == std::string::npos) break;
+                p0 = p1 + 1;
+            }
+        }
+    }
+    return out;
+}
+
+// ---- repeating events ----------------------------------------------------------------------------
+
+struct RRule {
+    std::wstring freq;
+    int interval = 1, count = 0;
+    double until = 0;
+    std::vector<std::pair<int, int>> byday;   // (ordinal, weekday 0=SU)
+    std::vector<int> bymonthday, bymonth;
+};
+
+static RRule ParseRRule(const std::wstring& s) {
+    RRule r;
+    for (auto& part : store::Split(s, L';')) {
+        size_t eq = part.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        std::wstring k = part.substr(0, eq), v = part.substr(eq + 1);
+        if (k == L"FREQ") r.freq = v;
+        else if (k == L"INTERVAL") r.interval = std::max(1, _wtoi(v.c_str()));
+        else if (k == L"COUNT") r.count = _wtoi(v.c_str());
+        else if (k == L"UNTIL") { bool ad; r.until = IcsTime("", WideToUtf8(v), ad); if (ad) r.until = AddDays(r.until, 1) - 1; }
+        else if (k == L"BYDAY") {
+            static const wchar_t* names[] = {L"SU", L"MO", L"TU", L"WE", L"TH", L"FR", L"SA"};
+            for (auto& d : store::Split(v, L',')) {
+                if (d.size() < 2) continue;
+                std::wstring nm = d.substr(d.size() - 2);
+                int ord = d.size() > 2 ? _wtoi(d.substr(0, d.size() - 2).c_str()) : 0;
+                for (int i = 0; i < 7; ++i) if (nm == names[i]) r.byday.push_back({ord, i});
+            }
+        } else if (k == L"BYMONTHDAY") { for (auto& d : store::Split(v, L',')) r.bymonthday.push_back(_wtoi(d.c_str())); }
+        else if (k == L"BYMONTH") { for (auto& d : store::Split(v, L',')) r.bymonth.push_back(_wtoi(d.c_str())); }
+    }
+    return r;
+}
+
+// nth weekday (ord 1..5 or -1..-5) of a month; 0 if there is none
+static int NthWeekday(int y, int m, int dow, int ord) {
+    int dim = DaysIn(y, m);
+    int first = Lt(Mk(y, m, 1)).wDayOfWeek;
+    if (ord > 0) {
+        int d = 1 + (dow - first + 7) % 7 + (ord - 1) * 7;
+        return d <= dim ? d : 0;
+    }
+    int last = Lt(Mk(y, m, dim)).wDayOfWeek;
+    int d = dim - (last - dow + 7) % 7 + (ord + 1) * 7;
+    return d >= 1 ? d : 0;
+}
+
+// Calls f(start) for every occurrence that overlaps [from, to).
+template <class F>
+static void Expand(double start, double end, const std::wstring& rrule, const std::vector<double>& ex, double from, double to, F f) {
+    double dur = end - start;
+    if (rrule.empty()) { if (end > from && start < to) f(start); return; }
+    RRule r = ParseRRule(rrule);
+    SYSTEMTIME s0 = Lt(start);
+    int n = 0, guard = 0;
+    auto emit = [&](double t) -> bool {   // false: stop
+        if (t < start) return true;
+        if (r.until > 0 && t > r.until) return false;
+        if (r.count > 0 && n >= r.count) return false;
+        ++n;
+        bool skip = false;
+        for (double x : ex) if (std::fabs(x - t) < 60) skip = true;
+        if (!skip && t + dur > from && t < to) f(t);
+        return t < to;
+    };
+    auto atDay = [&](int y, int m, int d) { return Mk(y, m, d, s0.wHour, s0.wMinute, s0.wSecond); };
+    if (r.freq == L"DAILY") {
+        for (int k = 0; guard++ < 6000; k += r.interval) {
+            double t = AddDays(start, k);
+            if (!r.byday.empty()) { int dw = Dow(t); bool okd = false; for (auto& b : r.byday) okd |= b.second == dw; if (!okd) { if (t > to) break; continue; } }
+            if (!emit(t)) break;
+        }
+    } else if (r.freq == L"WEEKLY") {
+        std::vector<int> days;
+        for (auto& b : r.byday) days.push_back(b.second);
+        if (days.empty()) days.push_back(s0.wDayOfWeek);
+        // weeks start on Monday (RFC 5545 default WKST)
+        double wk = AddDays(DayStart(start), -((s0.wDayOfWeek + 6) % 7));
+        for (int w = 0; guard++ < 3000; w += r.interval) {
+            double ws = AddDays(wk, w * 7);
+            bool cont = true;
+            std::vector<double> ts;
+            for (int dw : days) {
+                int off = (dw + 6) % 7;
+                SYSTEMTIME d = Lt(AddDays(ws, off));
+                ts.push_back(atDay(d.wYear, d.wMonth, d.wDay));
+            }
+            std::sort(ts.begin(), ts.end());
+            for (double t : ts) if (!(cont = emit(t))) break;
+            if (!cont || ws > to) break;
+        }
+    } else if (r.freq == L"MONTHLY") {
+        for (int k = 0; guard++ < 1200; k += r.interval) {
+            int y = s0.wYear, m = s0.wMonth + k;
+            while (m > 12) { m -= 12; ++y; }
+            std::vector<int> days;
+            if (!r.byday.empty()) { for (auto& b : r.byday) if (b.first != 0) { int d = NthWeekday(y, m, b.second, b.first); if (d) days.push_back(d); } }
+            else if (!r.bymonthday.empty()) { for (int d : r.bymonthday) { int dd = d > 0 ? d : DaysIn(y, m) + d + 1; if (dd >= 1 && dd <= DaysIn(y, m)) days.push_back(dd); } }
+            else if (s0.wDay <= DaysIn(y, m)) days.push_back(s0.wDay);
+            std::sort(days.begin(), days.end());
+            bool cont = true;
+            for (int d : days) if (!(cont = emit(atDay(y, m, d)))) break;
+            if (!cont || Mk(y, m, 1) > to) break;
+        }
+    } else if (r.freq == L"YEARLY") {
+        for (int k = 0; guard++ < 200; k += r.interval) {
+            int y = s0.wYear + k;
+            std::vector<int> months = r.bymonth.empty() ? std::vector<int>{s0.wMonth} : r.bymonth;
+            bool cont = true;
+            for (int m : months) {
+                std::vector<int> days;
+                if (!r.byday.empty()) { for (auto& b : r.byday) if (b.first != 0) { int d = NthWeekday(y, m, b.second, b.first); if (d) days.push_back(d); } }
+                else if (!r.bymonthday.empty()) days = r.bymonthday;
+                else days.push_back(s0.wDay);
+                for (int d : days) if (d >= 1 && d <= DaysIn(y, m)) if (!(cont = emit(atDay(y, m, d)))) break;
+                if (!cont) break;
+            }
+            if (!cont || Mk(y, 1, 1) > to) break;
+        }
+    } else if (end > from && start < to) f(start);
+}
+
+std::vector<Occ> Between(double from, double to) {
+    Load();
+    std::vector<Occ> out;
+    for (auto& e : g_events) {
+        if (e.deleted) continue;
+        Cal* c = FindCal(e.cal);
+        if (c && (!c->visible || c->deleted)) continue;
+        Expand(e.start, e.end, e.rrule, {}, from, to, [&](double t) {
+            Occ o;
+            o.eventId = e.id; o.key = e.id + L"@" + std::to_wstring((long long)t);
+            o.title = e.title; o.location = e.location; o.notes = e.notes; o.allDay = e.allDay;
+            o.start = t; o.end = t + (e.end - e.start); o.color = c ? c->color : 0x0A84FF; o.calName = c ? c->name : L"";
+            o.alert = e.alert;
+            out.push_back(o);
+        });
+    }
+    for (auto& kv : g_ics) {
+        Cal* c = FindCal(kv.first);
+        if (!c || !c->visible || c->deleted) continue;
+        std::map<std::wstring, std::vector<double>> moved;   // uid -> starts replaced by RECURRENCE-ID events
+        for (auto& e : kv.second) if (e.recurrenceId > 0) moved[e.uid].push_back(e.recurrenceId);
+        int alert = SettingI(L"calAlert", 10);
+        for (auto& e : kv.second) {
+            std::vector<double> ex = e.exdates;
+            if (e.recurrenceId == 0) { auto it = moved.find(e.uid); if (it != moved.end()) ex.insert(ex.end(), it->second.begin(), it->second.end()); }
+            Expand(e.start, e.end, e.recurrenceId > 0 ? L"" : e.rrule, ex, from, to, [&](double t) {
+                Occ o;
+                o.key = c->id + L":" + e.uid + L"@" + std::to_wstring((long long)t);
+                o.title = e.title; o.location = e.location; o.notes = e.notes; o.allDay = e.allDay;
+                o.start = t; o.end = t + (e.end - e.start); o.color = c->color; o.calName = c->name; o.readOnly = true;
+                o.alert = e.allDay ? -1 : alert;
+                out.push_back(o);
+            });
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Occ& a, const Occ& b) {
+        if (a.start != b.start) return a.start < b.start;
+        if (a.allDay != b.allDay) return a.allDay;
+        return a.title < b.title;
+    });
+    return out;
+}
+
+std::vector<Occ> Upcoming(int max, double days) {
+    double now = store::Now();
+    auto all = Between(now, now + days * 86400);
+    std::vector<Occ> out;
+    for (auto& o : all) {
+        if (o.allDay && o.end <= now) continue;
+        out.push_back(o);
+        if ((int)out.size() >= max) break;
+    }
+    return out;
+}
+
+std::vector<Occ> Search(const std::wstring& query, int max) {
+    std::vector<Occ> out;
+    std::wstring q = ToLower(query);
+    if (q.empty()) return out;
+    double now = store::Now();
+    for (auto& o : Between(now - 30 * 86400, now + 365 * 86400)) {
+        if (ToLower(o.title).find(q) == std::wstring::npos && ToLower(o.location).find(q) == std::wstring::npos) continue;
+        bool dup = false;
+        for (auto& x : out) dup |= x.title == o.title && x.eventId == o.eventId && !o.eventId.empty();
+        if (dup) continue;
+        if (o.end < now && (int)out.size() > 0) continue;
+        out.push_back(o);
+        if ((int)out.size() >= max) break;
+    }
+    return out;
+}
+
+// ---- subscriptions ---------------------------------------------------------------------------------
+
+static void Fetch(const std::wstring& calId) {
+    Cal* c = FindCal(calId);
+    if (!c || c->url.empty() || c->fetching) return;
+    c->fetching = true;
+    std::wstring url = c->url;
+    std::thread([calId, url] {
+        net::Response r = net::Request(L"GET", url, "", L"Accept: text/calendar, */*\r\n", 16u * 1024 * 1024);
+        bool ok = r.status == 200 && r.body.find("BEGIN:VCALENDAR") != std::string::npos;
+        std::string body = ok ? r.body : "";
+        std::wstring err = ok ? L"" : (r.status == 0 ? T(L"Keine Verbindung", L"No connection") : (r.status == 200 ? T(L"Kein Kalender unter diesem Link", L"No calendar at this link") : TF(L"Fehler %s", L"Error %s", std::to_wstring(r.status))));
+        PostToMain([calId, body, ok, err] {
+            Cal* c = FindCal(calId);
+            if (!c) return;
+            c->fetching = false;
+            c->status = err;
+            if (ok) {
+                {
+                    std::ofstream f(IcsPath(calId), std::ios::binary | std::ios::trunc);
+                    f.write(body.data(), (std::streamsize)body.size());
+                }
+                g_ics[calId] = ParseIcs(body);
+                c->fetched = store::Now();
+                if (c->name.empty() || c->name == L"\u2026") {
+                    size_t p = body.find("X-WR-CALNAME:");
+                    if (p != std::string::npos) { size_t e = body.find_first_of("\r\n", p); c->name = IcsText(body.substr(p + 13, e - p - 13)); }
+                    if (c->name.empty() || c->name == L"\u2026") c->name = T(L"Abonnement", L"Subscription");
+                }
+                Save();
+                Log(L"calendar: %s fetched, %d events", calId.c_str(), (int)g_ics[calId].size());
+            } else Log(L"calendar: %s fetch failed: %s", calId.c_str(), err.c_str());
+            RefreshApp();
+        });
+    }).detach();
+}
+
+static std::set<std::wstring> g_alerted;
+void Tick() {
+    Load();
+    double now = store::Now();
+    for (auto& c : g_cals)
+        if (!c.url.empty() && !c.deleted && !c.fetching && now - c.fetched > 30 * 60) Fetch(c.id);
+    if (!SettingI(L"calAlerts", 1)) return;
+    for (auto& o : Between(now - 60, now + 3 * 3600)) {
+        if (o.alert < 0 || o.allDay) continue;
+        double at = o.start - o.alert * 60.0;
+        if (now < at || now > o.start + 60) continue;
+        if (!g_alerted.insert(o.key).second) continue;
+        std::wstring when = o.alert == 0 || now >= o.start ? T(L"Jetzt", L"Now") : TF(L"In %s Minuten", L"In %s minutes", std::to_wstring(std::max(1, (int)std::ceil((o.start - now) / 60))));
+        if (!o.location.empty()) when += L" \u00B7 " + o.location;
+        std::wstring day = store::DayKey(o.start);
+        IslandNotify(T(L"Kalender", L"Calendar"), o.title, when, L"", [day] { Open(day); });
+    }
+}
+
+// ---- the window --------------------------------------------------------------------------------------
+
+class CalendarApp : public AppWindow {
+public:
+    int view = 2;                 // 0 day, 1 week, 2 month
+    double cursor = 0;            // the shown day (local midnight)
+    double selDay = 0;
+    std::wstring selKey;          // selected occurrence
+    float weekScroll = -1;
+    // editor
+    bool editing = false;
+    std::wstring editId;          // local event id
+    TextEdit fTitle, fLoc, fDate, fStart, fEnd, fNotes;
+    bool fAllDay = false;
+    int fAlert = 10;
+    std::wstring fCal, fRepeat;
+    std::wstring editError;
+    // subscribe sheet
+    bool subscribing = false;
+    TextEdit sUrl, sName;
+    // hit areas
+    struct Hit { D2D1_RECT_F r; std::wstring key; double day; };
+    std::vector<Hit> occHits, dayHits, miniHits;
+    std::vector<std::pair<D2D1_RECT_F, std::wstring>> calHits;
+    D2D1_RECT_F viewSeg{}, todayBtn{}, prevBtn{}, nextBtn{}, addBtn{}, subBtn{}, newCalBtn{};
+    D2D1_RECT_F eAllDay{}, eCal{}, eAlert{}, eRepeat{}, eSave{}, eDelete{}, eCancel{}, sOk{}, sCancel{};
+
+    CalendarApp() {
+        key = L"quasaros.calendar";
+        contentW = 1000; contentH = 660; sidebarW = 220;
+        for (TextEdit* t : {&fTitle, &fLoc, &fDate, &fStart, &fEnd, &fNotes, &sUrl, &sName}) t->multiline = false;
+        cursor = DayStart(store::Now());
+        selDay = cursor;
+    }
+    std::wstring windowTitle() const override { return T(L"Kalender", L"Calendar"); }
+
+    void opened() override { Load(); for (auto& c : g_cals) if (!c.url.empty() && !c.deleted && store::Now() - c.fetched > 10 * 60) Fetch(c.id); }
+    void closed() override { editing = false; subscribing = false; }
+
+    double rangeStart() const { return view == 0 ? cursor : view == 1 ? WeekStart(cursor) : WeekStart(MonthStart(cursor)); }
+    double rangeEnd() const { return view == 0 ? AddDays(cursor, 1) : view == 1 ? AddDays(WeekStart(cursor), 7) : AddDays(WeekStart(MonthStart(cursor)), 42); }
+
+    void step(int dir) {
+        if (view == 0) cursor = AddDays(cursor, dir);
+        else if (view == 1) cursor = AddDays(cursor, 7 * dir);
+        else { SYSTEMTIME s = Lt(cursor); cursor = Mk(s.wYear, s.wMonth + dir, 1); }
+    }
+
+    bool toolbarControl(float px, float py) const override {
+        return PtIn(viewSeg, px, py) || PtIn(todayBtn, px, py) || PtIn(prevBtn, px, py) || PtIn(nextBtn, px, py) || PtIn(addBtn, px, py);
+    }
+
+    // ---- sidebar: mini month and calendars ----
+    void drawSidebar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
+        AppPal p = Pal();
+        miniHits.clear();
+        calHits.clear();
+        double ms = MonthStart(cursor);
+        DrawText(dc, MonthYear(ms), Font(S(12.5f), Weight::Semibold), D2D1::RectF(r.left + S(16), r.top + S(2), r.right, r.top + S(20)), p.text, true);
+        float cw = (r.right - r.left - S(24)) / 7, ch = S(22), y0 = r.top + S(26);
+        for (int i = 0; i < 7; ++i)
+            DrawText(dc, WeekdayShort((i + WeekStartDow()) % 7).substr(0, 2), Font(S(10), Weight::Semibold, true), RectF(r.left + S(12) + i * cw, y0, cw, S(16)), p.sub, true);
+        double d0 = WeekStart(ms);
+        SYSTEMTIME cm = Lt(ms);
+        auto occ = Between(d0, AddDays(d0, 42));
+        std::set<std::wstring> busy;
+        for (auto& o : occ) busy.insert(store::DayKey(o.start));
+        for (int k = 0; k < 42; ++k) {
+            double d = AddDays(d0, k);
+            SYSTEMTIME s = Lt(d);
+            D2D1_RECT_F cr = RectF(r.left + S(12) + (k % 7) * cw, y0 + S(18) + (k / 7) * ch, cw, ch);
+            bool today = SameDay(d, store::Now()), sel = SameDay(d, selDay);
+            D2D1_POINT_2F c = D2D1::Point2F((cr.left + cr.right) / 2, (cr.top + cr.bottom) / 2);
+            if (today) dc->FillEllipse(D2D1::Ellipse(c, S(9.5f), S(9.5f)), Brush(dc, Hex(0xFF3B30)));
+            else if (sel) dc->FillEllipse(D2D1::Ellipse(c, S(9.5f), S(9.5f)), Brush(dc, p.sel));
+            D2D1_COLOR_F tc = today ? Hex(0xFFFFFF) : (s.wMonth == cm.wMonth ? p.text : p.faint);
+            DrawText(dc, std::to_wstring(s.wDay), Font(S(11), Weight::Regular, true), cr, tc, true);
+            if (busy.count(store::DayKey(d)) && !today) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.x, cr.bottom - S(2)), S(1.5f), S(1.5f)), Brush(dc, p.sub));
+            miniHits.push_back({cr, L"", d});
+        }
+        float y = y0 + S(18) + 6 * ch + S(14);
+        DrawText(dc, T(L"Kalender", L"Calendars"), Font(S(11.5f), Weight::Semibold), D2D1::RectF(r.left + S(16), y, r.right, y + S(18)), p.sub, true);
+        y += S(22);
+        for (auto& c : g_cals) {
+            if (c.deleted) continue;
+            D2D1_RECT_F rr = D2D1::RectF(r.left + S(8), y, r.right - S(8), y + S(28));
+            if (hot(rr)) dc->FillRoundedRectangle(D2D1::RoundedRect(rr, S(6), S(6)), Brush(dc, p.hover));
+            D2D1_RECT_F box = RectF(rr.left + S(8), rr.top + S(7), S(14), S(14));
+            if (c.visible) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(box, S(3.5f), S(3.5f)), Brush(dc, Hex(c.color)));
+                dc->DrawLine(D2D1::Point2F(box.left + S(3), box.top + S(7.5f)), D2D1::Point2F(box.left + S(6), box.top + S(10.5f)), Brush(dc, Hex(0xFFFFFF)), S(1.6f));
+                dc->DrawLine(D2D1::Point2F(box.left + S(6), box.top + S(10.5f)), D2D1::Point2F(box.left + S(11), box.top + S(3.5f)), Brush(dc, Hex(0xFFFFFF)), S(1.6f));
+            } else dc->DrawRoundedRectangle(D2D1::RoundedRect(box, S(3.5f), S(3.5f)), Brush(dc, Hex(c.color)), S(1.6f));
+            std::wstring name = c.name.empty() ? L"\u2026" : c.name;
+            DrawText(dc, name, Font(S(12.5f)), D2D1::RectF(box.right + S(8), rr.top, rr.right - S(26), rr.bottom), p.text, true);
+            if (!c.url.empty() && (c.fetching || !c.status.empty())) {
+                // subscription: loading, or the problem (right click shows it)
+                D2D1_COLOR_F sc = c.status.empty() ? p.faint : Hex(0xFF9F0A);
+                float sx = rr.right - S(14), sy = (rr.top + rr.bottom) / 2;
+                if (c.fetching) DrawText(dc, L"\u2026", Font(S(12), Weight::Bold, true), RectF(sx - S(8), rr.top, S(16), rr.bottom - rr.top), sc, true);
+                else {
+                    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy), S(5), S(5)), Brush(dc, sc), S(1.2f));
+                    dc->DrawLine(D2D1::Point2F(sx, sy - S(2.5f)), D2D1::Point2F(sx, sy + S(1)), Brush(dc, sc), S(1.2f));
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sx, sy + S(2.6f)), S(0.8f), S(0.8f)), Brush(dc, sc));
+                }
+            }
+            calHits.push_back({rr, c.id});
+            y += S(30);
+        }
+        newCalBtn = D2D1::RectF(r.left + S(8), r.bottom - S(74), r.right - S(8), r.bottom - S(46));
+        subBtn = D2D1::RectF(r.left + S(8), r.bottom - S(42), r.right - S(8), r.bottom - S(12));
+        for (auto* b : {&newCalBtn, &subBtn}) if (hot(*b)) dc->FillRoundedRectangle(D2D1::RoundedRect(*b, S(6), S(6)), Brush(dc, p.hover));
+        DrawPlusGlyph(dc, D2D1::Point2F(newCalBtn.left + S(14), (newCalBtn.top + newCalBtn.bottom) / 2), S(5), p.sub, S(1.5f));
+        DrawText(dc, T(L"Neuer Kalender", L"New Calendar"), Font(S(12.5f)), D2D1::RectF(newCalBtn.left + S(28), newCalBtn.top, newCalBtn.right, newCalBtn.bottom), p.sub, true);
+        DrawPlusGlyph(dc, D2D1::Point2F(subBtn.left + S(14), (subBtn.top + subBtn.bottom) / 2), S(5), p.sub, S(1.5f));
+        DrawText(dc, T(L"Kalender abonnieren …", L"Subscribe to Calendar …"), Font(S(12.5f)), D2D1::RectF(subBtn.left + S(28), subBtn.top, subBtn.right, subBtn.bottom), p.sub, true);
+    }
+
+    void drawToolbar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
+        AppPal p = Pal();
+        float cy = (r.top + r.bottom) / 2;
+        std::wstring title;
+        if (view == 2) title = MonthYear(cursor);
+        else if (view == 1) title = MonthYear(WeekStart(cursor));
+        else title = store::LongDate(cursor, false);
+        DrawText(dc, title, Font(S(17), Weight::Bold), D2D1::RectF(r.left + S(18), r.top, r.left + S(360), r.bottom), p.text, true);
+        addBtn = D2D1::RectF(r.right - S(44), cy - S(14), r.right - S(14), cy + S(14));
+        if (hot(addBtn)) dc->FillRoundedRectangle(D2D1::RoundedRect(addBtn, S(6), S(6)), Brush(dc, p.hover));
+        DrawPlusGlyph(dc, D2D1::Point2F((addBtn.left + addBtn.right) / 2, cy), S(6.5f), p.text, S(1.6f));
+        nextBtn = D2D1::RectF(addBtn.left - S(14) - S(26), cy - S(13), addBtn.left - S(14), cy + S(13));
+        todayBtn = D2D1::RectF(nextBtn.left - S(4) - S(64), cy - S(13), nextBtn.left - S(4), cy + S(13));
+        prevBtn = D2D1::RectF(todayBtn.left - S(4) - S(26), cy - S(13), todayBtn.left - S(4), cy + S(13));
+        DrawPushButton(dc, todayBtn, T(L"Heute", L"Today"), false, hot(todayBtn));
+        for (int k = 0; k < 2; ++k) {
+            D2D1_RECT_F b = k ? nextBtn : prevBtn;
+            DrawPushButton(dc, b, L"", false, hot(b));
+            float x = (b.left + b.right) / 2, dx = k ? S(2) : -S(2);
+            dc->DrawLine(D2D1::Point2F(x - dx, cy - S(4.5f)), D2D1::Point2F(x + dx, cy), Brush(dc, p.text), S(1.6f));
+            dc->DrawLine(D2D1::Point2F(x + dx, cy), D2D1::Point2F(x - dx, cy + S(4.5f)), Brush(dc, p.text), S(1.6f));
+        }
+        viewSeg = D2D1::RectF(prevBtn.left - S(16) - S(210), cy - S(13), prevBtn.left - S(16), cy + S(13));
+        DrawSegments(dc, viewSeg, {T(L"Tag", L"Day"), T(L"Woche", L"Week"), T(L"Monat", L"Month")}, view);
+    }
+
+    void drawBody(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) override {
+        occHits.clear();
+        dayHits.clear();
+        D2D1_RECT_F area = b;
+        if (editing) area.right -= S(320);
+        if (view == 2) drawMonth(dc, area); else drawWeek(dc, area, view == 0 ? 1 : 7);
+        if (editing) drawEditor(dc, D2D1::RectF(area.right, b.top, b.right, b.bottom));
+        if (subscribing) drawSubscribe(dc, b);
+    }
+
+    void drawMonth(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
+        AppPal p = Pal();
+        double d0 = WeekStart(MonthStart(cursor));
+        SYSTEMTIME cm = Lt(cursor);
+        float hh = S(26);
+        float cw = (b.right - b.left) / 7, ch = (b.bottom - b.top - hh) / 6;
+        for (int i = 0; i < 7; ++i)
+            DrawTextRight(dc, WeekdayShort((i + WeekStartDow()) % 7), Font(S(11.5f), Weight::Medium), RectF(b.left + i * cw, b.top + S(4), cw - S(10), S(18)), p.sub, true);
+        auto occ = Between(d0, AddDays(d0, 42));
+        for (int k = 0; k < 42; ++k) {
+            double d = AddDays(d0, k), dn = AddDays(d, 1);
+            SYSTEMTIME s = Lt(d);
+            D2D1_RECT_F cr = RectF(b.left + (k % 7) * cw, b.top + hh + (k / 7) * ch, cw, ch);
+            bool weekend = s.wDayOfWeek == 0 || s.wDayOfWeek == 6;
+            if (weekend) dc->FillRectangle(cr, Brush(dc, g.dark ? Rgba(1, 1, 1, 0.025f) : Rgba(0, 0, 0, 0.018f)));
+            dc->DrawLine(D2D1::Point2F(cr.left, cr.top), D2D1::Point2F(cr.right, cr.top), Brush(dc, p.sep), 1.0f);
+            if (k % 7) dc->DrawLine(D2D1::Point2F(cr.left, cr.top), D2D1::Point2F(cr.left, cr.bottom), Brush(dc, p.sep), 1.0f);
+            bool today = SameDay(d, store::Now());
+            std::wstring num = std::to_wstring(s.wDay);
+            if (s.wDay == 1) { wchar_t mb[32] = L""; GetDateFormatEx(LocaleName(), 0, &s, L"MMM", mb, 32, nullptr); num = std::wstring(mb) + L" " + num; }
+            auto* nf = Font(S(12.5f), today ? Weight::Bold : Weight::Regular);
+            float nw = MeasureText(num, nf).width;
+            D2D1_RECT_F nr = D2D1::RectF(cr.right - S(10) - nw, cr.top + S(5), cr.right - S(8), cr.top + S(23));
+            if (today) {
+                D2D1_RECT_F pill = D2D1::RectF(nr.left - S(6), nr.top - S(1), nr.right + S(4), nr.bottom + S(1));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pill, S(9), S(9)), Brush(dc, Hex(0xFF3B30)));
+            }
+            DrawText(dc, num, nf, nr, today ? Hex(0xFFFFFF) : (s.wMonth == cm.wMonth ? p.text : p.faint), true);
+            if (SameDay(d, selDay) && !today) dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cr.left + 1.5f, cr.top + 1.5f, cr.right - 1.5f, cr.bottom - 1.5f), S(3), S(3)), Brush(dc, Accent(0.6f)), S(1.5f));
+            dayHits.push_back({cr, L"", d});
+            float y = cr.top + S(26);
+            int shown = 0, total = 0;
+            for (auto& o : occ) if (o.start < dn && o.end > d) ++total;
+            int maxRows = std::max(1, (int)((cr.bottom - y - S(4)) / S(19)));
+            for (auto& o : occ) {
+                if (!(o.start < dn && o.end > d)) continue;
+                if (o.allDay && o.end <= d) continue;
+                if (shown >= maxRows - (total > maxRows ? 1 : 0)) break;
+                D2D1_RECT_F er = D2D1::RectF(cr.left + S(4), y, cr.right - S(4), y + S(18));
+                bool sel = o.key == selKey;
+                if (o.allDay || sel) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(4), S(4)), Brush(dc, sel ? Hex(o.color) : Hex(o.color, g.dark ? 0.35f : 0.22f)));
+                    DrawText(dc, o.title, Font(S(11.5f), Weight::Medium), D2D1::RectF(er.left + S(6), er.top, er.right - S(4), er.bottom), sel ? Hex(0xFFFFFF) : p.text, true);
+                } else {
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(er.left + S(6), (er.top + er.bottom) / 2), S(3.5f), S(3.5f)), Brush(dc, Hex(o.color)));
+                    std::wstring tm = store::TimeText(o.start);
+                    auto* tf = Font(S(11));
+                    float tw = MeasureText(tm, tf).width;
+                    DrawText(dc, o.title, Font(S(11.5f)), D2D1::RectF(er.left + S(14), er.top, er.right - tw - S(8), er.bottom), p.text, true);
+                    DrawTextRight(dc, tm, tf, D2D1::RectF(er.right - tw - S(6), er.top, er.right - S(2), er.bottom), p.sub, true);
+                }
+                occHits.push_back({er, o.key, o.start});
+                y += S(19);
+                ++shown;
+            }
+            if (total > shown)
+                DrawText(dc, TF(L"%s weitere", L"%s more", std::to_wstring(total - shown)), Font(S(11)), D2D1::RectF(cr.left + S(8), y, cr.right, y + S(17)), p.sub, true);
+        }
+    }
+
+    void drawWeek(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, int days) {
+        AppPal p = Pal();
+        double d0 = days == 1 ? cursor : WeekStart(cursor);
+        float gutter = S(52), headH = S(44);
+        float cw = (b.right - b.left - gutter) / days;
+        auto occ = Between(d0, AddDays(d0, days));
+        // all-day row height
+        int allRows = 0;
+        for (int i = 0; i < days; ++i) {
+            double d = AddDays(d0, i), dn = AddDays(d, 1);
+            int n = 0;
+            for (auto& o : occ) if (o.allDay && o.start < dn && o.end > d) ++n;
+            allRows = std::max(allRows, n);
+        }
+        float allH = allRows ? S(6) + allRows * S(20) : 0;
+        // header
+        for (int i = 0; i < days; ++i) {
+            double d = AddDays(d0, i);
+            SYSTEMTIME s = Lt(d);
+            D2D1_RECT_F hr = RectF(b.left + gutter + i * cw, b.top, cw, headH);
+            bool today = SameDay(d, store::Now());
+            std::wstring wd = WeekdayShort(s.wDayOfWeek), num = std::to_wstring(s.wDay);
+            auto* nf = Font(S(17), Weight::Semibold);
+            float ww = MeasureText(wd + L" ", Font(S(13))).width, nw = MeasureText(num, nf).width;
+            float sx = (hr.left + hr.right - ww - nw - S(8)) / 2;
+            DrawText(dc, wd, Font(S(13)), D2D1::RectF(sx, hr.top, sx + ww, hr.bottom), today ? Hex(0xFF3B30) : p.sub, true);
+            D2D1_RECT_F nr = D2D1::RectF(sx + ww, hr.top, sx + ww + nw + S(8), hr.bottom);
+            if (today) dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(nr.left - S(4), (nr.top + nr.bottom) / 2 - S(13), nr.right, (nr.top + nr.bottom) / 2 + S(13)), S(13), S(13)), Brush(dc, Hex(0xFF3B30)));
+            DrawText(dc, num, nf, D2D1::RectF(nr.left, nr.top, nr.right, nr.bottom), today ? Hex(0xFFFFFF) : p.text, true);
+            dayHits.push_back({hr, L"", d});
+        }
+        // all-day events
+        if (allRows) {
+            DrawTextRight(dc, T(L"ganztägig", L"all-day"), Font(S(10)), D2D1::RectF(b.left, b.top + headH + S(3), b.left + gutter - S(6), b.top + headH + S(20)), p.sub, true);
+            for (int i = 0; i < days; ++i) {
+                double d = AddDays(d0, i), dn = AddDays(d, 1);
+                float y = b.top + headH + S(3);
+                for (auto& o : occ) {
+                    if (!(o.allDay && o.start < dn && o.end > d)) continue;
+                    D2D1_RECT_F er = RectF(b.left + gutter + i * cw + S(2), y, cw - S(4), S(18));
+                    bool sel = o.key == selKey;
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(4), S(4)), Brush(dc, sel ? Hex(o.color) : Hex(o.color, g.dark ? 0.35f : 0.22f)));
+                    DrawText(dc, o.title, Font(S(11.5f), Weight::Medium), D2D1::RectF(er.left + S(6), er.top, er.right - S(4), er.bottom), sel ? Hex(0xFFFFFF) : p.text, true);
+                    occHits.push_back({er, o.key, o.start});
+                    y += S(20);
+                }
+            }
+        }
+        float top = b.top + headH + allH;
+        dc->DrawLine(D2D1::Point2F(b.left, top), D2D1::Point2F(b.right, top), Brush(dc, p.sep), 1.0f);
+        D2D1_RECT_F grid = D2D1::RectF(b.left, top, b.right, b.bottom);
+        float hourH = S(48);
+        float total = 24 * hourH;
+        if (weekScroll < 0) weekScroll = 7.5f * hourH;
+        weekScroll = std::clamp(weekScroll, 0.0f, std::max(0.0f, total - (grid.bottom - grid.top)));
+        dc->PushAxisAlignedClip(grid, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        float y0 = grid.top - weekScroll;
+        for (int h = 0; h <= 24; ++h) {
+            float y = y0 + h * hourH;
+            if (h > 0 && h < 24) {
+                SYSTEMTIME st{}; st.wYear = 2026; st.wMonth = 1; st.wDay = 1; st.wHour = (WORD)h;
+                wchar_t buf[32] = L"";
+                GetTimeFormatEx(LocaleName(), TIME_NOMINUTESORSECONDS, &st, nullptr, buf, 32);
+                std::wstring lbl = buf;
+                if (g.lang == Lang::de || lbl.size() <= 2) { wchar_t b2[8]; swprintf_s(b2, L"%02d:00", h); lbl = b2; }
+                DrawTextRight(dc, lbl, Font(S(10.5f)), D2D1::RectF(b.left, y - S(8), b.left + gutter - S(8), y + S(8)), p.sub, true);
+            }
+            dc->DrawLine(D2D1::Point2F(b.left + gutter, y), D2D1::Point2F(b.right, y), Brush(dc, p.sep), 1.0f);
+        }
+        for (int i = 0; i < days; ++i) {
+            float x = b.left + gutter + i * cw;
+            dc->DrawLine(D2D1::Point2F(x, grid.top), D2D1::Point2F(x, grid.bottom), Brush(dc, p.sep), 1.0f);
+            double d = AddDays(d0, i), dn = AddDays(d, 1);
+            // timed events of the day, side by side when they overlap
+            std::vector<const Occ*> v;
+            for (auto& o : occ) if (!o.allDay && o.start < dn && o.end > d) v.push_back(&o);
+            std::vector<int> colOf(v.size(), 0), cols(v.size(), 1);
+            for (size_t a = 0; a < v.size(); ++a) {
+                std::set<int> used;
+                for (size_t c = 0; c < a; ++c) if (v[c]->start < v[a]->end && v[c]->end > v[a]->start) used.insert(colOf[c]);
+                while (used.count(colOf[a])) ++colOf[a];
+            }
+            for (size_t a = 0; a < v.size(); ++a) {
+                int mx = colOf[a];
+                for (size_t c = 0; c < v.size(); ++c) if (v[c]->start < v[a]->end && v[c]->end > v[a]->start) mx = std::max(mx, colOf[c]);
+                cols[a] = mx + 1;
+            }
+            for (size_t a = 0; a < v.size(); ++a) {
+                const Occ& o = *v[a];
+                double s = std::max(o.start, d), e = std::min(o.end, dn);
+                float ys = y0 + (float)((s - d) / 3600.0) * hourH, ye = y0 + (float)((e - d) / 3600.0) * hourH;
+                ye = std::max(ye, ys + S(20));
+                float colW = (cw - S(4)) / cols[a];
+                D2D1_RECT_F er = D2D1::RectF(x + S(2) + colOf[a] * colW, ys + 1, x + S(2) + (colOf[a] + 1) * colW - S(2), ye - 1);
+                bool sel = o.key == selKey;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(5), S(5)), Brush(dc, sel ? Hex(o.color) : Hex(o.color, g.dark ? 0.32f : 0.2f)));
+                dc->FillRectangle(D2D1::RectF(er.left, er.top + S(2), er.left + S(3), er.bottom - S(2)), Brush(dc, Hex(o.color)));
+                D2D1_COLOR_F tc = sel ? Hex(0xFFFFFF) : p.text;
+                DrawText(dc, o.title, Font(S(11.5f), Weight::Semibold), D2D1::RectF(er.left + S(8), er.top + S(2), er.right - S(4), er.top + S(18)), tc, true);
+                if (er.bottom - er.top > S(34)) {
+                    std::wstring sub = store::TimeText(o.start) + (o.location.empty() ? L"" : L"  " + o.location);
+                    DrawText(dc, sub, Font(S(10.5f)), D2D1::RectF(er.left + S(8), er.top + S(18), er.right - S(4), er.top + S(33)), sel ? Hex(0xFFFFFF, 0.85f) : p.sub, true);
+                }
+                occHits.push_back({er, o.key, o.start});
+            }
+            dayHits.push_back({D2D1::RectF(x, grid.top, x + cw, grid.bottom), L"#grid", d});
+        }
+        // the current time
+        double now = store::Now();
+        for (int i = 0; i < days; ++i) {
+            double d = AddDays(d0, i);
+            if (!SameDay(d, now)) continue;
+            float y = y0 + (float)((now - d) / 3600.0) * hourH, x = b.left + gutter + i * cw;
+            dc->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x + cw, y), Brush(dc, Hex(0xFF3B30)), S(1.5f));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), S(4), S(4)), Brush(dc, Hex(0xFF3B30)));
+        }
+        dc->PopAxisAlignedClip();
+        gridTop = grid.top; gridY0 = y0; gridHour = hourH;
+    }
+    float gridTop = 0, gridY0 = 0, gridHour = 1;
+
+    // ---- editing ----
+    static std::wstring TimeStr(double t) { SYSTEMTIME s = Lt(t); wchar_t b[16]; swprintf_s(b, L"%02d:%02d", s.wHour, s.wMinute); return b; }
+    static bool ParseTime(const std::wstring& s, int& h, int& m) {
+        int a = -1, b = 0;
+        if (swscanf_s(s.c_str(), L"%d:%d", &a, &b) >= 1 || swscanf_s(s.c_str(), L"%d.%d", &a, &b) >= 1) {
+            if (a >= 0 && a < 24 && b >= 0 && b < 60) { h = a; m = b; return true; }
+        }
+        return false;
+    }
+    static bool ParseDate(const std::wstring& s, int& y, int& m, int& d) {
+        int a = 0, b = 0, c = 0;
+        if (s.find(L'-') != std::wstring::npos && swscanf_s(s.c_str(), L"%d-%d-%d", &a, &b, &c) == 3) { y = a; m = b; d = c; }
+        else if (s.find(L'.') != std::wstring::npos && swscanf_s(s.c_str(), L"%d.%d.%d", &a, &b, &c) >= 2) { d = a; m = b; y = c ? c : Lt(store::Now()).wYear; }
+        else if (s.find(L'/') != std::wstring::npos && swscanf_s(s.c_str(), L"%d/%d/%d", &a, &b, &c) >= 2) { m = a; d = b; y = c ? c : Lt(store::Now()).wYear; }
+        else return false;
+        if (y < 100) y += 2000;
+        return m >= 1 && m <= 12 && d >= 1 && d <= DaysIn(y, m);
+    }
+    static std::wstring DateStr(double t) {
+        SYSTEMTIME s = Lt(t);
+        wchar_t b[24];
+        if (g.lang == Lang::en) swprintf_s(b, L"%d/%d/%04d", s.wMonth, s.wDay, s.wYear);
+        else swprintf_s(b, L"%02d.%02d.%04d", s.wDay, s.wMonth, s.wYear);
+        return b;
+    }
+
+    void startNew(double day, int hour) {
+        Ev e;
+        e.id = L"";
+        editId.clear();
+        editing = true;
+        editError.clear();
+        fTitle.set(L""); fLoc.set(L""); fNotes.set(L"");
+        fDate.set(DateStr(day));
+        fAllDay = hour < 0;
+        int h = hour < 0 ? 9 : hour;
+        wchar_t b1[16], b2[16];
+        swprintf_s(b1, L"%02d:00", h);
+        swprintf_s(b2, L"%02d:00", std::min(23, h + 1));
+        fStart.set(b1); fEnd.set(b2);
+        fCal = L"default";
+        for (auto& c : g_cals) if (c.id == SettingS(L"calDefault", L"default") && c.url.empty() && !c.deleted) fCal = c.id;
+        fAlert = 10;
+        fRepeat.clear();
+        focus(&fTitle);
+    }
+    void startEdit(const Occ& o) {
+        Ev* e = FindEv(o.eventId);
+        editing = true;
+        editError.clear();
+        editId = e ? e->id : L"";
+        fTitle.set(o.title); fLoc.set(o.location); fNotes.set(o.notes);
+        double s = e ? e->start : o.start, en = e ? e->end : o.end;
+        fDate.set(DateStr(s));
+        fAllDay = o.allDay;
+        fStart.set(TimeStr(s)); fEnd.set(TimeStr(en));
+        fCal = e ? e->cal : L"";
+        fAlert = e ? e->alert : o.alert;
+        fRepeat = e ? e->rrule : L"";
+        roOcc = o;
+        focus(o.readOnly ? nullptr : &fTitle);
+    }
+    Occ roOcc;
+    bool editReadOnly() const { return editId.empty() && roOcc.readOnly && !roOcc.key.empty(); }
+
+    bool saveEdit() {
+        int y, m, d, h1 = 9, m1 = 0, h2 = 10, m2 = 0;
+        if (!ParseDate(fDate.text, y, m, d)) { editError = T(L"Datum nicht erkannt", L"Date not recognised"); return false; }
+        if (!fAllDay && (!ParseTime(fStart.text, h1, m1) || !ParseTime(fEnd.text, h2, m2))) { editError = T(L"Uhrzeit nicht erkannt", L"Time not recognised"); return false; }
+        double s = fAllDay ? Mk(y, m, d) : Mk(y, m, d, h1, m1), e = fAllDay ? Mk(y, m, d + 1) : Mk(y, m, d, h2, m2);
+        if (!fAllDay && e <= s) e = AddDays(e, 1);   // ends after midnight
+        Ev* ev = FindEv(editId);
+        if (!ev) {
+            Ev n;
+            n.id = store::NewId();
+            g_events.push_back(n);
+            ev = &g_events.back();
+            editId = ev->id;
+        }
+        ev->title = fTitle.text.empty() ? T(L"Neues Ereignis", L"New Event") : fTitle.text;
+        ev->location = fLoc.text; ev->notes = fNotes.text; ev->allDay = fAllDay; ev->start = s; ev->end = e;
+        ev->cal = fCal.empty() ? L"default" : fCal; ev->alert = fAlert; ev->rrule = fRepeat;
+        ev->modified = store::Now();
+        Save();
+        g_alerted.clear();
+        editing = false;
+        selDay = DayStart(s);
+        selKey = ev->id + L"@" + std::to_wstring((long long)s);
+        focus(nullptr);
+        return true;
+    }
+
+    void drawEditor(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) {
+        AppPal p = Pal();
+        dc->FillRectangle(r, Brush(dc, p.side));
+        dc->DrawLine(D2D1::Point2F(r.left, r.top), D2D1::Point2F(r.left, r.bottom), Brush(dc, p.sep), 1.0f);
+        float x = r.left + S(18), w = r.right - r.left - S(36), y = r.top + S(16);
+        bool ro = editReadOnly();
+        if (ro) {
+            DrawText(dc, roOcc.title, Font(S(17), Weight::Bold), D2D1::RectF(x, y, x + w, y + S(26)), p.text, true);
+            y += S(30);
+            std::wstring when = roOcc.allDay ? store::LongDate(roOcc.start, false) + L" \u00B7 " + T(L"ganztägig", L"all-day")
+                                             : store::LongDate(roOcc.start, false) + L"\n" + store::TimeText(roOcc.start) + L" \u2013 " + store::TimeText(roOcc.end);
+            ComPtr<IDWriteTextLayout> lay;
+            gfx.dw->CreateTextLayout(when.c_str(), (UINT32)when.size(), EditFont(S(12.5f), true), w, S(60), &lay);
+            if (lay) dc->DrawTextLayout(D2D1::Point2F(x, y), lay.Get(), Brush(dc, p.sub));
+            y += S(44);
+            if (!roOcc.location.empty()) { DrawText(dc, roOcc.location, Font(S(12.5f)), D2D1::RectF(x, y, x + w, y + S(18)), p.text, true); y += S(24); }
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + S(5), y + S(9)), S(5), S(5)), Brush(dc, Hex(roOcc.color)));
+            DrawText(dc, roOcc.calName + L" (" + T(L"abonniert", L"subscribed") + L")", Font(S(12)), D2D1::RectF(x + S(16), y, x + w, y + S(18)), p.sub, true);
+            y += S(28);
+            if (!roOcc.notes.empty()) {
+                ComPtr<IDWriteTextLayout> nl;
+                gfx.dw->CreateTextLayout(roOcc.notes.c_str(), (UINT32)std::min<size_t>(roOcc.notes.size(), 2000), EditFont(S(12), true), w, r.bottom - y - S(60), &nl);
+                if (nl) { dc->PushAxisAlignedClip(D2D1::RectF(x, y, x + w, r.bottom - S(60)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); dc->DrawTextLayout(D2D1::Point2F(x, y), nl.Get(), Brush(dc, p.text)); dc->PopAxisAlignedClip(); }
+            }
+            eCancel = D2D1::RectF(r.right - S(18) - S(100), r.bottom - S(46), r.right - S(18), r.bottom - S(18));
+            DrawPushButton(dc, eCancel, T(L"Schließen", L"Close"), false, hot(eCancel));
+            eSave = eDelete = eAllDay = eCal = eAlert = eRepeat = {};
+            return;
+        }
+        auto label = [&](const std::wstring& t) { DrawText(dc, t, Font(S(11), Weight::Semibold), D2D1::RectF(x, y, x + w, y + S(16)), p.sub, true); y += S(18); };
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(30)), fTitle, T(L"Neues Ereignis", L"New Event"), 14);
+        y += S(38);
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(28)), fLoc, T(L"Ort", L"Location"), 12.5f);
+        y += S(40);
+        // all-day toggle
+        eAllDay = D2D1::RectF(x, y, x + w, y + S(24));
+        DrawText(dc, T(L"Ganztägig", L"All-day"), Font(S(12.5f)), eAllDay, p.text, true);
+        D2D1_RECT_F sw = D2D1::RectF(eAllDay.right - S(38), eAllDay.top + S(2), eAllDay.right, eAllDay.bottom - S(2));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(sw, S(10), S(10)), Brush(dc, fAllDay ? Hex(0x34C759) : p.field));
+        float kx = fAllDay ? sw.right - S(10) : sw.left + S(10);
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, (sw.top + sw.bottom) / 2), S(8.5f), S(8.5f)), Brush(dc, Hex(0xFFFFFF)));
+        y += S(34);
+        label(T(L"Datum", L"Date"));
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(28)), fDate, L"", 12.5f);
+        y += S(36);
+        if (!fAllDay) {
+            label(T(L"Beginn \u2013 Ende", L"Starts \u2013 Ends"));
+            float hw = (w - S(10)) / 2;
+            DrawField(dc, D2D1::RectF(x, y, x + hw, y + S(28)), fStart, L"09:00", 12.5f);
+            DrawField(dc, D2D1::RectF(x + hw + S(10), y, x + w, y + S(28)), fEnd, L"10:00", 12.5f);
+            y += S(38);
+        }
+        auto row = [&](D2D1_RECT_F& rr, const std::wstring& l, const std::wstring& v) {
+            rr = D2D1::RectF(x, y, x + w, y + S(28));
+            if (hot(rr)) dc->FillRoundedRectangle(D2D1::RoundedRect(rr, S(6), S(6)), Brush(dc, p.hover));
+            DrawText(dc, l, Font(S(12.5f)), D2D1::RectF(rr.left + S(2), rr.top, rr.left + S(110), rr.bottom), p.text, true);
+            DrawTextRight(dc, v + L"  \u203A", Font(S(12.5f)), D2D1::RectF(rr.left + S(100), rr.top, rr.right - S(4), rr.bottom), p.sub, true);
+            y += S(32);
+        };
+        Cal* c = FindCal(fCal);
+        row(eCal, T(L"Kalender", L"Calendar"), c ? c->name : L"");
+        row(eAlert, T(L"Hinweis", L"Alert"), alertName(fAlert));
+        row(eRepeat, T(L"Wiederholen", L"Repeat"), repeatName(fRepeat));
+        y += S(4);
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(28)), fNotes, T(L"Notizen", L"Notes"), 12.5f);
+        y += S(36);
+        if (!editError.empty()) DrawText(dc, editError, Font(S(12)), D2D1::RectF(x, y, x + w, y + S(18)), Hex(0xFF3B30), true);
+        eSave = D2D1::RectF(r.right - S(18) - S(100), r.bottom - S(46), r.right - S(18), r.bottom - S(18));
+        eCancel = D2D1::RectF(eSave.left - S(8) - S(90), eSave.top, eSave.left - S(8), eSave.bottom);
+        DrawPushButton(dc, eSave, T(L"Sichern", L"Save"), true, hot(eSave));
+        DrawPushButton(dc, eCancel, T(L"Abbrechen", L"Cancel"), false, hot(eCancel));
+        eDelete = editId.empty() ? D2D1_RECT_F{} : D2D1::RectF(x, eSave.top, x + S(80), eSave.bottom);
+        if (!editId.empty()) DrawText(dc, T(L"Löschen", L"Delete"), Font(S(12.5f), Weight::Medium), eDelete, Hex(0xFF3B30), true);
+    }
+
+    static std::wstring alertName(int a) {
+        if (a < 0) return T(L"Keiner", L"None");
+        if (a == 0) return T(L"Zum Zeitpunkt", L"At time of event");
+        if (a >= 60 * 24) return T(L"1 Tag vorher", L"1 day before");
+        if (a >= 60) return TF(L"%s Std. vorher", L"%s hr before", std::to_wstring(a / 60));
+        return TF(L"%s Min. vorher", L"%s min before", std::to_wstring(a));
+    }
+    static std::wstring repeatName(const std::wstring& r) {
+        if (r.empty()) return T(L"Nie", L"Never");
+        if (r.find(L"DAILY") != std::wstring::npos) return T(L"Täglich", L"Every Day");
+        if (r.find(L"WEEKLY") != std::wstring::npos) return r.find(L"INTERVAL=2") != std::wstring::npos ? T(L"Alle 2 Wochen", L"Every 2 Weeks") : T(L"Wöchentlich", L"Every Week");
+        if (r.find(L"MONTHLY") != std::wstring::npos) return T(L"Monatlich", L"Every Month");
+        if (r.find(L"YEARLY") != std::wstring::npos) return T(L"Jährlich", L"Every Year");
+        return T(L"Eigene", L"Custom");
+    }
+
+    void drawSubscribe(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
+        AppPal p = Pal();
+        dc->FillRectangle(b, Brush(dc, Rgba(0, 0, 0, 0.25f)));
+        float W = S(460), H = S(250);
+        D2D1_RECT_F box = RectF((b.left + b.right - W) / 2, b.top + S(40), W, H);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, g.dark ? Hex(0x2C2C2E) : Hex(0xFFFFFF)));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, p.border), 1.0f);
+        float x = box.left + S(22), w = W - S(44), y = box.top + S(18);
+        DrawText(dc, T(L"Kalender abonnieren", L"Subscribe to Calendar"), Font(S(15), Weight::Bold), D2D1::RectF(x, y, x + w, y + S(22)), p.text, true);
+        y += S(28);
+        std::wstring help = T(L"Füge den ICS-Link aus Outlook, Google Kalender oder iCloud ein (beginnt mit https:// oder webcal://). Der Kalender wird alle 30 Minuten neu geladen und kann hier nur gelesen werden.",
+                              L"Paste the ICS link from Outlook, Google Calendar or iCloud (starts with https:// or webcal://). The calendar is reloaded every 30 minutes and is read only here.");
+        ComPtr<IDWriteTextLayout> lay;
+        gfx.dw->CreateTextLayout(help.c_str(), (UINT32)help.size(), EditFont(S(12), true), w, S(60), &lay);
+        if (lay) dc->DrawTextLayout(D2D1::Point2F(x, y), lay.Get(), Brush(dc, p.sub));
+        y += S(56);
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(28)), sUrl, L"https://\u2026/calendar.ics", 12.5f);
+        y += S(36);
+        DrawField(dc, D2D1::RectF(x, y, x + w, y + S(28)), sName, T(L"Name (optional)", L"Name (optional)"), 12.5f);
+        sOk = D2D1::RectF(box.right - S(22) - S(120), box.bottom - S(46), box.right - S(22), box.bottom - S(18));
+        sCancel = D2D1::RectF(sOk.left - S(8) - S(100), sOk.top, sOk.left - S(8), sOk.bottom);
+        bool valid = sUrl.text.rfind(L"https://", 0) == 0 || sUrl.text.rfind(L"webcal://", 0) == 0 || sUrl.text.rfind(L"http://", 0) == 0;
+        DrawPushButton(dc, sOk, T(L"Abonnieren", L"Subscribe"), true, hot(sOk), valid);
+        DrawPushButton(dc, sCancel, T(L"Abbrechen", L"Cancel"), false, hot(sCancel));
+    }
+
+    void subscribe() {
+        std::wstring url = sUrl.text;
+        while (!url.empty() && url.back() == L' ') url.pop_back();
+        while (!url.empty() && url[0] == L' ') url.erase(0, 1);
+        if (!(url.rfind(L"https://", 0) == 0 || url.rfind(L"webcal://", 0) == 0 || url.rfind(L"http://", 0) == 0)) return;
+        int used = 0;
+        for (auto& c : g_cals) if (!c.deleted) ++used;
+        Cal c{store::NewId(), sName.text.empty() ? L"\u2026" : sName.text, url, L"", kColors[(used + 1) % 8], store::Now(), 0, 0, true};
+        g_cals.push_back(c);
+        Save();
+        Fetch(c.id);
+        subscribing = false;
+        focus(nullptr);
+    }
+
+    std::wstring newCalId;
+    void newCalendar() {
+        int used = 0;
+        for (auto& c : g_cals) if (!c.deleted) ++used;
+        Cal c{store::NewId(), T(L"Neuer Kalender", L"New Calendar"), L"", L"", kColors[(used + 2) % 8], store::Now(), 0, 0, true};
+        g_cals.push_back(c);
+        Save();
+    }
+
+    void calMenu(const std::wstring& id, float px, float py) {
+        Cal* c = FindCal(id);
+        if (!c) return;
+        std::vector<MenuItem> m;
+        if (!c->url.empty()) {
+            MenuItem rf; rf.text = T(L"Jetzt aktualisieren", L"Refresh Now");
+            rf.action = [id] { Fetch(id); };
+            m.push_back(rf);
+            if (!c->status.empty()) { MenuItem st = MenuItem::Header(c->status); m.push_back(st); }
+        }
+        MenuItem ren; ren.text = T(L"Umbenennen …", L"Rename …");
+        ren.action = [this, id] {
+            subscribing = false;
+            renaming = id;
+            if (Cal* x = FindCal(id)) sName.set(x->name);
+            focus(&sName);
+            invalidate();
+        };
+        m.push_back(ren);
+        MenuItem col; col.text = T(L"Farbe", L"Colour");
+        const wchar_t* cn[8][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"}, {L"Blau", L"Blue"}, {L"Indigo", L"Indigo"}, {L"Lila", L"Purple"}, {L"Braun", L"Brown"}};
+        for (int i = 0; i < 8; ++i) {
+            MenuItem ci; ci.text = T(cn[i][0], cn[i][1]); ci.checked = c->color == kColors[i];
+            uint32_t cv = kColors[i];
+            ci.action = [this, id, cv] { if (Cal* x = FindCal(id)) { x->color = cv; x->modified = store::Now(); Save(); invalidate(); } };
+            col.sub.push_back(ci);
+        }
+        m.push_back(col);
+        if (c->url.empty()) {
+            MenuItem def; def.text = T(L"Als Standard für neue Ereignisse", L"Default for New Events");
+            def.checked = SettingS(L"calDefault", L"default") == id;
+            def.action = [id] { SetSettingS(L"calDefault", id); };
+            m.push_back(def);
+        }
+        if (id != L"default") {
+            m.push_back(MenuItem::Sep());
+            MenuItem del; del.text = c->url.empty() ? T(L"Kalender löschen", L"Delete Calendar") : T(L"Abonnement beenden", L"Unsubscribe");
+            del.action = [this, id] {
+                double now = store::Now();
+                for (auto& e : g_events) if (e.cal == id && !e.deleted) { e.deleted = now; e.modified = now; }
+                if (Cal* x = FindCal(id)) { x->deleted = now; x->modified = now; }
+                g_ics.erase(id);
+                DeleteFileW(IcsPath(id).c_str());
+                Save();
+                invalidate();
+            };
+            m.push_back(del);
+        }
+        popup(m, px, py);
+    }
+    std::wstring renaming;
+
+    void openOcc(const std::wstring& key) {
+        double from = rangeStart() - 86400 * 40, to = rangeEnd() + 86400 * 40;
+        for (auto& o : Between(from, to))
+            if (o.key == key) { startEdit(o); return; }
+    }
+
+    void down(float px, float py, int button) override {
+        if (subscribing) {
+            D2D1_RECT_F b = body();
+            float W = S(460);
+            D2D1_RECT_F box = RectF((b.left + b.right - W) / 2, b.top + S(40), W, S(250));
+            if (PtIn(sOk, px, py)) { subscribe(); return; }
+            if (PtIn(sCancel, px, py) || !PtIn(box, px, py)) { subscribing = false; focus(nullptr); return; }
+            if (PtIn(sUrl.box, px, py) || (py > sUrl.box.top - S(4) && py < sUrl.box.bottom + S(4))) { focus(&sUrl); return; }
+            if (py > sName.box.top - S(4) && py < sName.box.bottom + S(4)) { focus(&sName); return; }
+            return;
+        }
+        if (!renaming.empty()) { finishRename(true); }
+        int v = SegmentAt(viewSeg, 3, px, py);
+        if (v >= 0) { view = v; weekScroll = -1; return; }
+        if (PtIn(todayBtn, px, py)) { cursor = selDay = DayStart(store::Now()); weekScroll = -1; return; }
+        if (PtIn(prevBtn, px, py)) { step(-1); return; }
+        if (PtIn(nextBtn, px, py)) { step(1); return; }
+        if (PtIn(addBtn, px, py)) { startNew(selDay, (int)Lt(store::Now()).wHour + 1 > 23 ? 9 : (int)Lt(store::Now()).wHour + 1); return; }
+        if (PtIn(subBtn, px, py)) { subscribing = true; editing = false; sUrl.set(L""); sName.set(L""); focus(&sUrl); return; }
+        if (PtIn(newCalBtn, px, py)) { newCalendar(); return; }
+        for (auto& h : miniHits) if (PtIn(h.r, px, py)) { selDay = h.day; cursor = h.day; return; }
+        for (auto& c : calHits)
+            if (PtIn(c.first, px, py)) {
+                if (button == 1) { calMenu(c.second, px, py); return; }
+                if (Cal* x = FindCal(c.second)) { x->visible = !x->visible; x->modified = store::Now(); Save(); }
+                return;
+            }
+        if (editing) {
+            D2D1_RECT_F er = D2D1::RectF(body().right - S(320), body().top, body().right, body().bottom);
+            if (PtIn(er, px, py)) { editorDown(px, py); return; }
+        }
+        for (auto& h : occHits)
+            if (PtIn(h.r, px, py)) {
+                selKey = h.key;
+                selDay = DayStart(h.day);
+                if (clicks >= 2 || button == 0) openOcc(h.key);
+                if (button == 1) occMenu(h.key, px, py);
+                return;
+            }
+        for (auto& h : dayHits)
+            if (PtIn(h.r, px, py)) {
+                selDay = h.day;
+                selKey.clear();
+                if (editing && clicks < 2) { editing = false; focus(nullptr); }
+                if (clicks >= 2) {
+                    int hour = -1;
+                    if (h.key == L"#grid") hour = std::clamp((int)((py - gridY0) / gridHour), 0, 23);
+                    else if (view == 2) hour = 9;
+                    startNew(h.day, hour);
+                }
+                if (view == 2 && clicks < 2 && button == 0 && (Lt(h.day).wMonth != Lt(cursor).wMonth)) cursor = h.day;
+                return;
+            }
+    }
+
+    void occMenu(const std::wstring& key, float px, float py) {
+        std::vector<MenuItem> m;
+        double from = rangeStart() - 86400 * 40, to = rangeEnd() + 86400 * 40;
+        for (auto& o : Between(from, to)) {
+            if (o.key != key) continue;
+            MenuItem op; op.text = T(L"Informationen", L"Get Info");
+            Occ copy = o;
+            op.action = [this, copy] { startEdit(copy); invalidate(); };
+            m.push_back(op);
+            if (!o.readOnly) {
+                MenuItem dup; dup.text = T(L"Duplizieren", L"Duplicate");
+                std::wstring id = o.eventId;
+                dup.action = [this, id] { if (Ev* e = FindEv(id)) { Ev n = *e; n.id = store::NewId(); n.modified = store::Now(); g_events.push_back(n); Save(); invalidate(); } };
+                m.push_back(dup);
+                m.push_back(MenuItem::Sep());
+                MenuItem del; del.text = T(L"Löschen", L"Delete");
+                del.action = [this, id] { if (Ev* e = FindEv(id)) { e->deleted = e->modified = store::Now(); Save(); editing = false; invalidate(); } };
+                m.push_back(del);
+            }
+            break;
+        }
+        if (!m.empty()) popup(m, px, py);
+    }
+
+    void editorDown(float px, float py) {
+        if (editReadOnly()) { if (PtIn(eCancel, px, py)) { editing = false; roOcc = Occ(); } return; }
+        for (TextEdit* t : {&fTitle, &fLoc, &fDate, &fStart, &fEnd, &fNotes})
+            if (PtIn(D2D1::RectF(t->box.left - S(10), t->box.top, t->box.right + S(8), t->box.bottom), px, py)) { focus(t); return; }
+        if (PtIn(eAllDay, px, py)) { fAllDay = !fAllDay; return; }
+        if (PtIn(eSave, px, py)) { saveEdit(); return; }
+        if (PtIn(eCancel, px, py)) { editing = false; focus(nullptr); return; }
+        if (PtIn(eDelete, px, py)) {
+            if (Ev* e = FindEv(editId)) { e->deleted = e->modified = store::Now(); Save(); }
+            editing = false;
+            focus(nullptr);
+            return;
+        }
+        if (PtIn(eCal, px, py)) {
+            std::vector<MenuItem> m;
+            for (auto& c : g_cals) {
+                if (c.deleted || !c.url.empty()) continue;
+                MenuItem i; i.text = c.name; i.checked = c.id == fCal;
+                std::wstring id = c.id;
+                i.action = [this, id] { fCal = id; invalidate(); };
+                m.push_back(i);
+            }
+            popup(m, px, py);
+            return;
+        }
+        if (PtIn(eAlert, px, py)) {
+            std::vector<MenuItem> m;
+            for (int a : {-1, 0, 5, 10, 15, 30, 60, 120, 1440}) {
+                MenuItem i; i.text = alertName(a); i.checked = a == fAlert;
+                i.action = [this, a] { fAlert = a; invalidate(); };
+                m.push_back(i);
+            }
+            popup(m, px, py);
+            return;
+        }
+        if (PtIn(eRepeat, px, py)) {
+            std::vector<MenuItem> m;
+            for (const wchar_t* r : {L"", L"FREQ=DAILY", L"FREQ=WEEKLY", L"FREQ=WEEKLY;INTERVAL=2", L"FREQ=MONTHLY", L"FREQ=YEARLY"}) {
+                MenuItem i; i.text = repeatName(r); i.checked = fRepeat == r;
+                std::wstring rr = r;
+                i.action = [this, rr] { fRepeat = rr; invalidate(); };
+                m.push_back(i);
+            }
+            popup(m, px, py);
+            return;
+        }
+        focus(nullptr);
+    }
+
+    void finishRename(bool keep) {
+        if (keep && !sName.text.empty()) if (Cal* c = FindCal(renaming)) { c->name = sName.text; c->modified = store::Now(); Save(); }
+        renaming.clear();
+        if (focused == &sName) focus(nullptr);
+    }
+
+    void wheel(float delta) override {
+        if (view != 2) weekScroll -= delta * S(60);
+        else step(delta > 0 ? -1 : 1);
+    }
+
+    bool keyDown(UINT vk) override {
+        bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (subscribing) {
+            if (vk == VK_ESCAPE) { subscribing = false; focus(nullptr); return true; }
+            if (vk == VK_RETURN) { subscribe(); return true; }
+            if (vk == VK_TAB) { focus(focused == &sUrl ? &sName : &sUrl); return true; }
+            return false;
+        }
+        if (!renaming.empty()) {
+            if (vk == VK_RETURN) { finishRename(true); return true; }
+            if (vk == VK_ESCAPE) { finishRename(false); return true; }
+            return false;
+        }
+        if (editing) {
+            if (vk == VK_ESCAPE) { editing = false; focus(nullptr); return true; }
+            if (vk == VK_RETURN && !editReadOnly()) { saveEdit(); return true; }
+            if (vk == VK_TAB) {
+                std::vector<TextEdit*> order = {&fTitle, &fLoc, &fDate};
+                if (!fAllDay) { order.push_back(&fStart); order.push_back(&fEnd); }
+                order.push_back(&fNotes);
+                auto it = std::find(order.begin(), order.end(), focused);
+                size_t i = it == order.end() ? 0 : (it - order.begin() + 1) % order.size();
+                focus(order[i]);
+                return true;
+            }
+            return false;
+        }
+        if (ctrl && vk == 'N') { startNew(selDay, 9); return true; }
+        if (ctrl && vk == 'T') { cursor = selDay = DayStart(store::Now()); return true; }
+        if (ctrl && (vk == '1' || vk == '2' || vk == '3')) { view = (int)(vk - '1'); weekScroll = -1; return true; }
+        if (vk == VK_LEFT) { step(-1); return true; }
+        if (vk == VK_RIGHT) { step(1); return true; }
+        if ((vk == VK_DELETE || vk == VK_BACK) && !selKey.empty()) {
+            std::wstring id = selKey.substr(0, selKey.find(L'@'));
+            if (Ev* e = FindEv(id)) { e->deleted = e->modified = store::Now(); Save(); selKey.clear(); }
+            return true;
+        }
+        return false;
+    }
+};
+
+static void RefreshApp() { if (g_app) g_app->invalidate(); }
+
+void Open(const std::wstring& arg) {
+    if (!g_app) g_app = new CalendarApp();
+    g_app->openApp();
+    if (arg.size() == 10 && arg[4] == L'-') {
+        int y = _wtoi(arg.substr(0, 4).c_str()), m = _wtoi(arg.substr(5, 2).c_str()), d = _wtoi(arg.substr(8, 2).c_str());
+        g_app->cursor = g_app->selDay = Mk(y, m, d);
+        if (g_app->view == 2) g_app->view = 0;
+        g_app->weekScroll = -1;
+    } else if (!arg.empty()) {
+        Load();
+        if (Ev* e = FindEv(arg)) { g_app->cursor = g_app->selDay = DayStart(e->start); }
+    }
+    g_app->invalidate();
+}
+bool IsOpen() { return g_app && g_app->isOpen(); }
+void Close() { if (g_app) g_app->closeApp(); }
+HWND Window() { return g_app ? g_app->hwnd : nullptr; }
+
+void TestCmd(const std::wstring& cmd) {
+    if (!g_app) g_app = new CalendarApp();
+    std::wistringstream ws(cmd);
+    std::wstring op;
+    ws >> op;
+    std::wstring rest;
+    std::getline(ws, rest);
+    if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"demo") {
+        Load();
+        double today = DayStart(store::Now()), now = store::Now();
+        g_cals.push_back(Cal{L"work", T(L"Arbeit", L"Work"), L"", L"", 0xFF9F0A, now, 0, 0, true});
+        auto add = [&](const std::wstring& cal, const std::wstring& t, double s, double e, bool allDay, const std::wstring& loc = L"", const std::wstring& rr = L"") {
+            Ev ev; ev.id = store::NewId(); ev.cal = cal; ev.title = t; ev.start = s; ev.end = e; ev.allDay = allDay; ev.location = loc; ev.rrule = rr; ev.modified = now;
+            g_events.push_back(ev);
+        };
+        double ws0 = WeekStart(today);
+        add(L"work", T(L"Team-Meeting", L"Team Meeting"), AddDays(ws0, 0) + 9.5 * 3600, AddDays(ws0, 0) + 10.5 * 3600, false, T(L"Raum 4", L"Room 4"), L"FREQ=WEEKLY");
+        add(L"default", T(L"Mittagessen mit Lea", L"Lunch with Lea"), today + 12 * 3600, today + 13 * 3600, false, L"Café Central");
+        add(L"work", T(L"Release QuasarOS 3.0", L"QuasarOS 3.0 release"), AddDays(today, 1) + 14 * 3600, AddDays(today, 1) + 15.5 * 3600, false);
+        add(L"default", T(L"Weihnachten", L"Christmas"), Mk(Lt(today).wYear, 12, 24), Mk(Lt(today).wYear, 12, 27), true);
+        add(L"default", T(L"Sport", L"Workout"), today + 18 * 3600, today + 19 * 3600, false, L"", L"FREQ=WEEKLY;BYDAY=MO,WE,FR");
+        add(L"work", T(L"Zahnarzt", L"Dentist"), AddDays(today, 3) + 8 * 3600, AddDays(today, 3) + 8.75 * 3600, false);
+        // a subscription from a fixed ICS text (no network)
+        std::string ics =
+            "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Feiertage\r\nBEGIN:VEVENT\r\nUID:a1\r\nDTSTART;VALUE=DATE:20261231\r\nDTEND;VALUE=DATE:20270101\r\nSUMMARY:Silvester\r\nEND:VEVENT\r\n"
+            "BEGIN:VEVENT\r\nUID:a2\r\nDTSTART:20261201T170000Z\r\nDTEND:20261201T180000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=8\r\nSUMMARY:Chor\\, Probe\r\nLOCATION:Kirche\r\n"
+            "BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        Cal sub{L"sub", L"Feiertage", L"https://example.invalid/feiertage.ics", L"", 0x34C759, now, 0, now, true};
+        g_cals.push_back(sub);
+        g_ics[L"sub"] = ParseIcs(ics);
+        g_app->openApp();
+    } else if (op == L"view") { g_app->openApp(); g_app->view = std::clamp(_wtoi(rest.c_str()), 0, 2); g_app->weekScroll = -1; }
+    else if (op == L"new") { g_app->openApp(); g_app->startNew(g_app->selDay, 15); for (wchar_t c : rest) g_app->fTitle.chr(c); }
+    else if (op == L"subscribe") { g_app->openApp(); g_app->subscribing = true; g_app->sUrl.set(rest); g_app->focus(&g_app->sUrl); }
+    else if (op == L"selftest") {
+        // repeating rules
+        int bad = 0;
+        auto count = [](const std::wstring& rr, double s) { int n = 0; Expand(s, s + 3600, rr, {}, s - 1, s + 400 * 86400.0, [&](double) { ++n; }); return n; };
+        double s = Mk(2026, 1, 5, 10);   // Monday
+        if (count(L"FREQ=WEEKLY;COUNT=10", s) != 10) { ++bad; Log(L"cal selftest: weekly count"); }
+        if (count(L"FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=9", s) != 9) { ++bad; Log(L"cal selftest: byday count"); }
+        if (count(L"FREQ=DAILY;INTERVAL=2;COUNT=5", s) != 5) { ++bad; Log(L"cal selftest: daily interval"); }
+        if (count(L"FREQ=MONTHLY;BYDAY=-1FR;COUNT=3", s) != 3) { ++bad; Log(L"cal selftest: last friday"); }
+        int last = 0;
+        Expand(s, s + 3600, L"FREQ=MONTHLY;BYDAY=-1FR;COUNT=1", {}, s - 1, s + 90 * 86400.0, [&](double t) { last = Lt(t).wDay; });
+        if (last != 30) { ++bad; Log(L"cal selftest: last friday of Jan 2026 = %d", last); }
+        int n = 0;
+        Expand(s, s + 3600, L"FREQ=YEARLY", {}, s - 1, s + 3 * 366 * 86400.0, [&](double) { ++n; });
+        if (n != 4) { ++bad; Log(L"cal selftest: yearly %d", n); }
+        auto ev = ParseIcs("BEGIN:VEVENT\r\nDTSTART:20261220T090000Z\r\nDURATION:PT1H30M\r\nSUMMARY:A\\nB\r\n LONG\r\nEND:VEVENT\r\n");
+        if (ev.size() != 1 || std::fabs(ev[0].end - ev[0].start - 5400) > 1 || ev[0].title != L"A\nBLONG") { ++bad; Log(L"cal selftest: ics parse"); }
+        Log(L"cal selftest: %d failed", bad);
+    }
+    g_app->invalidate();
+}
+
+} // namespace q::calendar

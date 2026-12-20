@@ -1,6 +1,7 @@
 // QuasarOS - the Dock.
 #include "dock.h"
 #include "windowfx.h"
+#include "qapps.h"
 
 namespace q {
 void ShowDownloadsStack(int anchorX, int anchorTop);
@@ -259,11 +260,25 @@ void Dock::refresh() {
         for (auto& p : pins_) pinned |= p.key == key;
         if (files && key == kFilesKey) for (auto& p : pins_) pinned |= p.key == L"microsoft.windows.explorer";
         if (pinned || !running.count(key)) continue;
-        if (key == kSettingsKey) continue;
+        if (key == kSettingsKey || qapps::Has(key)) continue;
         const WinInfo* wi = nullptr;
         for (auto& x : wins) if (x.key == key) { wi = &x; break; }
         if (!wi) continue;
         addApp(apps::FromWindow(*wi), false);
+    }
+    // The built-in apps (Notes, Calculator ...) are QuasarOS windows too.
+    for (auto& a : qapps::Running()) {
+        bool pinnedHere = false;
+        for (auto& n : next) pinnedHere |= n.type == tApp && n.app.key == a.key;
+        if (pinnedHere) { for (auto& n : next) if (n.type == tApp && n.app.key == a.key) n.running = true; continue; }
+        Item it;
+        auto o = old.find(a.key);
+        if (o != old.end()) it = o->second;
+        it.type = tApp;
+        it.app = a;
+        it.running = true;
+        it.bounceStart = 0;
+        next.push_back(it);
     }
     // The settings window belongs to QuasarOS itself (its windows are not in the window list).
     if (SettingsOpen()) {
@@ -695,6 +710,7 @@ void Dock::onMouseUp(float mx, float my, int button) {
     case tApp:
         if (it.app.key == kSettingsKey) OpenSettings();
         else if (it.app.key == kAppyKey) macdesk::ShowAppy();
+        else if (qapps::Has(it.app.key)) qapps::Open(it.app.key);
         else if (it.running) {
             // All windows minimised: the last one comes back out of the Dock (Genie).
             HWND visible = nullptr, minimized = nullptr;
@@ -761,6 +777,17 @@ void Dock::contextMenu(int i) {
             quit.action = [] { macdesk::HideAppy(); };
             m.push_back(quit);
         }
+    } else if (it.type == tApp && qapps::Has(it.app.key) && qapps::IsOpen(it.app.key)) {
+        std::wstring k = it.app.key;
+        MenuItem show;
+        show.text = T(L"Einblenden", L"Show");
+        show.action = [k] { qapps::Open(k); };
+        m.push_back(show);
+        m.push_back(MenuItem::Sep());
+        MenuItem quit;
+        quit.text = T(L"Beenden", L"Quit");
+        quit.action = [k] { qapps::Close(k); };
+        m.push_back(quit);
     } else if (it.type == tApp && it.app.key == kSettingsKey) {
         MenuItem show;
         show.text = T(L"Einblenden", L"Show");

@@ -1,5 +1,6 @@
 // QuasarOS - installed apps, running windows, launching and activating.
 #include "apps.h"
+#include "qapps.h"
 #include <propkey.h>
 #include <propvarutil.h>
 #include <shobjidl.h>
@@ -54,6 +55,7 @@ void LoadAllAsync(std::function<void()> done) {
         auto list = std::make_shared<std::vector<AppEntry>>(LoadList());
         PostToMain([list, done] {
             g_all = std::move(*list);
+            for (auto& e : qapps::Entries()) g_all.push_back(e);
             g_loaded = true;
             g_loading = false;
             Log(L"apps: %d entries", (int)g_all.size());
@@ -66,6 +68,7 @@ const std::vector<AppEntry>& All(bool refresh) {
     if (g_loading) return g_all;   // still loading in the background: what we have so far
     if (g_loaded && !refresh) return g_all;
     g_all = LoadList();
+    for (auto& e : qapps::Entries()) g_all.push_back(e);   // the built-in apps
     g_loaded = true;
     Log(L"apps: %d entries", (int)g_all.size());
     return g_all;
@@ -217,6 +220,7 @@ std::vector<WinInfo> Windows() {
 }
 
 void Launch(const AppEntry& a) {
+    if (a.launch.rfind(L"quasaros:", 0) == 0) { qapps::Open(a.launch.substr(9)); return; }
     Log(L"launch %s", a.launch.c_str());
     SHELLEXECUTEINFOW si{sizeof(si)};
     si.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
