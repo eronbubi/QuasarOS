@@ -9,6 +9,7 @@
 #include "update.h"
 #include "ai.h"
 #include "voice.h"
+#include "aisetup.h"
 
 namespace q {
 
@@ -662,7 +663,11 @@ public:
                                     T(L"Schreibwerkzeuge, Assistent und „Quasar fragen“ in Spotlight.",
                                       L"Writing Tools, the assistant and Ask Quasar in Spotlight.")));
             p.sections.push_back(s);
+            SRow auto_ = button(T(L"Alles einrichten", L"Set up everything"), T(L"Einrichten", L"Set up"), [] { AiSetupStart(); },
+                                T(L"Ollama, Quasar-1.0 und die Stimme, passend zu diesem PC.", L"Ollama, Quasar-1.0 and the voice, sized for this PC."));
+            auto_.enabled = [] { return !AiSetupRunning(); };
             SSection mo{T(L"Modell", L"Model")};
+            mo.rows.push_back(auto_);
             mo.rows.push_back(info(T(L"Modell", L"Model"), [] { return AiModel(); }));
             SRow pick = button(T(L"Anderes Modell", L"Other model"), T(L"Wählen …", L"Choose…"), [this] { aiModelMenu(); });
             pick.enabled = [] { return AiGetStatus().running; };

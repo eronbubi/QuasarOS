@@ -289,7 +289,15 @@ Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten 
 
 ## Stimme (Voice)
 
-Der Assistent liest seine Antworten mit [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)
+**Automatisch:** Beim ersten Start einer neuen Version fragt QuasarOS oben rechts einmal, ob es Quasar
+Intelligence einrichten soll (oder später: Einstellungen → Quasar Intelligence → „Alles einrichten“). Ein Klick
+installiert, was fehlt: Ollama (ohne Dialoge), das Modell Quasar-1.0 und die Stimme. Die Stimme bekommt ein
+eigenes Python über [uv](https://github.com/astral-sh/uv), dazu PyTorch und `qwen-tts`. Die Grösse passt sich
+dem PC an: mit einer NVIDIA-Grafikkarte ab 6 GB Grafikspeicher und 16 GB RAM das Modell 1.7B, sonst das kleinere
+0.6B (etwa 2.5 GB statt 4.5 GB); unter 8 GB RAM keine Stimme. Ohne NVIDIA-Karte läuft die Stimme auf dem
+Prozessor (langsam).
+
+**Von Hand:** Der Assistent liest seine Antworten mit [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)
 vor, ganz auf diesem PC. Dafür braucht es ein Python mit dem Paket `qwen-tts`:
 
 ```powershell

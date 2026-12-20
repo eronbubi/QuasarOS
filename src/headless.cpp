@@ -15,6 +15,7 @@
 //   settings <page>            open the settings window
 //   fx <genie|genie-out|zoom|fly> <0..1>   a frame of a window animation
 //   update                     the "new version" card
+//   aisetup                    the "set up Quasar Intelligence" card (plan in the log, nothing installed)
 //   key <vk>                   a key press to the newest visible layer (e.g. 27 = Esc)
 //   lang <en|de|ru|zh|hi|ar>   switch the UI language at run time (saved like the settings do)
 //   langmenu                   open the language pop-up of the settings window (General page)
@@ -31,6 +32,7 @@
 #include "windowfx.h"
 #include "island.h"
 #include "ai.h"
+#include "aisetup.h"
 #include <sstream>
 
 namespace q {
@@ -135,6 +137,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"settings") OpenSettings(rest());
         else if (op == L"fx") { std::wstring kind; float p = 0.5f; ws >> kind >> p; fx::DebugFrame(kind, p); }
         else if (op == L"update") HeadlessUpdateCard();
+        else if (op == L"aisetup") HeadlessAiSetupCard();
         else if (op == L"lang") SettingsTestAction(L"lang:" + rest());
         else if (op == L"langmenu") SettingsTestAction(L"langmenu");
         else if (op.rfind(L"island", 0) == 0) {   // Dynamic Island

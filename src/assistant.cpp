@@ -966,7 +966,20 @@ public:
         if (!PtIn(pill(), mx, my) && !(fieldA.x > 0.5f && PtIn(fieldRect(), mx, my)) && !(cardA.x > 0.5f && PtIn(c, mx, my))) close();
     }
     void onActivate(bool active) override {
-        if (!active && open && !closing && NowSeconds() - openedAt > 0.4) close();
+        if (!active && open && !closing && NowSeconds() - openedAt > 0.4) {
+            // Which window took the focus (helps when the assistant closes "by itself").
+            HWND fg = GetForegroundWindow();
+            wchar_t cls[64] = L"", exe[MAX_PATH] = L"";
+            DWORD pid = 0;
+            if (fg) { GetClassNameW(fg, cls, 64); GetWindowThreadProcessId(fg, &pid); }
+            if (HANDLE h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr) {
+                DWORD n = MAX_PATH;
+                QueryFullProcessImageNameW(h, 0, exe, &n);
+                CloseHandle(h);
+            }
+            Log(L"assistant: closed, focus went to %s (%s)", cls, PathFindFileNameW(exe));
+            close();
+        }
         invalidate();
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {

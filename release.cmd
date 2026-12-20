@@ -28,5 +28,6 @@ copy /y res\LIESMICH.txt build\release\QuasarOS\LIESMICH.txt >nul
 if not exist build\release\QuasarOS\voice mkdir build\release\QuasarOS\voice
 copy /y res\voice\quasar_tts.py build\release\QuasarOS\voice\quasar_tts.py >nul
 copy /y res\voice\setup-voice.ps1 build\release\QuasarOS\voice\setup-voice.ps1 >nul
+copy /y res\voice\setup-ai.ps1 build\release\QuasarOS\voice\setup-ai.ps1 >nul
 powershell -NoProfile -Command "Compress-Archive -Path 'build\release\QuasarOS' -DestinationPath 'build\release\QuasarOS-Windows-x64.zip' -Force; $h = (Get-FileHash 'build\release\QuasarOS-Windows-x64.zip' -Algorithm SHA256).Hash.ToLower(); Set-Content -Path 'build\release\SHA256SUMS.txt' -Value ($h + '  QuasarOS-Windows-x64.zip') -Encoding ascii; $h"
 echo RELEASE OK

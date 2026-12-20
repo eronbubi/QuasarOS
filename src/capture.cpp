@@ -262,14 +262,32 @@ void Capture::loadWallpaper() {
         UINT iw = 0, ih = 0;
         if (SUCCEEDED(gfx.wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
             SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&iw, &ih)) && iw && ih) {
-            // "Fill" like the desktop: cover the screen, centre crop.
-            double k = std::max((double)W / iw, (double)H / ih);
-            UINT sw = std::max<UINT>(W, (UINT)std::ceil(iw * k)), sh = std::max<UINT>(H, (UINT)std::ceil(ih * k));
-            WICRect crop{(INT)(sw - W) / 2, (INT)(sh - H) / 2, W, H};
+            // Like the desktop shows it: WallpaperStyle 2 stretch, 6 fit, otherwise fill (cover the
+            // screen, centre crop; also what QuasarOS sets).
+            wchar_t style[16] = L"10";
+            DWORD ssz = sizeof(style);
+            RegGetValueW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", L"WallpaperStyle", RRF_RT_REG_SZ, nullptr, style, &ssz);
+            int ws = _wtoi(style);
+            double kx = (double)W / iw, ky = (double)H / ih;
+            double k = ws == 6 ? std::min(kx, ky) : std::max(kx, ky);
+            UINT sw = ws == 2 ? (UINT)W : std::max<UINT>(1, (UINT)std::ceil(iw * k));
+            UINT sh = ws == 2 ? (UINT)H : std::max<UINT>(1, (UINT)std::ceil(ih * k));
             ok = SUCCEEDED(gfx.wic->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(fr.Get(), sw, sh, WICBitmapInterpolationModeFant)) &&
                  SUCCEEDED(gfx.wic->CreateFormatConverter(&cv)) &&
-                 SUCCEEDED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
-                 SUCCEEDED(cv->CopyPixels(&crop, W * 4, (UINT)px.size(), px.data()));
+                 SUCCEEDED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+            if (ok && sw >= (UINT)W && sh >= (UINT)H) {
+                WICRect crop{(INT)(sw - W) / 2, (INT)(sh - H) / 2, W, H};
+                ok = SUCCEEDED(cv->CopyPixels(&crop, W * 4, (UINT)px.size(), px.data()));
+            } else if (ok) {   // fit: the picture in the middle on the desktop colour
+                COLORREF c = GetSysColor(COLOR_BACKGROUND);
+                for (size_t i = 0; i < px.size(); i += 4) { px[i] = GetBValue(c); px[i + 1] = GetGValue(c); px[i + 2] = GetRValue(c); px[i + 3] = 255; }
+                UINT cw = std::min<UINT>(sw, W), ch = std::min<UINT>(sh, H);
+                std::vector<uint8_t> part((size_t)cw * ch * 4);
+                WICRect src{(INT)(sw - cw) / 2, (INT)(sh - ch) / 2, (INT)cw, (INT)ch};
+                ok = SUCCEEDED(cv->CopyPixels(&src, cw * 4, (UINT)part.size(), part.data()));
+                UINT ox = (W - cw) / 2, oy = (H - ch) / 2;
+                for (UINT y = 0; ok && y < ch; ++y) memcpy(px.data() + ((size_t)(oy + y) * W + ox) * 4, part.data() + (size_t)y * cw * 4, (size_t)cw * 4);
+            }
         }
     }
     if (!ok) {   // solid colour desktop

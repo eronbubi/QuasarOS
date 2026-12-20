@@ -34,6 +34,9 @@ public:
     // excludeFromCapture = false always stay visible).
     void setExcludedFromCapture(bool on);
     const std::vector<RegionRect>& hitRegion() const { return region_; }
+    // false for layers that were always meant to be captured (settings window, title bars): the
+    // glass sees them as content, like any app window.
+    bool canExcludeFromCapture() const { return canExclude_; }
     void setBounds(int x, int y, int w, int h);
     void show(bool on, bool activate = false);
     bool visible() const { return visible_; }

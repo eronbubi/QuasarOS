@@ -284,7 +284,7 @@ bool Shell::frame() {
         std::vector<RECT> fixed, freeze, wins;
         int gm = Si(28);
         for (Layer* l : copy) {
-            if (!l->visible() || !l->hwnd || !IsWindowVisible(l->hwnd) || l->excludedFromCapture()) continue;
+            if (!l->visible() || !l->hwnd || !IsWindowVisible(l->hwnd) || l->excludedFromCapture() || !l->canExcludeFromCapture()) continue;
             RECT wr{l->x, l->y, l->x + l->w, l->y + l->h};
             wins.push_back(wr);
             bool persistent = l == (Layer*)menubar || l == (Layer*)dock;

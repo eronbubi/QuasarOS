@@ -173,12 +173,15 @@ static bool StartWorker() {
     env += L'\0';
     std::wstring cmd = L"\"" + py + L"\" -u \"" + script + L"\"";
     STARTUPINFOW si{sizeof(si)};
-    si.dwFlags = STARTF_USESTDHANDLES;
+    // A hidden console instead of none: the packages start helpers through cmd.exe (a check for
+    // "sox"), which would open a visible console window of their own and take the focus.
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
     si.hStdInput = inR;
     si.hStdOutput = outW;
     si.hStdError = outW;   // errors end up as unparsed lines in the log
     PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessW(py.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | BELOW_NORMAL_PRIORITY_CLASS,
+    BOOL ok = CreateProcessW(py.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT | BELOW_NORMAL_PRIORITY_CLASS,
                              env.data(), nullptr, &si, &pi);
     CloseHandle(inR);
     CloseHandle(outW);

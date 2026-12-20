@@ -10,6 +10,7 @@
 #include "capture.h"
 #include "island.h"
 #include "voice.h"
+#include "aisetup.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -115,7 +116,7 @@ static void UpdateFocus(HWND fg) {
 }
 
 static bool CheckDisplayScale();
-static const UINT_PTR kUpdateTimer = 0x5A02;
+static const UINT_PTR kUpdateTimer = 0x5A02, kAiSetupTimer = 0x5A03;
 static void StartShakeCursor();
 static void ShakeCursorTick();
 void RefreshDock() { SetTimer(g.mainWnd, kRefreshTimer, 120, nullptr); }
@@ -322,6 +323,7 @@ bool StartShell() {
     SetTimer(g.mainWnd, kClockTimer, 1000, nullptr);
     SetTimer(g.mainWnd, kGuardTimer, 200, nullptr);
     SetTimer(g.mainWnd, kUpdateTimer, 30 * 1000, nullptr);   // first update check, then every 6 hours
+    SetTimer(g.mainWnd, kAiSetupTimer, 12 * 1000, nullptr);  // first start of a new version: set up Quasar Intelligence
     PumpPending();
     TitlebarsStart();
     IslandStart();   // QuasarOS 2.0: Dynamic Island (after the menu bar, so it stays above it)
@@ -480,6 +482,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
             return true;
         }
         if (wp == kShakeTimer) { ShakeCursorTick(); return true; }
+        if (wp == kAiSetupTimer) { KillTimer(h, kAiSetupTimer); AiSetupMaybeOffer(); return true; }
         if (wp == kUpdateTimer) {
             SetTimer(h, kUpdateTimer, 6 * 60 * 60 * 1000, nullptr);
             if (!g.testMode) CheckForUpdates(false);
