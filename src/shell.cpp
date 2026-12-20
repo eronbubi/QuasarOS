@@ -9,6 +9,7 @@
 #include "snapshot.h"
 #include "capture.h"
 #include "island.h"
+#include "voice.h"
 #include <mmsystem.h>
 #include <thread>
 #pragma comment(lib, "winmm.lib")
@@ -242,7 +243,15 @@ void ApplySettingChange(const std::wstring& key) {
     else if (key == L"filemanager") { if (dock) dock->refresh(); }
     else if (key.rfind(L"clock", 0) == 0) { if (menubar) menubar->applySettings(); }
     else if (key.rfind(L"island", 0) == 0) IslandApplySettings();   // QuasarOS 2.0: Dynamic Island
-    else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); }
+    else if (key == L"aiEnabled") { keys::SetAiKeys(v != 0); if (!v) AiCloseAll(); if (menubar) menubar->applySettings(); }
+    else if (key == L"captureVisible") {
+        // Screenshots, recordings and screen sharing show QuasarOS (masked capture) or not.
+        g.excludeFromCapture = v == 0;
+        capture.setMasked(v != 0);
+        for (Layer* l : shell.layers) l->setExcludedFromCapture(v == 0);
+        if (v) capture.loadWallpaper();
+        for (Layer* l : shell.layers) l->invalidate();
+    }
     else if (!g_systemApplied) return;
     else if (key == L"cursors") { if (v) sys::ApplyCursors(); else sys::DisableCursors(); }
     else if (key == L"windowAnimations") { if (v) sys::DisableMinAnimate(); else sys::RestoreMinAnimate(); }
@@ -327,6 +336,7 @@ void StopShell(bool endingSession) {
     if (!g_started || g_stopped) return;
     HangWatchStop();   // stopping blocks the UI thread for seconds on purpose
     g_stopped = true;
+    VoiceShutdown();   // QuasarOS 2.0: the assistant's voice worker
     g.shellRunning = false;
     Log(L"shell stopping");
     CloseSettings();
@@ -437,6 +447,7 @@ bool ShellHandleMessage(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
         if (wp == kClockTimer) {
             if (menubar) menubar->tick();
             CheckDisplayScale();
+            if (capture.masked()) capture.loadWallpaper();   // reloads only when it changed
             // Live-reload the glass look when the settings window saves it.
             static FILETIME lastGlass{};
             WIN32_FILE_ATTRIBUTE_DATA fa{};

@@ -1,6 +1,8 @@
 // QuasarOS - Layer windows and frame loop.
 #include "layer.h"
 #include "capture.h"
+#include "menubar.h"
+#include "dock.h"
 
 namespace q {
 
@@ -37,6 +39,7 @@ bool Layer::create(const wchar_t* name, bool activatable, bool topmost, bool exc
     if (!activatable) ex |= WS_EX_NOACTIVATE;
     hwnd = CreateWindowExW(ex, kLayerClass, name, WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, g.inst, this);
     if (!hwnd) { Log(L"layer create failed %u", GetLastError()); return false; }
+    canExclude_ = excludeFromCapture;
     excluded_ = g.excludeFromCapture && excludeFromCapture;
     if (excluded_) {
         if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) Log(L"WDA_EXCLUDEFROMCAPTURE failed %u", GetLastError());
@@ -119,6 +122,13 @@ void Layer::show(bool on, bool activate) {
     } else {
         ShowWindow(hwnd, SW_HIDE);
     }
+}
+
+void Layer::setExcludedFromCapture(bool on) {
+    on = on && canExclude_;
+    if (on == excluded_ || !hwnd || g.headless) return;
+    excluded_ = on;
+    if (!SetWindowDisplayAffinity(hwnd, on ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) Log(L"SetWindowDisplayAffinity failed %u", GetLastError());
 }
 
 void Layer::makeAppWindow() {
@@ -268,6 +278,30 @@ bool Shell::frame() {
     capChanged_ = false;
     auto copy = layers;
     for (Layer* l : copy) l->update(dt);
+    // Masked capture (capture.h): tell the capture where QuasarOS draws, so the glass never
+    // samples QuasarOS itself while screenshots and recordings still show it.
+    if (capture.masked() && !g.headless) {
+        std::vector<RECT> fixed, freeze, wins;
+        int gm = Si(28);
+        for (Layer* l : copy) {
+            if (!l->visible() || !l->hwnd || !IsWindowVisible(l->hwnd) || l->excludedFromCapture()) continue;
+            RECT wr{l->x, l->y, l->x + l->w, l->y + l->h};
+            wins.push_back(wr);
+            bool persistent = l == (Layer*)menubar || l == (Layer*)dock;
+            auto& out = persistent ? fixed : freeze;
+            auto add = [&](const D2D1_RECT_F& r, int m) {
+                out.push_back(RECT{l->x + (LONG)std::floor(r.left) - m, l->y + (LONG)std::floor(r.top) - m,
+                                   l->x + (LONG)std::ceil(r.right) + m, l->y + (LONG)std::ceil(r.bottom) + m});
+            };
+            std::vector<GlassShape> gs;
+            if (l->usesGlass()) l->glassShapes(gs);
+            for (auto& s : gs) add(s.rect, gm);
+            if (!l->hitRegion().empty()) for (auto& r : l->hitRegion()) add(r.r, Si(2));
+            else if (gs.empty()) out.push_back(wr);
+            if (l == (Layer*)menubar) fixed.push_back(wr);
+        }
+        capture.setMasks(std::move(fixed), std::move(freeze), std::move(wins));
+    }
     // Glass is only redrawn when something changed right behind it.
     std::vector<std::pair<Layer*, bool>> plan;
     bool needMips = false;

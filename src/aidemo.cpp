@@ -11,15 +11,17 @@
 //
 // Offscreen pictures: QuasarOS.exe --headless "<script>" <outdir> [background.png] with these
 // commands (see headless.cpp):
-//   glow on|off                 edge glow
 //   writing <text>              Writing Tools panel with this text as the selection
 //   writing-run <action>        proofread|rewrite|friendly|professional|concise|summary|keypoints|
 //                               list|table|custom:<instruction>
-//   assistant <question>        assistant panel, asks the question
+//   assistant <question>        assistant (in the island), asks the question
+//   assistant-open | assistant-close   opens / closes it like the orb in the menu bar
 //   ai-wait <seconds>           runs until every AI request is done (then a few frames)
+//   voice-render <file.wav>|<language>|<text>   Qwen3-TTS into a file (nothing is played)
 // Spotlight: "spotlight; type <question>; key 9; ai-wait 30; shot s.png" (Tab asks Quasar).
 #include "ai.h"
 #include "shell.h"
+#include "voice.h"
 #include <thread>
 
 namespace q {
@@ -29,6 +31,7 @@ void AiWritingToolsRun(const std::wstring& action);
 void AiWritingToolsFor(HWND fg);
 extern HWND g_wtDirect;
 void AiAssistantAsk(const std::wstring& text);
+void AiAssistantClose();
 std::wstring AiRuleDebug(const std::wstring& text);
 std::wstring AiModelCommandDebug(const std::wstring& reply, const std::wstring& user);
 
@@ -199,21 +202,37 @@ bool AiDemoStart(const std::wstring& sc, const std::wstring& text, const std::ws
 }
 
 // ---- Offscreen test script commands (--headless) -------------------------------------------------
-static int g_glowKey;
 
 bool AiHeadlessCommand(const std::wstring& op, const std::wstring& rest, int& fails) {
-    static const wchar_t* ops[] = {L"glow", L"writing", L"writing-run", L"assistant", L"ai-wait"};
+    static const wchar_t* ops[] = {L"writing", L"writing-run", L"assistant", L"assistant-open", L"assistant-close", L"ai-wait", L"voice-render"};
     if (std::find_if(std::begin(ops), std::end(ops), [&](const wchar_t* o) { return op == o; }) == std::end(ops)) return false;
     g_aiDryRun = true;   // headless tests never open apps or change Windows settings
     RECT m = g.monitor;
     int cx = (m.left + m.right) / 2, cy = (m.top + m.bottom) / 2;
-    if (op == L"glow") GlowSet(&g_glowKey, rest != L"off");
-    else if (op == L"writing") {
+    if (op == L"writing") {
         RECT anchor{cx - Si(180), cy - Si(240), cx - Si(179), cy - Si(220)};
         AiWritingToolsOpenText(rest, nullptr, anchor);
     }
     else if (op == L"writing-run") AiWritingToolsRun(rest);
     else if (op == L"assistant") AiAssistantAsk(rest);
+    else if (op == L"assistant-open") AiAssistantToggleFromMenu();
+    else if (op == L"assistant-close") AiAssistantClose();
+    else if (op == L"voice-render") {
+        // voice-render <file.wav>|<language>|<text>: Qwen3-TTS into a file, nothing is played.
+        size_t a = rest.find(L'|'), b = a == std::wstring::npos ? a : rest.find(L'|', a + 1);
+        if (b == std::wstring::npos) { Log(L"headless: voice-render needs <file>|<language>|<text>"); ++fails; return true; }
+        std::wstring file = rest.substr(0, a), lang = rest.substr(a + 1, b - a - 1), text = rest.substr(b + 1);
+        bool finished = false, good = false;
+        double secs = 0, t0 = NowSeconds();
+        VoiceRenderToFile(text, lang, file, [&](bool ok, double s) { finished = true; good = ok; secs = s; });
+        while (!finished && NowSeconds() - t0 < 240) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            Sleep(20);
+        }
+        if (!good) ++fails;
+        Log(L"headless: voice-render %s, %.2f s of audio after %.1f s (%s)", good ? L"ok" : L"FAILED", secs, NowSeconds() - t0, VoiceStatusText().c_str());
+    }
     else if (op == L"ai-wait") {
         double maxS = rest.empty() ? 30.0 : _wtof(rest.c_str());
         double t0 = NowSeconds(), idleSince = -1;

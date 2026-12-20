@@ -39,6 +39,13 @@ struct IslandShotScope { IslandShotScope() { IslandShotBegin(); } ~IslandShotSco
 void IslandNotify(const std::wstring& app, const std::wstring& title, const std::wstring& text,
                   const std::wstring& icon = L"", std::function<void()> onClick = nullptr);
 
+// ---- Quasar assistant (assistant.cpp) ------------------------------------------------------
+// The assistant grows out of the island: IslandShape gives the island's black shape now (screen
+// px; notch: true for the MacBook notch style). false: the island is off or not shown.
+bool IslandShape(D2D1_RECT_F& screenRect, float& radius, bool& notch);
+// While the assistant covers it, the island itself is not drawn.
+void IslandSetCovered(bool covered);
+
 // ---- Timer and stopwatch (AI assistant, Spotlight) --------------------------------------
 void IslandStartTimer(int seconds, const std::wstring& label);
 void IslandPauseTimer(bool pause);

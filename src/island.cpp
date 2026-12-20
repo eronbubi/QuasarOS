@@ -175,7 +175,7 @@ public:
     int bubKind = K_IDLE;
     float fade = 1;
     View cur, prev;
-    bool expanded = false, hovered = false, hidden = false;
+    bool expanded = false, hovered = false, hidden = false, covered = false;
     double expandedAt = 0;
     struct Btn { D2D1_RECT_F r; int id; int arg; };
     std::vector<Btn> btns;
@@ -338,7 +338,7 @@ public:
 
     void refresh() {
         if (!hwnd) return;
-        bool show_ = opt.on && !hidden;
+        bool show_ = opt.on && !hidden && !covered;
         if (!show_) {
             if (visible()) show(false);
             expanded = false;
@@ -471,6 +471,13 @@ public:
         }
         auto geom = shapeGeom(b, rad);
         dc->FillGeometry(geom.Get(), Brush(dc, Rgba(0, 0, 0, 1)));
+        // A faint edge: the black pill stays findable on a dark menu bar and dark wallpapers.
+        if (!notch()) {
+            ComPtr<ID2D1RoundedRectangleGeometry> edge;
+            float er = std::min(rad, (b.bottom - b.top) / 2) - S(0.5f);
+            gfx.d2d->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(b.left + S(0.5f), b.top + S(0.5f), b.right - S(0.5f), b.bottom - S(0.5f)), er, er), &edge);
+            if (edge) dc->DrawGeometry(edge.Get(), Brush(dc, Rgba(1, 1, 1, 0.16f)), S(1));
+        }
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), geom.Get()), nullptr);
         float aPrev = std::clamp(1.0f - fade / 0.35f, 0.0f, 1.0f);
         float k = std::clamp((fade - 0.18f) / 0.62f, 0.0f, 1.0f);
@@ -995,6 +1002,7 @@ static int g_pollCount = 0;
 
 void Island::tick() {
     double now = NowSeconds();
+    if (!demo && opt.on && !g.headless) SysTrackForeground();
     // Finished timer
     if (st.timerOn && !st.timerPaused && st.timerEnd - now <= 0) {
         st.timerOn = false;
@@ -1210,6 +1218,23 @@ void IslandSetHidden(bool hidden) {
     g_island->refresh();
     if (!hidden) g_island->raise();   // stay above the menu bar that was just shown again
     FloatersHide(hidden);
+}
+
+bool IslandShape(D2D1_RECT_F& r, float& radius, bool& notch) {
+    if (!g_island || !g_started || !opt.on || g_island->hidden) return false;
+    D2D1_RECT_F b = g_island->body();
+    r = D2D1::RectF(b.left + g_island->x, b.top + g_island->y, b.right + g_island->x, b.bottom + g_island->y);
+    radius = S(g_island->sr.x);
+    notch = g_island->notch();
+    return true;
+}
+
+void IslandSetCovered(bool covered) {
+    if (!g_island || g_island->covered == covered) return;
+    g_island->covered = covered;
+    if (covered) g_island->collapse();
+    g_island->refresh();
+    if (!covered) g_island->raise();
 }
 
 void IslandOnGlobalClick(POINT p) {

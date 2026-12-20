@@ -21,7 +21,8 @@
 //   island <tokens> | island-move/-down/-up <x> <y> | island-leave | island-outside | island-copy <text> ...
 //                              Dynamic Island (see IslandHeadlessCommand in island.cpp)
 //   Quasar Intelligence (aidemo.cpp; actions are only logged):
-//   glow on|off | writing <text> | writing-run <action> | assistant <question> | ai-wait <seconds>
+//   writing <text> | writing-run <action> | assistant <question> | assistant-open | assistant-close |
+//   ai-wait <seconds> | voice-render <file.wav>|<language>|<text>
 #include "shell.h"
 #include "capture.h"
 #include "snapshot.h"

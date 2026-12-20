@@ -314,6 +314,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // Dateien reports copy progress with WM_COPYDATA; allow it even if the integrity levels differ.
     ChangeWindowMessageFilterEx(g.mainWnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
 
+    // QuasarOS shows in screenshots and recordings unless the user turned it off (capture.h).
+    if (g.excludeFromCapture) g.excludeFromCapture = SettingI(L"captureVisible", 1) == 0;
+    capture.setMasked(!g.excludeFromCapture);
     if (!capture.start(g.mainWnd)) Log(L"capture start failed");
     // Wait briefly for the first frame so the glass has something to show.
     for (int i = 0; i < 40 && !capture.ready(); ++i) Sleep(25);

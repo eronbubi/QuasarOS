@@ -1,6 +1,11 @@
 // QuasarOS - Desktop Duplication capture of the primary monitor.
-// The captured image never contains QuasarOS windows (they are excluded from capture),
-// so it is exactly the content "behind the glass".
+// The glass needs the content "behind" QuasarOS. Two ways to get it:
+//  - excluded: QuasarOS windows are excluded from capture (WDA_EXCLUDEFROMCAPTURE). Simple, but
+//    then screenshots, OBS and screen sharing do not show QuasarOS either.
+//  - masked (default): QuasarOS windows are captured like any window. Each frame the shell tells
+//    the capture where its own windows are; there the picture keeps what was behind them before
+//    they appeared ("freeze"), or the desktop wallpaper for the menu bar and the Dock ("fixed").
+//    The glass never sees itself, and recordings see QuasarOS.
 #pragma once
 #include "gfx.h"
 #include <atomic>
@@ -34,8 +39,20 @@ public:
     bool pixel(POINT screenPt, uint32_t& rgb);
     uint64_t frameCount() const { return frames_; }
 
+    // ---- masked mode (see above) ----
+    void setMasked(bool on);
+    bool masked() const { return masked_; }
+    // UI thread, every frame: screen rects of QuasarOS content. fixed: the wallpaper is there;
+    // freeze: keeps the picture from before; windows: changes fully inside these are QuasarOS
+    // itself drawing and do not count as "changed behind the glass".
+    void setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> windows);
+    // UI thread: the wallpaper as the desktop shows it (fill), for the fixed rects. Reloads only
+    // when the file or the screen size changed.
+    void loadWallpaper();
+
 private:
     void threadMain();
+    void copyMasked(ID3D11Texture2D* src);
     bool createDupl();
     bool ensureTexture(UINT w, UINT h, DXGI_FORMAT f);
 
@@ -63,6 +80,12 @@ private:
     std::vector<RECT> pending_;
     bool pendingAll_ = true;
     std::vector<uint8_t> meta_;
+    // masked mode
+    std::atomic<bool> masked_{false};
+    std::mutex maskMx_;
+    std::vector<RECT> fixed_, freeze_, windows_;
+    ComPtr<ID3D11Texture2D> keep_, wall_;
+    std::wstring wallKey_;
 };
 extern Capture capture;
 

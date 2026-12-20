@@ -398,7 +398,6 @@ public:
         if (req) AiCancel(req);
         req.reset();
         busy = false;
-        GlowSet(this, false);
     }
 
     void run(int a, const std::wstring& instruction = L"") {
@@ -421,7 +420,6 @@ public:
         o.temperature = a == WA_PROOFREAD ? 0.1f : (a == WA_TABLE || a == WA_LIST || a == WA_KEYPOINTS) ? 0.2f : 0.5f;
         o.maxTokens = std::clamp((int)src.size() / 2 + 200, 300, 3000);
         int my = ++gen;
-        GlowSet(this, true);
         Log(L"writing tools: %s (%d chars, %s)", kActions[a].id, (int)src.size(), lang.c_str());
         req = AiChat(m, o,
                      [this, my](const std::wstring& t) {
@@ -433,7 +431,6 @@ public:
                          if (my != gen) return;
                          busy = false;
                          req.reset();
-                         GlowSet(this, false);
                          result = CleanResult(t, action);
                          if (!err.empty()) error = AiFriendlyError(err);
                          else if (result.empty()) error = T(L"Keine Antwort erhalten.", L"No answer.");

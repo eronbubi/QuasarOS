@@ -45,7 +45,8 @@ bool TakeSnapshot(const std::wstring& pngPath, const RECT* area) {
     std::vector<Layer*> sorted;
     for (auto it = order.rbegin(); it != order.rend(); ++it)
         for (Layer* l : shell.layers)
-            if (l->hwnd == *it && l->visible() && IsWindowVisible(l->hwnd) && l->excludedFromCapture()) sorted.push_back(l);
+            if (l->hwnd == *it && l->visible() && IsWindowVisible(l->hwnd) &&
+                (l->excludedFromCapture() || capture.masked())) sorted.push_back(l);
     for (Layer* l : sorted) {
         std::vector<uint8_t> px;
         if (!RenderLayerPixels(l, px)) continue;

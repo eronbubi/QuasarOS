@@ -84,6 +84,17 @@ bool Capture::ensureTexture(UINT w, UINT h, DXGI_FORMAT f) {
     gfx.dev->CreateShaderResourceView(t.Get(), nullptr, &v);
     t->GetDesc(&td);
     tex_ = t; srv_ = v; w_ = (int)w; h_ = (int)h; fmt_ = f; mips_ = (int)td.MipLevels;
+    // Helper for masked mode: same size and format, one level.
+    D3D11_TEXTURE2D_DESC kd{};
+    kd.Width = w; kd.Height = h; kd.MipLevels = 1; kd.ArraySize = 1; kd.Format = f;
+    kd.SampleDesc.Count = 1; kd.Usage = D3D11_USAGE_DEFAULT;
+    keep_.Reset();
+    gfx.dev->CreateTexture2D(&kd, nullptr, &keep_);
+    if (wall_) {
+        D3D11_TEXTURE2D_DESC wd{};
+        wall_->GetDesc(&wd);
+        if ((int)wd.Width != w_ || (int)wd.Height != h_ || wd.Format != f) { wall_.Reset(); wallKey_.clear(); }
+    }
     // Luma staging texture at a small mip.
     lumaMip_ = std::min(4, mips_ - 1);
     lumaW_ = std::max(1, w_ >> lumaMip_); lumaH_ = std::max(1, h_ >> lumaMip_);
@@ -140,17 +151,34 @@ void Capture::threadMain() {
                         for (UINT i = 0; i < used / sizeof(RECT); ++i) rects.push_back(dr[i]);
                     } else all = true;
                 } else all = true;
+                // Masked mode: QuasarOS windows are in the picture now. A change fully inside one of
+                // them is QuasarOS drawing itself, not something new behind the glass (counting it
+                // would make the glass redraw itself forever).
+                bool ownOnly = false;
+                if (masked_ && !all && !rects.empty()) {
+                    std::lock_guard<std::mutex> ml(maskMx_);
+                    rects.erase(std::remove_if(rects.begin(), rects.end(), [&](const RECT& r0) {
+                        RECT r = r0;
+                        OffsetRect(&r, desk_.left, desk_.top);
+                        for (auto& w : windows_)
+                            if (r.left >= w.left && r.top >= w.top && r.right <= w.right && r.bottom <= w.bottom) return true;
+                        return false;
+                    }), rects.end());
+                    ownOnly = rects.empty();
+                }
                 {
                     GpuLock l;
                     if (ensureTexture(sdesc.Width, sdesc.Height, sdesc.Format)) {
-                        gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, 0, 0, 0, src.Get(), 0, nullptr);
-                        dirty_ = true;
+                        if (masked_) copyMasked(src.Get());
+                        else gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, 0, 0, 0, src.Get(), 0, nullptr);
+                        if (!ownOnly) dirty_ = true;
                         ready_ = true;
                         frames_++;
                     }
                 }
                 std::lock_guard<std::mutex> rl(rectMx_);
-                if (all || pending_.size() + rects.size() > 128) pendingAll_ = true;
+                if (ownOnly) {}
+                else if (all || pending_.size() + rects.size() > 128) pendingAll_ = true;
                 else
                     for (auto r : rects) {
                         OffsetRect(&r, desk_.left, desk_.top);
@@ -161,6 +189,118 @@ void Capture::threadMain() {
         dupl_->ReleaseFrame();
         if (dirty_ && !posted_.exchange(true)) PostMessageW(notify_, WM_Q_FRAME, 0, 0);
     }
+}
+
+// Copies a new frame, but keeps the old picture in the freeze rects and puts the wallpaper into
+// the fixed rects (GpuLock held).
+void Capture::copyMasked(ID3D11Texture2D* src) {
+    std::vector<RECT> fixed, freeze;
+    {
+        std::lock_guard<std::mutex> ml(maskMx_);
+        fixed = fixed_;
+        freeze = freeze_;
+    }
+    auto box = [&](const RECT& r, D3D11_BOX& b) {
+        LONG l = std::clamp<LONG>(r.left - desk_.left, 0, w_), t = std::clamp<LONG>(r.top - desk_.top, 0, h_);
+        LONG rr = std::clamp<LONG>(r.right - desk_.left, 0, w_), bb = std::clamp<LONG>(r.bottom - desk_.top, 0, h_);
+        b = D3D11_BOX{(UINT)l, (UINT)t, 0, (UINT)rr, (UINT)bb, 1};
+        return rr > l && bb > t;
+    };
+    D3D11_BOX b;
+    if (keep_)
+        for (auto& r : freeze)
+            if (box(r, b)) gfx.ctx->CopySubresourceRegion(keep_.Get(), 0, b.left, b.top, 0, tex_.Get(), 0, &b);
+    gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, 0, 0, 0, src, 0, nullptr);
+    if (keep_)
+        for (auto& r : freeze)
+            if (box(r, b)) gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, b.left, b.top, 0, keep_.Get(), 0, &b);
+    // Behind the menu bar and the Dock there is only the wallpaper. Without a wallpaper picture
+    // these rects keep the old picture like the others.
+    ID3D11Texture2D* from = wall_ ? wall_.Get() : keep_.Get();
+    if (from)
+        for (auto& r : fixed) {
+            if (!box(r, b)) continue;
+            if (!wall_) gfx.ctx->CopySubresourceRegion(keep_.Get(), 0, b.left, b.top, 0, tex_.Get(), 0, &b);
+            gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, b.left, b.top, 0, from, 0, &b);
+        }
+}
+
+void Capture::setMasked(bool on) {
+    masked_ = on;
+    if (!on) {
+        std::lock_guard<std::mutex> ml(maskMx_);
+        fixed_.clear(); freeze_.clear(); windows_.clear();
+    }
+}
+
+void Capture::setMasks(std::vector<RECT> fixed, std::vector<RECT> freeze, std::vector<RECT> windows) {
+    std::lock_guard<std::mutex> ml(maskMx_);
+    fixed_.swap(fixed);
+    freeze_.swap(freeze);
+    windows_.swap(windows);
+}
+
+void Capture::loadWallpaper() {
+    if (!masked_ || w_ <= 0 || h_ <= 0) return;
+    wchar_t path[MAX_PATH * 2] = {};
+    SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH * 2, path, 0);
+    std::wstring key = path;
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (path[0] && GetFileAttributesExW(path, GetFileExInfoStandard, &fa))
+        key += L"|" + std::to_wstring(((ULONGLONG)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime);
+    key += L"|" + std::to_wstring(w_) + L"x" + std::to_wstring(h_) + L"|" + std::to_wstring(GetSysColor(COLOR_BACKGROUND));
+    if (key == wallKey_) return;
+    if (fmt_ != DXGI_FORMAT_B8G8R8A8_UNORM) return;   // HDR desktop: the fixed rects keep the old picture
+    int W = w_, H = h_;
+    std::vector<uint8_t> px((size_t)W * H * 4);
+    bool ok = false;
+    if (path[0]) {
+        ComPtr<IWICBitmapDecoder> dec;
+        ComPtr<IWICBitmapFrameDecode> fr;
+        ComPtr<IWICBitmapScaler> sc;
+        ComPtr<IWICFormatConverter> cv;
+        UINT iw = 0, ih = 0;
+        if (SUCCEEDED(gfx.wic->CreateDecoderFromFilename(path, nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+            SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&iw, &ih)) && iw && ih) {
+            // "Fill" like the desktop: cover the screen, centre crop.
+            double k = std::max((double)W / iw, (double)H / ih);
+            UINT sw = std::max<UINT>(W, (UINT)std::ceil(iw * k)), sh = std::max<UINT>(H, (UINT)std::ceil(ih * k));
+            WICRect crop{(INT)(sw - W) / 2, (INT)(sh - H) / 2, W, H};
+            ok = SUCCEEDED(gfx.wic->CreateBitmapScaler(&sc)) && SUCCEEDED(sc->Initialize(fr.Get(), sw, sh, WICBitmapInterpolationModeFant)) &&
+                 SUCCEEDED(gfx.wic->CreateFormatConverter(&cv)) &&
+                 SUCCEEDED(cv->Initialize(sc.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) &&
+                 SUCCEEDED(cv->CopyPixels(&crop, W * 4, (UINT)px.size(), px.data()));
+        }
+    }
+    if (!ok) {   // solid colour desktop
+        COLORREF c = GetSysColor(COLOR_BACKGROUND);
+        for (size_t i = 0; i < px.size(); i += 4) { px[i] = GetBValue(c); px[i + 1] = GetGValue(c); px[i + 2] = GetRValue(c); px[i + 3] = 255; }
+    }
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = W; td.Height = H; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+    D3D11_SUBRESOURCE_DATA init{px.data(), (UINT)W * 4, 0};
+    ComPtr<ID3D11Texture2D> t;
+    if (FAILED(gfx.dev->CreateTexture2D(&td, &init, &t))) return;
+    GpuLock l;
+    wall_ = t;
+    wallKey_ = key;
+    // Into the picture right away (a still screen sends no new frame).
+    if (tex_) {
+        std::vector<RECT> fixed;
+        { std::lock_guard<std::mutex> ml(maskMx_); fixed = fixed_; }
+        for (auto& r : fixed) {
+            LONG l0 = std::clamp<LONG>(r.left - desk_.left, 0, w_), t0 = std::clamp<LONG>(r.top - desk_.top, 0, h_);
+            LONG r0 = std::clamp<LONG>(r.right - desk_.left, 0, w_), b0 = std::clamp<LONG>(r.bottom - desk_.top, 0, h_);
+            if (r0 <= l0 || b0 <= t0) continue;
+            D3D11_BOX b{(UINT)l0, (UINT)t0, 0, (UINT)r0, (UINT)b0, 1};
+            gfx.ctx->CopySubresourceRegion(tex_.Get(), 0, b.left, b.top, 0, wall_.Get(), 0, &b);
+        }
+        dirty_ = true;
+        std::lock_guard<std::mutex> rl(rectMx_);
+        pendingAll_ = true;
+    }
+    Log(L"capture: wallpaper for the menu bar and Dock loaded (%s)", path[0] ? path : L"solid colour");
 }
 
 bool Capture::takeDirty(std::vector<RECT>& rects, bool& all) {

@@ -39,6 +39,7 @@ void SetFocusQuiet(bool on);
 void SysStart();                // audio endpoint + device notifications, first poll
 void SysStop();
 void SysPoll();                 // battery, microphone/camera, Focus (about every 2 s)
+void SysTrackForeground();      // every tick: notes when Windows' own Focus switches are in front
 void SysVolumeKey(int dir);     // +1 up, -1 down, 0 mute toggle
 float SysPeak();                // current output peak 0..1 (level bars)
 bool SysHasBattery();

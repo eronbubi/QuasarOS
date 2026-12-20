@@ -1,6 +1,6 @@
 // QuasarOS - Quasar Intelligence: local AI through Ollama (http://127.0.0.1:11434).
-// Writing Tools (Ctrl+Alt+W), the assistant (press Ctrl twice), "Ask Quasar" in Spotlight and
-// the rainbow edge glow while the model works. Everything runs on this computer.
+// Writing Tools (Ctrl+Alt+W), the assistant (press Ctrl twice) and "Ask Quasar" in Spotlight.
+// Everything runs on this computer.
 #pragma once
 #include "gfx.h"
 #include <atomic>
@@ -69,13 +69,11 @@ std::wstring AiDetectLanguage(const std::wstring& text);
 std::wstring AiStripThink(const std::wstring& s);
 std::wstring AiTrim(const std::wstring& s);
 
-// ---- Edge glow ----------------------------------------------------------------------
-// Each owner switches the glow on or off; it shows while at least one owner wants it.
-void GlowSet(const void* owner, bool on);
-
 // ---- Entry points -------------------------------------------------------------------
 void AiWritingTools();                // Ctrl+Alt+W
 void AiToggleAssistant();             // Ctrl, Ctrl
+void AiAssistantToggleFromMenu();     // the orb in the menu bar
+bool AiAssistantActive();             // the assistant is open
 void AiCloseAll();
 void AiOnGlobalClick(POINT p);        // closes AI panels on a click elsewhere
 
@@ -116,6 +114,12 @@ void AiDrawWrapped(ID2D1DeviceContext* dc, const std::wstring& s, IDWriteTextFor
 void AiDrawSparkle(ID2D1DeviceContext* dc, float cx, float cy, float size, const D2D1_COLOR_F& c);
 // Animated "thinking" dots.
 void AiDrawDots(ID2D1DeviceContext* dc, float x, float cy, float size, const D2D1_COLOR_F& c);
+// The Quasar Intelligence light: a lying streak of wine red and white light, like Siri in the
+// Dynamic Island of iOS 27. len/thick: size of the streak; t: seconds (motion); energy 0..1
+// (listening 0, thinking, speaking: brighter and thicker); hot: a bright spot runs along it.
+void AiDrawStreak(ID2D1DeviceContext* dc, float cx, float cy, float len, float thick, double t, float energy, bool hot, float alpha);
+// The Quasar Intelligence logo: a black lens with the streak (menu bar, small places).
+void AiDrawLogo(ID2D1DeviceContext* dc, float cx, float cy, float radius, double t, float energy, float alpha);
 
 // ---- Ctrl double-tap detection (used by the keyboard hook) --------------------------
 struct CtrlTapDetector {

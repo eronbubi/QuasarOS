@@ -8,6 +8,7 @@
 #include "system.h"
 #include "update.h"
 #include "ai.h"
+#include "voice.h"
 
 namespace q {
 
@@ -448,6 +449,9 @@ public:
                                     T(L"Ersetzt – □ × durch Rot, Gelb und Grün, auch in Explorer, Chrome und Co.",
                                       L"Replaces – □ × with red, yellow and green, also in Explorer, Chrome and others.")));
             w.rows.push_back(toggle(T(L"Mac-Mauszeiger", L"Mac pointers"), L"cursors", 1));
+            w.rows.push_back(toggle(T(L"In Bildschirmfotos und Aufnahmen zeigen", L"Show in screenshots and recordings"), L"captureVisible", 1,
+                                    T(L"QuasarOS erscheint in OBS, Snipping Tool und beim Bildschirm teilen.",
+                                      L"QuasarOS appears in OBS, Snipping Tool and screen sharing.")));
             p.sections.push_back(w);
             pages.push_back(p);
         }
@@ -690,6 +694,18 @@ public:
             get.enabled = [] { AiStatus st = AiGetStatus(); return st.checked && !st.running; };
             mo.rows.push_back(get);
             p.sections.push_back(mo);
+            // Voice: Qwen3-TTS through a local Python worker (voice.h)
+            SSection vo{T(L"Stimme", L"Voice"), T(L"Liest die Antworten des Assistenten mit Qwen3-TTS vor, ganz auf diesem PC.",
+                                                  L"Reads the assistant's answers aloud with Qwen3-TTS, entirely on this PC.")};
+            vo.rows.push_back(toggle(T(L"Antworten vorlesen", L"Speak answers"), L"aiVoice", 1));
+            vo.rows.push_back(info(T(L"Status", L"Status"), [] { return VoiceStatusText(); }));
+            vo.rows.push_back(button(T(L"Stimme", L"Voice"), SettingS(L"voiceSpeaker", L"Ryan") + L" \u2026", [this] { voiceMenu(); }));
+            SRow setup = button(T(L"Einrichten", L"Set up"), T(L"Anleitung …", L"Guide…"), [] {
+                apps::Open(L"https://github.com/eronbubi/QuasarOS#stimme-voice");
+            }, T(L"Python mit dem Paket qwen-tts, etwa 4 GB Modell.", L"Python with the qwen-tts package, a model of about 4 GB."));
+            setup.enabled = [] { return !VoiceAvailable(); };
+            vo.rows.push_back(setup);
+            p.sections.push_back(vo);
             SSection k{T(L"Kurzbefehle", L"Shortcuts")};
             k.rows.push_back(info(T(L"Schreibwerkzeuge", L"Writing Tools"), [] { return std::wstring(T(L"Strg + Alt + W", L"Ctrl + Alt + W")); }));
             k.rows.push_back(toggle(T(L"Assistent: Strg zweimal drücken", L"Assistant: press Ctrl twice"), L"aiCtrlTwice", 1,
@@ -699,6 +715,24 @@ public:
             pages.push_back(p);
         }
         page = std::clamp(page, 0, (int)pages.size() - 1);
+    }
+
+    // Speaker picker of the Quasar Intelligence page (Qwen3-TTS CustomVoice speakers).
+    void voiceMenu() {
+        static const wchar_t* speakers[] = {L"Ryan", L"Aiden", L"Eric", L"Dylan", L"Serena", L"Vivian", L"Ono_Anna", L"Sohee", L"Uncle_Fu"};
+        std::wstring cur = SettingS(L"voiceSpeaker", L"Ryan");
+        std::vector<MenuItem> items;
+        for (auto* sp : speakers) {
+            MenuItem it;
+            it.text = sp;
+            it.checked = cur == sp;
+            std::wstring v = sp;
+            it.action = [this, v] { SetSettingS(L"voiceSpeaker", v); rebuildPending = true; invalidate(); };
+            items.push_back(it);
+        }
+        POINT pt;
+        GetCursorPos(&pt);
+        menu.open(items, pt.x, pt.y);
     }
 
     // Model picker of the Quasar Intelligence page: installed Ollama models.

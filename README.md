@@ -45,7 +45,8 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 | | |
 |---|---|
 | **Dynamic Island oder MacBook-Notch** | Schwarz, oben in der Mitte, mit Feder-Animationen: Musik mit Cover und Steuerung, Lautstärke und Helligkeit, Laden, Audiogeräte, Bildschirmfotos, Kopieren in „Dateien“, Timer und Stoppuhr, Mikrofon- und Kamera-Punkte, Caps Lock, Fokus und Windows-Benachrichtigungen (dazu Banner oben rechts). Stil und jede Anzeige sind einzeln einstellbar. |
-| **Quasar Intelligence** | Lokal mit dem Modell Quasar-1.0 über Ollama: Schreibwerkzeuge für markierten Text in jeder App (Strg+Alt+W), ein Assistent (zweimal Strg), „Quasar fragen“ in Spotlight, Zusammenfassungen in Quick Look und von mehreren Benachrichtigungen, der leuchtende Bildschirmrand. Nichts geht ins Internet. |
+| **Quasar Intelligence** | Lokal mit dem Modell Quasar-1.0 über Ollama: ein Assistent wie Siri in iOS 27 (zweimal Strg oder das Logo in der Menüleiste), der aus der Dynamic Island wächst und seine Antworten mit Qwen3-TTS vorliest, Schreibwerkzeuge für markierten Text in jeder App (Strg+Alt+W), „Quasar fragen“ in Spotlight, Zusammenfassungen in Quick Look und von mehreren Benachrichtigungen. Nichts geht ins Internet. |
+| **In Aufnahmen sichtbar** | QuasarOS erscheint jetzt in OBS, Snipping Tool, Xbox Game Bar und beim Bildschirm teilen. Das Glas spiegelt sich trotzdem nicht selbst. |
 | **Animationen** | Genie beim Minimieren ins Dock und zurück, Zoom aus dem Dock beim App-Start, „Schreibtisch zeigen“ mit Win+D, Feder-Animationen für Menüs, Spotlight und Kontrollzentrum, Zeiger durch Schütteln finden. |
 | **Dock** | Vergrößerung unter dem Zeiger (einstellbar), Icons ohne Platte in voller Größe, Icons zum Entfernen herausziehen (mit Puff-Wolke), Icons rutschen beim Hinzufügen und Entfernen. |
 | **Dateien** | Quick Look mit der Leertaste, Zusammenfassen von Textdateien, weiches Scrollen mit Gummiband, 14 Fehler behoben. |
@@ -195,7 +196,7 @@ hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
 | Bereich | Was QuasarOS macht |
 |---|---|
 | Liquid Glass | Eigener GPU-Shader (Direct3D 11): Lichtbrechung am Rand, Farbtrennung, Glanzkante, Fresnel. Varianten „klar" (Dock, Knöpfe) und „regular" (Menüs, Spotlight). |
-| Menüleiste | Logo-Menü (Über diesen PC, Systemeinstellungen, Ruhezustand, Neustart, Ausschalten, Sperren, Abmelden), Name der aktiven App, echte App-Menüs (wenn das Programm eine klassische Menüleiste hat), sonst Ablage/Bearbeiten/Darstellung/Fenster/Hilfe. Rechts: WLAN, Akku, Spotlight, Kontrollzentrum, Uhr. Schrift wechselt hell/dunkel je nach Hintergrund. |
+| Menüleiste | Logo-Menü (Über diesen PC, Systemeinstellungen, Ruhezustand, Neustart, Ausschalten, Sperren, Abmelden), Name der aktiven App, echte App-Menüs (wenn das Programm eine klassische Menüleiste hat), sonst Ablage/Bearbeiten/Darstellung/Fenster/Hilfe. Rechts: WLAN, Akku, Spotlight, Kontrollzentrum, Quasar Intelligence, Uhr. Schrift wechselt hell/dunkel je nach Hintergrund. |
 | Dock | Angeheftete Apps (beim ersten Start aus der Windows-Taskleiste übernommen), laufende Apps mit Punkt, Hüpfen beim Start, Glas-Tooltips, Rechtsklick-Menü (Fenster, Im Dock behalten, Beenden), Apps, Downloads, Papierkorb. |
 | Titelleisten | Über normale Windows-Titelleisten wird eine Mac-Leiste gelegt: rote, gelbe und grüne Knöpfe links, Titel in der Mitte. Ziehen, Doppelklick (Zoomen) und Rechtsklick (Systemmenü) funktionieren. Apps mit eigener Titelleiste (Explorer, Chrome, Edge, Brave, Claude, VS Code, Einstellungen, …) behalten ihr Layout; nur ihre Knöpfe `– □ ×` werden durch Ampeln in der Farbe der Titelleiste ersetzt. Die Knöpfe findet QuasarOS über UI Automation. |
 | Dateien | Eigener Dateimanager (Rust, `QuasarFiles.exe`): Aufbau wie der Windows-Explorer (Pfadleiste, Befehlsleiste, Navigationsbereich, Detailliste, Statusleiste), Farben und Symbole wie im macOS-Finder. Ordner als blaue Mac-Ordner (Schreibtisch, Downloads usw. mit Symbol), Dateien als weisse Seiten mit Typ-Etikett und App-Symbol, Bildvorschauen, Laufwerke mit Füllstand. Liste und Symbole, Sortieren, Suchen (Filter und Enter für Unterordner), Umbenennen direkt im Namen, Kopieren/Ausschneiden/Einsetzen, Papierkorb mit Rückgängig, Drag & Drop, Öffnen mit, Informationen, Windows-Kontextmenü unter „Weitere Optionen“. Dock, Downloads, Schreibtisch-Ordner und neue Explorer-Fenster öffnen sich in „Dateien“ (abschaltbar). |
@@ -207,7 +208,7 @@ hochfährt. Danach blendet er weich in den fertigen Schreibtisch über.
 | Bildschirmfotos | Win+Shift+3 (ganzer Bildschirm), Win+Shift+4 (Bereich). Dateien landen auf dem Schreibtisch („Bildschirmfoto … um …"). |
 | Aussehen | Mac-Mauszeiger (nur für die Sitzung), eigenes Hintergrundbild im macOS-27-Stil, optional Sperrbildschirm-Bild. |
 | Dynamic Island | Schwarze Form oben in der Mitte, wahlweise als schwebende Insel (iPhone 18 Pro) oder als MacBook-Notch. Sie verformt sich mit Federanimation: Musik (Cover und Pegel, gross mit Titel, Fortschritt, Zurück/Play/Weiter), Lautstärke (die Lautstärketasten zeigen den Pegel hier statt im Windows-Fenster), Helligkeit, Laden, neues Audiogerät, Bildschirmfoto (dazu Vorschau unten rechts), Kopieren in „Dateien“, Timer und Stoppuhr, Mikrofon/Kamera in Benutzung, Feststelltaste, Fokus, Windows-Mitteilungen (auch als Banner oben rechts). Klick öffnet die grosse Ansicht, Esc oder ein Klick daneben schliesst sie. Alles einzeln abschaltbar unter Einstellungen → Dynamic Island. |
-| Quasar Intelligence | Wie Apple Intelligence, aber komplett lokal über [Ollama](https://ollama.com) mit dem Modell `hf.co/Convergent-ch/Quasar-1.0` (0.8B, etwa 800 MB). **Schreibwerkzeuge** (Strg+Alt+W auf markiertem Text in jeder App): Korrekturlesen, Umschreiben, Freundlich, Professionell, Prägnant, Zusammenfassung, Kernpunkte, Liste, Tabelle oder eine eigene Anweisung; „Ersetzen“ setzt das Ergebnis an die Stelle der Markierung, die Zwischenablage bleibt erhalten. **Assistent** (Strg zweimal drücken): Glasleiste unten mit Verlauf, öffnet Apps, stellt Timer, schaltet Hell/Dunkel und die Lautstärke. **Spotlight**: „Quasar fragen“ bei Fragen oder mit Tab, die Antwort erscheint direkt im Panel. Während das Modell schreibt, läuft ein Regenbogen-Leuchten um den Bildschirmrand. Antwortet in der Sprache des Textes. |
+| Quasar Intelligence | Wie Apple Intelligence, aber komplett lokal über [Ollama](https://ollama.com) mit dem Modell `hf.co/Convergent-ch/Quasar-1.0` (0.8B, etwa 800 MB). **Schreibwerkzeuge** (Strg+Alt+W auf markiertem Text in jeder App): Korrekturlesen, Umschreiben, Freundlich, Professionell, Prägnant, Zusammenfassung, Kernpunkte, Liste, Tabelle oder eine eigene Anweisung; „Ersetzen“ setzt das Ergebnis an die Stelle der Markierung, die Zwischenablage bleibt erhalten. **Assistent** (Strg zweimal drücken oder das Logo in der Menüleiste): Die Dynamic Island wächst zu einer schwarzen Linse mit einem weinroten und weissen Lichtstreifen (hört zu, denkt nach, spricht); darunter springen das Eingabefeld und die Antwortkarte aus der Island. Öffnet Apps, stellt Timer, schaltet Hell/Dunkel und die Lautstärke und liest Antworten mit Qwen3-TTS vor (siehe [Stimme](#stimme-voice)). **Spotlight**: „Quasar fragen“ bei Fragen oder mit Tab, die Antwort erscheint direkt im Panel. Antwortet in der Sprache des Textes. |
 
 </details>
 
@@ -275,16 +276,37 @@ Tray-Symbol oder `QuasarOS.exe --settings`. Die App erscheint im Dock und in Alt
 | Seite | Inhalt |
 |---|---|
 | Allgemein | Version, Windows-Version, Gerätename, Bei der Anmeldung starten (Aufgabe „QuasarOS“ in der Aufgabenplanung, startet ohne die Windows-Verzögerung für Autostart-Programme; Ersatz: Run-Eintrag), Win-Taste öffnet Apps, QuasarOS beenden |
-| Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, Mac-Mauszeiger |
+| Erscheinungsbild | Hell/Dunkel, Akzentfarbe (8 macOS-Farben), Mac-Titelleisten, Mac-Mauszeiger, in Bildschirmfotos und Aufnahmen zeigen |
 | Liquid Glass | Alle Glas-Regler, wirken live auf Dock, Menüs und Kontrollzentrum; Standard wiederherstellen |
 | Schreibtisch & Dock | Mac-Rechtsklickmenü, Symbolgröße, Symbole ein/aus, Hüpfen beim Öffnen, Punkte unter offenen Apps |
 | Menüleiste | Uhr mit Wochentag, Datum, Sekunden |
 | Hintergrundbild | QuasarOS-Bild oder eigenes Windows-Bild |
 | Sperrbildschirm | QuasarOS-Bild auf dem Sperrbildschirm (aus, wenn vorher Windows-Blickpunkt lief). Danach einmal mit Win+L sperren: Windows legt seine Kopie für den Bildschirm vor der Anmeldung erst an, wenn der Sperrbildschirm einmal angezeigt wurde. |
 | Tastatur | Übersicht aller Kurzbefehle |
-| Quasar Intelligence | Ein/aus, Modell (installierte Ollama-Modelle zur Auswahl), Ollama-Status, „Modell laden“ mit Fortschritt, Strg zweimal für den Assistenten |
+| Quasar Intelligence | Ein/aus, Modell (installierte Ollama-Modelle zur Auswahl), Ollama-Status, „Modell laden“ mit Fortschritt, Stimme (vorlesen ein/aus, Sprecher, Status), Strg zweimal für den Assistenten |
 
 Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten beim nächsten Start.
+
+## Stimme (Voice)
+
+Der Assistent liest seine Antworten mit [Qwen3-TTS](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice)
+vor, ganz auf diesem PC. Dafür braucht es ein Python mit dem Paket `qwen-tts`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\voice\setup-voice.ps1
+```
+
+Im entpackten QuasarOS-Ordner ausführen (das Skript liegt dort im Ordner `voice`). Es legt
+`%LOCALAPPDATA%\QuasarOS\voice-env` an und installiert PyTorch und `qwen-tts`. Das Modell (etwa 4 GB) lädt
+Hugging Face beim ersten Sprechen. Ein schon vorhandenes Python lässt sich in `settings.ini` mit
+`voicePython=C:\…\python.exe` eintragen, ein anderes Modell mit `voiceModel=Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`.
+
+* Der Sprach-Prozess startet beim Öffnen des Assistenten, spricht über stdin/stdout mit QuasarOS (kein
+  Netzwerk-Port) und beendet sich nach 5 Minuten ohne Antwort, damit der Grafikspeicher wieder frei ist.
+* Auf einer RTX 3060 Ti dauert eine Antwort mit drei Sätzen etwa 10 Sekunden, bis die Stimme beginnt.
+* Sprachen: Englisch, Deutsch, Chinesisch, Japanisch, Koreanisch, Russisch, Französisch, Spanisch,
+  Italienisch, Portugiesisch. Hindi und Arabisch werden nicht vorgelesen.
+* Ausschalten: Lautsprecher-Symbol im Eingabefeld des Assistenten oder Einstellungen → Quasar Intelligence.
 
 ## Sicherheit und Beenden
 
@@ -309,9 +331,11 @@ Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten 
 * **Explorer-Farben**: Das Innere fremder Fenster (Explorer-Liste, Seitenleiste) kann ohne Code-Injektion
   nicht umgefärbt werden; QuasarOS lädt keinen Code in fremde Programme.
 * **Programme mit Administratorrechten** bekommen keine Mac-Titelleiste (Windows blockiert Eingaben dorthin).
-* **Bildschirmaufnahmen anderer Programme** (Snipping Tool, OBS) zeigen Dock, Menüleiste und Menüs nicht,
-  weil diese Ebenen vom Capture ausgeschlossen sind (sonst würde das Glas sich selbst spiegeln). Die
-  eigenen Bildschirmfotos (Win+Shift+3/4) enthalten alles.
+* **Glas in Aufnahmen**: Damit QuasarOS in OBS und Co. sichtbar ist und das Glas sich trotzdem nicht selbst
+  spiegelt, merkt sich das Glas, was hinter einem offenen Menü oder Fenster von QuasarOS lag, und zeigt
+  hinter Menüleiste und Dock das Hintergrundbild. Läuft hinter einem offenen Spotlight ein Video, steht es im
+  Glas still. Wer das nicht mag, schaltet „In Bildschirmfotos und Aufnahmen zeigen“ aus (dann ist QuasarOS
+  in fremden Aufnahmen unsichtbar, die eigenen Bildschirmfotos mit Win+Shift+3/4 enthalten aber alles).
 * **Kopiergeschützte Videos** (z. B. Netflix im Browser) erscheinen hinter dem Glas schwarz.
 * **Nur der Hauptbildschirm** bekommt Menüleiste und Dock.
 * Das Glas sieht den Hintergrund etwa ein Bild verzögert (Desktop Duplication), Apple rechnet es direkt im
@@ -337,7 +361,7 @@ Läuft QuasarOS nicht, speichert `--settings` nur die Einstellungen; sie gelten 
 | `--hello-font <name>`, `--hello-skew <grad>`, `--hello-look <röhre> <milchig> <höhe>` | Schrift, Neigung und Glas des Startbildschirms ausprobieren |
 | `--island-demo <a,b,…>` | Nur die Dynamic Island mit Beispieldaten (sichtbar, ohne Shell): `island`/`notch`, `music`, `volume`, `timer`, `notify`, `expanded`, … (Liste in `island.cpp`); `live` liest echte Quellen. Unsichtbar testen: `--headless "island notch,music,expanded; shot a.png" <ordner>` |
 | `--ai-demo rules\|keytest\|lang\|status\|pull\|bench\|summarize "<text>"` | Quasar Intelligence ohne Fenster prüfen, Ergebnisse im Log |
-| `--headless "glow on; writing <text>; writing-run professional; ai-wait 30; shot a.png" <ordner>` | Quasar Intelligence offscreen: `glow on\|off`, `writing`, `writing-run <aktion>`, `assistant <frage>`, `ai-wait <s>` |
+| `--headless "writing <text>; writing-run professional; ai-wait 30; shot a.png" <ordner>` | Quasar Intelligence offscreen: `writing`, `writing-run <aktion>`, `assistant <frage>`, `assistant-open`, `assistant-close`, `ai-wait <s>`, `voice-render <datei.wav>\|<sprache>\|<text>` (Qwen3-TTS in eine Datei, nichts wird abgespielt) |
 
 `tools\snap.ps1` startet einen Selbsttest und schneidet einen Bildausschnitt zu. `tools\shotfiles.ps1`
 öffnet „Dateien“ kurz und speichert ein Bildschirmfoto davon.

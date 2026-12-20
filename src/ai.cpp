@@ -3,6 +3,7 @@
 #include <winhttp.h>
 #include <thread>
 #include <mutex>
+#include <map>
 
 #pragma comment(lib, "winhttp.lib")
 
@@ -688,6 +689,66 @@ void AiDrawSparkle(ID2D1DeviceContext* dc, float cx, float cy, float size, const
     star(cx + size * 0.30f, cy - size * 0.30f, size * 0.17f);
 }
 
+// Radial brush from a colour (alpha a in the centre) to transparent, cached per colour.
+static ID2D1GradientStopCollection* OrbStops(ID2D1DeviceContext* dc, uint32_t rgb, float a) {
+    static std::map<uint64_t, ComPtr<ID2D1GradientStopCollection>> cache;
+    uint64_t key = ((uint64_t)rgb << 8) | (uint64_t)std::clamp((int)(a * 255), 0, 255);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second.Get();
+    D2D1_COLOR_F c = D2D1::ColorF(rgb, a);
+    D2D1_COLOR_F e = D2D1::ColorF(rgb, 0.0f);
+    D2D1_COLOR_F m = D2D1::ColorF(rgb, a * 0.55f);
+    D2D1_GRADIENT_STOP st[3] = {{0.0f, c}, {0.55f, m}, {1.0f, e}};
+    ComPtr<ID2D1GradientStopCollection> g;
+    dc->CreateGradientStopCollection(st, 3, &g);
+    if (cache.size() > 64) cache.clear();
+    cache[key] = g;
+    return g.Get();
+}
+
+static void Glow(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, uint32_t rgb, float a) {
+    if (a <= 0.004f || rx < 0.5f || ry < 0.3f) return;
+    ComPtr<ID2D1RadialGradientBrush> rb;
+    dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(x, y), D2D1::Point2F(0, 0), rx, ry),
+                                  OrbStops(dc, rgb, std::min(1.0f, a)), &rb);
+    if (rb) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), rb.Get());
+}
+
+void AiDrawStreak(ID2D1DeviceContext* dc, float cx, float cy, float len, float thick, double t, float energy, bool hot, float alpha) {
+    if (alpha <= 0.01f || len < 1) return;
+    energy = std::clamp(energy, 0.0f, 1.0f);
+    D2D1_MATRIX_3X2_F old;
+    dc->GetTransform(&old);
+    // A slight tilt that sways, like the light in the reference.
+    float tilt = -7.0f + 3.0f * (float)std::sin(t * 0.8);
+    dc->SetTransform(D2D1::Matrix3x2F::Rotation(tilt, D2D1::Point2F(cx, cy)) * old);
+    float th = thick * (1.0f + 0.10f * (float)std::sin(t * 2.1) + 0.9f * energy);
+    float sw1 = (float)std::sin(t * 1.1), sw2 = (float)std::sin(t * 1.7 + 1.3), sw3 = (float)std::sin(t * 0.9 + 2.6);
+    // outer wine glow, deep wine band, rose band, white core
+    Glow(dc, cx + len * 0.04f * sw3, cy, len * 0.50f, th * 1.7f, 0x6E1230, (0.28f + 0.2f * energy) * alpha);
+    Glow(dc, cx - len * 0.12f + len * 0.06f * sw1, cy + th * 0.12f, len * 0.36f, th * 0.95f, 0xB0203F, 0.95f * alpha);
+    Glow(dc, cx + len * 0.14f + len * 0.06f * sw2, cy - th * 0.08f, len * 0.33f, th * 0.80f, 0xE0577A, 0.9f * alpha);
+    Glow(dc, cx + len * 0.03f * sw2, cy, len * 0.36f, th * 0.40f, 0xFFF4F7, (0.88f + 0.12f * energy) * alpha);
+    Glow(dc, cx + len * 0.02f * sw1, cy, len * 0.20f, th * 0.22f, 0xFFFFFF, alpha);
+    if (hot) {   // thinking: a bright spot runs along the streak
+        float hx = cx + len * 0.32f * (float)std::sin(t * 3.4);
+        Glow(dc, hx, cy, len * 0.13f, th * 0.7f, 0xFFFFFF, 0.9f * alpha);
+    }
+    dc->SetTransform(old);
+}
+
+void AiDrawLogo(ID2D1DeviceContext* dc, float cx, float cy, float r, double t, float energy, float alpha) {
+    if (alpha <= 0.01f || r < 1) return;
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), Brush(dc, Rgba(0, 0, 0, alpha)));
+    ComPtr<ID2D1EllipseGeometry> circle;
+    gfx.d2d->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), &circle);
+    D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(D2D1::InfiniteRect(), circle.Get());
+    dc->PushLayer(lp, nullptr);
+    AiDrawStreak(dc, cx, cy, r * 1.9f, r * 0.34f, t, energy, false, alpha);
+    dc->PopLayer();
+    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r - 0.5f, r - 0.5f), Brush(dc, Rgba(1, 1, 1, 0.28f * alpha)), 1.0f);
+}
+
 void AiDrawDots(ID2D1DeviceContext* dc, float x, float cy, float size, const D2D1_COLOR_F& c) {
     double t = NowSeconds();
     for (int i = 0; i < 3; ++i) {
@@ -737,7 +798,6 @@ void AiAnswerView::start(const std::wstring& question, std::function<void()> cha
     active_ = true;
     busy_ = true;
     started_ = NowSeconds();
-    GlowSet(this, true);
     std::wstring lang = AiDetectLanguage(question_);
     std::vector<AiMessage> m = {{L"system", AiAssistantSystemPrompt(lang, false)}, {L"user", question_}};
     AiChatOptions o;
@@ -750,7 +810,6 @@ void AiAnswerView::start(const std::wstring& question, std::function<void()> cha
                       if (gen != gen_) return;
                       busy_ = false;
                       req_.reset();
-                      GlowSet(this, false);
                       if (err == L"cancelled") return;
                       text_ = t;
                       error_ = err.empty() ? L"" : AiFriendlyError(err);
@@ -765,7 +824,6 @@ void AiAnswerView::cancel() {
     req_.reset();
     busy_ = false;
     active_ = false;
-    GlowSet(this, false);
 }
 
 float AiAnswerView::height(float width) const {

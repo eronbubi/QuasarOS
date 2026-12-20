@@ -28,7 +28,7 @@ public:
 
 private:
     enum Kind { kLogo, kApp, kMenu, kStatus };
-    enum Status { sWifi, sBattery, sSearch, sControl, sClock };
+    enum Status { sWifi, sBattery, sSearch, sControl, sQuasar, sClock };
     struct Item {
         Kind kind;
         int id;                      // menu index or status id

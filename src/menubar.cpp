@@ -4,6 +4,7 @@
 #include <atomic>
 #include "capture.h"
 #include "island.h"
+#include "ai.h"
 #include <wlanapi.h>
 #include <powrprof.h>
 #define SECURITY_WIN32
@@ -273,6 +274,7 @@ void MenuBar::layout() {
         rx -= wdt;
     };
     addR(sClock, clock_, MeasureText(clock_, Font(S(13))).width + S(18));
+    if (AiEnabled()) addR(sQuasar, L"", S(32));   // Quasar Intelligence, like Siri on the Mac
     addR(sControl, L"", S(36));
     addR(sSearch, L"", S(34));
     if (battery_) addR(sBattery, L"", S(40));
@@ -320,6 +322,7 @@ void MenuBar::draw(ID2D1DeviceContext* dc) {
                 break;
             case sControl: glyph::ControlCenter(dc, cx, cy, S(16), fg); break;
             case sSearch: glyph::Search(dc, cx, cy, S(15), fg); break;
+            case sQuasar: AiDrawLogo(dc, cx, cy, S(8.5f), 1.4, AiAssistantActive() ? 0.6f : 0.0f, 1.0f); break;
             case sWifi: glyph::Wifi(dc, cx, cy, S(17), fg, wifiBars_); break;
             case sBattery: glyph::Battery(dc, cx, cy, S(18), fg, batteryLevel_, charging_); break;
             }
@@ -480,6 +483,7 @@ void MenuBar::openItem(int i) {
         popup_.close();
         open_ = -1;
         if (it.id == sSearch) ToggleSpotlight();
+        else if (it.id == sQuasar) AiAssistantToggleFromMenu();
         else if (it.id == sControl) ToggleControlCenter(x + (int)it.r.right);
         else if (it.id == sClock) ToggleControlCenter(x + (int)it.r.right);
         invalidate();

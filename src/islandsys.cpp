@@ -193,34 +193,43 @@ bool SysHasBattery() { return demo ? true : g_battery; }
 int SysBatteryPercent() { return demo ? 64 : g_batteryPct; }
 
 // ---- microphone / camera -------------------------------------------------------------------
-static bool ExeRunning(const std::wstring& exePath) {
-    std::wstring name = ToLower(PathFindFileNameW(exePath.c_str()));
+// Running processes: full path, package family and start time. An entry in the consent store
+// counts as "in use" only when the very same program (full path, not just the file name: old
+// versions of Discord or Medal leave entries behind in other folders) runs now and was started
+// before the entry was written. Entries of apps that crashed or were updated stay "in use"
+// forever otherwise.
+struct ProcInfo { std::wstring path, family; ULONGLONG created; };
+static std::vector<ProcInfo> RunningProcesses() {
+    std::vector<ProcInfo> out;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return true;
+    if (snap == INVALID_HANDLE_VALUE) return out;
     PROCESSENTRY32W pe{sizeof(pe)};
-    bool found = false;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
-        if (ToLower(pe.szExeFile) == name) found = true;
-    CloseHandle(snap);
-    return found;
-}
-
-// A packaged app (by family name) has a running process; entries of crashed apps stay "in use".
-static bool PackageRunning(const std::wstring& family) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return true;
-    PROCESSENTRY32W pe{sizeof(pe)};
-    bool found = false;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe)) {
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
         HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
         if (!h) continue;
+        ProcInfo p{};
+        wchar_t buf[MAX_PATH * 2];
+        DWORD n = MAX_PATH * 2;
+        if (QueryFullProcessImageNameW(h, 0, buf, &n)) p.path = ToLower(buf);
         wchar_t fam[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
-        UINT32 n = PACKAGE_FAMILY_NAME_MAX_LENGTH + 1;
-        if (GetPackageFamilyName(h, &n, fam) == ERROR_SUCCESS && _wcsicmp(fam, family.c_str()) == 0) found = true;
+        UINT32 fn = PACKAGE_FAMILY_NAME_MAX_LENGTH + 1;
+        if (GetPackageFamilyName(h, &fn, fam) == ERROR_SUCCESS) p.family = ToLower(fam);
+        FILETIME c{}, e{}, k{}, u{};
+        if (GetProcessTimes(h, &c, &e, &k, &u)) p.created = ((ULONGLONG)c.dwHighDateTime << 32) | c.dwLowDateTime;
         CloseHandle(h);
+        if (!p.path.empty() || !p.family.empty()) out.push_back(std::move(p));
     }
     CloseHandle(snap);
-    return found;
+    return out;
+}
+
+static bool InUseBy(const std::vector<ProcInfo>& procs, const std::wstring& path, const std::wstring& family, ULONGLONG start) {
+    const ULONGLONG slack = 5ULL * 10000000ULL;   // 5 s of clock difference
+    for (auto& p : procs) {
+        bool same = !path.empty() ? p.path == path : (!family.empty() && p.family == family);
+        if (same && p.created != 0 && p.created <= start + slack) return true;
+    }
+    return false;
 }
 
 static std::wstring PackageDisplay(const std::wstring& pfn) {
@@ -231,7 +240,7 @@ static std::wstring PackageDisplay(const std::wstring& pfn) {
     return s;
 }
 
-static void ScanStore(const wchar_t* cap, std::vector<std::wstring>& out) {
+static void ScanStore(const wchar_t* cap, std::vector<std::wstring>& out, const std::vector<ProcInfo>& procs) {
     std::wstring base = std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\") + cap;
     auto scan = [&](const std::wstring& path, bool nonPackaged) {
         HKEY k;
@@ -251,10 +260,10 @@ static void ScanStore(const wchar_t* cap, std::vector<std::wstring>& out) {
             if (nonPackaged) {
                 std::wstring exe = name;
                 std::replace(exe.begin(), exe.end(), L'#', L'\\');
-                if (!ExeRunning(exe)) continue;   // left over from a crashed app
+                if (!InUseBy(procs, ToLower(exe), L"", start)) continue;   // left over (crash, old version)
                 disp = FileDisplayName(exe);
             } else {
-                if (!PackageRunning(name)) continue;
+                if (!InUseBy(procs, L"", ToLower(name), start)) continue;
                 disp = PackageDisplay(name);
             }
             if (!disp.empty() && std::find(out.begin(), out.end(), disp) == out.end()) out.push_back(disp);
@@ -266,6 +275,33 @@ static void ScanStore(const wchar_t* cap, std::vector<std::wstring>& out) {
 }
 
 // ---- Focus (quiet hours) ----------------------------------------------------------------------
+// Windows switches Focus ("Do not disturb") on and off by itself: while a game or a full-screen
+// app runs, while the display is duplicated, after updates. Those changes are not shown. The
+// info appears only when the user switched it: Windows' notification center, quick settings or
+// the Settings app was in front shortly before.
+static double g_shellUiAt = -100;
+void SysTrackForeground() {
+    static HWND last = nullptr;
+    static bool lastIsShell = false;
+    HWND fg = GetForegroundWindow();
+    if (fg != last) {
+        last = fg;
+        lastIsShell = false;
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (HANDLE h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr) {
+            wchar_t buf[MAX_PATH * 2];
+            DWORD n = MAX_PATH * 2;
+            if (QueryFullProcessImageNameW(h, 0, buf, &n)) {
+                std::wstring exe = ToLower(PathFindFileNameW(buf));
+                lastIsShell = exe == L"shellexperiencehost.exe" || exe == L"shellhost.exe" || exe == L"systemsettings.exe";
+            }
+            CloseHandle(h);
+        }
+    }
+    if (lastIsShell) g_shellUiAt = NowSeconds();
+}
+
 typedef LONG(NTAPI* NtQueryWnfStateData_t)(const ULONG64*, const void*, const void*, ULONG*, void*, ULONG*);
 static int QueryFocus() {
     static auto fn = (NtQueryWnfStateData_t)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryWnfStateData");
@@ -295,8 +331,9 @@ void SysPoll() {
         if (!busy.exchange(true)) {
             std::thread([] {
                 std::vector<std::wstring> mic, cam;
-                ScanStore(L"microphone", mic);
-                ScanStore(L"webcam", cam);
+                auto procs = RunningProcesses();
+                ScanStore(L"microphone", mic, procs);
+                ScanStore(L"webcam", cam, procs);
                 PostToMain([mic, cam] { if (g_running && opt.privacy) OnPrivacy(mic, cam); });
                 busy = false;
             }).detach();
@@ -307,8 +344,10 @@ void SysPoll() {
     // Focus
     int f = QueryFocus();
     if (g_focus == -2) Log(L"island: focus state %d", f);
-    if (f >= 0 && g_focus >= 0 && (f != 0) != (g_focus != 0)) IslandFocusMode(f != 0);
-    else if (g_focus == -2 && f >= 0) SetFocusQuiet(f != 0);
+    if (f >= 0 && g_focus >= 0 && (f != 0) != (g_focus != 0)) {
+        if (NowSeconds() - g_shellUiAt < 8) IslandFocusMode(f != 0);
+        else { SetFocusQuiet(f != 0); Log(L"island: Focus %s by Windows (not shown)", f ? L"on" : L"off"); }
+    } else if (g_focus == -2 && f >= 0) SetFocusQuiet(f != 0);
     g_focus = f;
 }
 
@@ -345,8 +384,9 @@ std::wstring SysProbe() {
     swprintf_s(b, L"battery %s %d %%, AC %d; ", (ps.BatteryFlag != 128 && ps.BatteryFlag != 255) ? L"yes" : L"no", ps.BatteryLifePercent, ps.ACLineStatus);
     r += b;
     std::vector<std::wstring> mic, cam;
-    ScanStore(L"microphone", mic);
-    ScanStore(L"webcam", cam);
+    auto procs = RunningProcesses();
+    ScanStore(L"microphone", mic, procs);
+    ScanStore(L"webcam", cam, procs);
     swprintf_s(b, L"mic in use %d, camera in use %d; focus %d; ", (int)mic.size(), (int)cam.size(), QueryFocus());
     r += b;
     return r;

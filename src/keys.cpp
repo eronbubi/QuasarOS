@@ -180,25 +180,48 @@ static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
             PostMessageW(g_notify, WM_APP + 12, (WPARAM)m->pt.x, (LPARAM)m->pt.y);
         if (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN || wp == WM_MOUSEWHEEL)
             g_ctrlTap.onOther();   // Ctrl+click / Ctrl+wheel are not a double tap
-        // Shake to find the pointer (macOS): several quick left-right swings.
+        // Shake to find the pointer (macOS): several quick, wide left-right swings in a row.
+        // A swing ends only when the pointer has come back a real distance from its farthest
+        // point (hysteresis), so jitter and small corrections during a normal move never count,
+        // and every counted swing goes the other way than the one before.
         if (wp == WM_MOUSEMOVE && !injected) {
-            static LONG lastX = 0, segStart = 0;
+            static LONG anchor = 0, ext = 0;
+            static DWORD anchorT = 0, extT = 0, firstSwing = 0, lastShake = 0;
             static int dir = 0, swings = 0;
-            static DWORD firstSwing = 0, lastShake = 0;
+            static const LONG scale = (LONG)GetDpiForSystem();
+            const LONG minAmp = 170 * scale / 96;    // width of one swing
+            const LONG back = 24 * scale / 96;       // how far back counts as turning around
             DWORD t = m->time;
-            int d = m->pt.x > lastX ? 1 : (m->pt.x < lastX ? -1 : 0);
-            if (d != 0) {
-                if (dir != 0 && d != dir) {
-                    if (std::abs(lastX - segStart) > 60) {   // a real swing, not jitter
-                        if (swings == 0 || t - firstSwing > 900) { swings = 0; firstSwing = t; }
-                        ++swings;
-                    }
-                    segStart = lastX;
-                }
-                dir = d;
+            LONG x = m->pt.x;
+            // Not while dragging or while a game holds the pointer.
+            bool busy = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
+            if (!busy) {
+                RECT clip{}, virt{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+                virt.right = virt.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                virt.bottom = virt.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (GetClipCursor(&clip) && (clip.right - clip.left < virt.right - virt.left || clip.bottom - clip.top < virt.bottom - virt.top))
+                    busy = true;
             }
-            lastX = m->pt.x;
-            if (swings >= 5 && t - firstSwing <= 900 && t - lastShake > 1500) {
+            if (busy || t - extT > 400) {   // paused or busy: start over from here
+                anchor = ext = x; anchorT = extT = t; dir = 0; swings = 0;
+            } else if (dir == 0) {
+                if (std::abs(x - anchor) > back) { dir = x > anchor ? 1 : -1; ext = x; extT = t; }
+            } else if ((dir > 0 && x >= ext) || (dir < 0 && x <= ext)) {
+                ext = x; extT = t;   // still going the same way
+            } else if (std::abs(x - ext) > back) {   // turned around
+                LONG amp = std::abs(ext - anchor);
+                DWORD dur = extT - anchorT;
+                if (amp >= minAmp && dur <= 300) {
+                    if (swings == 0 || t - firstSwing > 1200) { swings = 0; firstSwing = anchorT; }
+                    ++swings;
+                } else {
+                    swings = 0;
+                }
+                anchor = ext; anchorT = extT;
+                ext = x; extT = t;
+                dir = -dir;
+            }
+            if (swings >= 6 && t - firstSwing <= 1200 && t - lastShake > 1500) {
                 lastShake = t;
                 swings = 0;
                 PostMessageW(g_notify, WM_Q_KEY, KA_SHAKECURSOR, 0);

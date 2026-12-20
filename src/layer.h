@@ -30,6 +30,10 @@ public:
     virtual ~Layer();
     bool create(const wchar_t* name, bool activatable, bool topmost = true, bool excludeFromCapture = true);
     bool excludedFromCapture() const { return excluded_; }
+    // Shows or hides the layer in screenshots and recordings (layers created with
+    // excludeFromCapture = false always stay visible).
+    void setExcludedFromCapture(bool on);
+    const std::vector<RegionRect>& hitRegion() const { return region_; }
     void setBounds(int x, int y, int w, int h);
     void show(bool on, bool activate = false);
     bool visible() const { return visible_; }
@@ -87,6 +91,7 @@ protected:
     ComPtr<ID2D1Bitmap1> d2dTarget_;
     bool visible_ = false;
     bool excluded_ = true;
+    bool canExclude_ = true;
     bool dirty_ = true;
     bool inMouseUp_ = false;
     bool tracking_ = false;
