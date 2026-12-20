@@ -716,26 +716,47 @@ static void Glow(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, u
 
 void AiGlowAt(ID2D1DeviceContext* dc, float x, float y, float rx, float ry, uint32_t rgb, float alpha) { Glow(dc, x, y, rx, ry, rgb, alpha); }
 
+// One band of the light: an almond shape between two tips with crisp edges, filled with a colour
+// that fades out towards both tips. up/down: how far the upper and lower edge bulge.
+static void Band(ID2D1DeviceContext* dc, float cx, float cy, float len, float up, float down, uint32_t rgb, float a, float hot) {
+    if (a <= 0.004f || len < 2) return;
+    float x0 = cx - len / 2, x1 = cx + len / 2;
+    ComPtr<ID2D1PathGeometry> p;
+    gfx.d2d->CreatePathGeometry(&p);
+    ComPtr<ID2D1GeometrySink> k;
+    if (!p || FAILED(p->Open(&k))) return;
+    k->BeginFigure(D2D1::Point2F(x0, cy), D2D1_FIGURE_BEGIN_FILLED);
+    k->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x0 + len * 0.28f, cy - up), D2D1::Point2F(x1 - len * 0.28f, cy - up), D2D1::Point2F(x1, cy)));
+    k->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x1 - len * 0.28f, cy + down), D2D1::Point2F(x0 + len * 0.28f, cy + down), D2D1::Point2F(x0, cy)));
+    k->EndFigure(D2D1_FIGURE_END_CLOSED);
+    k->Close();
+    // Fades out towards the tips; "hot" (0..1 along the band) is a brighter spot.
+    D2D1_COLOR_F c = D2D1::ColorF(rgb, a);
+    D2D1_COLOR_F e = D2D1::ColorF(rgb, 0.0f);
+    D2D1_GRADIENT_STOP st[5] = {{0.0f, e}, {0.22f, D2D1::ColorF(rgb, a * 0.55f)}, {std::clamp(hot, 0.3f, 0.7f), c},
+                                {0.78f, D2D1::ColorF(rgb, a * 0.55f)}, {1.0f, e}};
+    ComPtr<ID2D1GradientStopCollection> gs;
+    dc->CreateGradientStopCollection(st, 5, &gs);
+    ComPtr<ID2D1LinearGradientBrush> br;
+    if (gs) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, cy), D2D1::Point2F(x1, cy)), gs.Get(), &br);
+    if (br) dc->FillGeometry(p.Get(), br.Get());
+}
+
 void AiDrawStreak(ID2D1DeviceContext* dc, float cx, float cy, float len, float thick, double t, float energy, bool hot, float alpha) {
     if (alpha <= 0.01f || len < 1) return;
     energy = std::clamp(energy, 0.0f, 1.0f);
     D2D1_MATRIX_3X2_F old;
     dc->GetTransform(&old);
-    // A slight tilt that sways, like the light in the reference.
-    float tilt = -7.0f + 3.0f * (float)std::sin(t * 0.8);
+    float tilt = -5.0f + 2.0f * (float)std::sin(t * 0.7);
     dc->SetTransform(D2D1::Matrix3x2F::Rotation(tilt, D2D1::Point2F(cx, cy)) * old);
-    float th = thick * (1.0f + 0.10f * (float)std::sin(t * 2.1) + 0.9f * energy);
-    float sw1 = (float)std::sin(t * 1.1), sw2 = (float)std::sin(t * 1.7 + 1.3), sw3 = (float)std::sin(t * 0.9 + 2.6);
-    // outer wine glow, deep wine band, rose band, white core
-    Glow(dc, cx + len * 0.04f * sw3, cy, len * 0.50f, th * 1.7f, 0x6E1230, (0.28f + 0.2f * energy) * alpha);
-    Glow(dc, cx - len * 0.12f + len * 0.06f * sw1, cy + th * 0.12f, len * 0.36f, th * 0.95f, 0xB0203F, 0.95f * alpha);
-    Glow(dc, cx + len * 0.14f + len * 0.06f * sw2, cy - th * 0.08f, len * 0.33f, th * 0.80f, 0xE0577A, 0.9f * alpha);
-    Glow(dc, cx + len * 0.03f * sw2, cy, len * 0.36f, th * 0.40f, 0xFFF4F7, (0.88f + 0.12f * energy) * alpha);
-    Glow(dc, cx + len * 0.02f * sw1, cy, len * 0.20f, th * 0.22f, 0xFFFFFF, alpha);
-    if (hot) {   // thinking: a bright spot runs along the streak
-        float hx = cx + len * 0.32f * (float)std::sin(t * 3.4);
-        Glow(dc, hx, cy, len * 0.13f, th * 0.7f, 0xFFFFFF, 0.9f * alpha);
-    }
+    float th = thick * (1.0f + 0.06f * (float)std::sin(t * 1.9) + 0.7f * energy);
+    float s1 = (float)std::sin(t * 1.3), s2 = (float)std::sin(t * 1.7 + 1.1), s3 = (float)std::sin(t * 1.1 + 2.3);
+    float hotAt = hot ? 0.5f + 0.2f * (float)std::sin(t * 3.2) : 0.5f;
+    // A very faint light under the bands, then deep wine, rose and a white core: crisp, thin, layered.
+    Glow(dc, cx, cy, len * 0.42f, th * 1.4f, 0x8E1B3A, (0.16f + 0.14f * energy) * alpha);
+    Band(dc, cx + len * 0.03f * s3, cy + th * 0.10f, len * (0.98f + 0.02f * s1), th * 0.55f, th * 0.80f, 0x8E1B3A, 0.95f * alpha, 0.5f);
+    Band(dc, cx - len * 0.02f * s1, cy - th * 0.02f, len * (0.86f + 0.03f * s2), th * 0.62f, th * 0.42f, 0xD8456A, 0.92f * alpha, hotAt);
+    Band(dc, cx + len * 0.02f * s2, cy - th * 0.06f, len * (0.62f + 0.04f * s3), th * 0.26f, th * 0.20f, 0xFFF2F5, (0.95f + 0.05f * energy) * alpha, hotAt);
     dc->SetTransform(old);
 }
 
