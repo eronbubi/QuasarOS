@@ -452,7 +452,7 @@ public:
         return e;
     }
 
-    bool toolbarControl(float px, float py) const override { return PtIn(modeSeg, px, py) || PtIn(histBtn, px, py); }
+    bool toolbarControl(float px, float py) const override { return PtIn(modeSeg, px, py) || PtIn(histBtn, px, py) || PtIn(convBtn, px, py); }
 
     void drawToolbar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
         AppPal p = Pal();
@@ -513,15 +513,22 @@ public:
         bool live = Eval(closed(), deg, v);
         std::wstring big = error ? T(L"Fehler", L"Error") : ex.empty() ? L"0" : justEvaluated ? Format(v) : live ? Format(v) : Format(0);
         if (!ex.empty() && !justEvaluated && !live && !error) big = L"";
+        // Convert mode keeps room on the left for the category pill (top) and the unit pill (big number)
+        float exprLeft = disp.left, bigLeft = disp.left;
+        if (conv && convFrom >= 0 && convTo >= 0) {
+            auto pillW = [&](const std::wstring& t) { return MeasureText(t + L"  \u2304", Font(S(12), Weight::Medium)).width + S(14); };
+            exprLeft = disp.left + S(62) + pillW(units::CategoryName(convCat)) + S(10);
+            bigLeft = disp.left + pillW(units::Get(convFrom).symbol) + S(10);
+        }
         if (!justEvaluated) {
             auto* ef = Font(S(16));
-            DrawTextRight(dc, shownExpr, ef, D2D1::RectF(disp.left, disp.top + S(6), disp.right, disp.top + S(30)), p.sub, true);
+            DrawTextRight(dc, shownExpr, ef, D2D1::RectF(exprLeft, disp.top + S(6), disp.right, disp.top + S(30)), p.sub, true);
         } else if (!history.empty()) {
-            DrawTextRight(dc, history.back().expr, Font(S(16)), D2D1::RectF(disp.left, disp.top + S(6), disp.right, disp.top + S(30)), p.sub, true);
+            DrawTextRight(dc, history.back().expr, Font(S(16)), D2D1::RectF(exprLeft, disp.top + S(6), disp.right, disp.top + S(30)), p.sub, true);
         }
         float fs = 52;
-        while (fs > 20 && MeasureText(big, Font(S(fs), Weight::Regular)).width > disp.right - disp.left) fs -= 2;
-        DrawTextRight(dc, big, Font(S(fs), Weight::Regular), D2D1::RectF(disp.left, disp.bottom - S(70), disp.right, disp.bottom - S(4)), p.text, true);
+        while (fs > 20 && MeasureText(big, Font(S(fs), Weight::Regular)).width > disp.right - bigLeft) fs -= 2;
+        DrawTextRight(dc, big, Font(S(fs), Weight::Regular), D2D1::RectF(bigLeft, disp.bottom - S(70), disp.right, disp.bottom - S(4)), p.text, true);
         // Convert mode: the category, the unit of the value above and the value in the other unit
         catRc = fromRc = toRc = swapRc = {};
         if (conv && convFrom >= 0 && convTo >= 0) {
@@ -673,6 +680,17 @@ public:
     }
 };
 
+
+// headless: what Windows answers for a point (HTCLIENT 1, HTCAPTION 2) and a click there, as a user does
+static int HitAndClick(AppWindow* w, const D2D1_RECT_F& r, bool click) {
+    float px = (r.left + r.right) / 2, py = (r.top + r.bottom) / 2;
+    POINT sp = {w->x + (LONG)px, w->y + (LONG)py};
+    bool handled = false;
+    LRESULT ht = w->onOtherMessage(WM_NCHITTEST, 0, MAKELPARAM(sp.x, sp.y), handled);
+    if (click && ht == HTCLIENT) { w->onMouseDown(px, py, 0); w->onMouseUp(px, py, 0); }
+    return (int)ht;
+}
+
 static CalcApp* g_app = nullptr;
 
 void Open(const std::wstring& arg) {
@@ -699,6 +717,11 @@ void TestCmd(const std::wstring& cmd) {
     g_app->openApp();
     if (op == L"type") { for (wchar_t c : rest) { if (c == L'=') g_app->press(L"="); else g_app->chr(c); } }
     else if (op == L"press") g_app->press(rest);
+    else if (op == L"clicktest") {   // the convert button through the real hit test, then a click
+        bool before = g_app->conv;
+        int ht = HitAndClick(g_app, g_app->convBtn, true);
+        Log(L"calc clicktest: convert button hit %d, conv %d -> %d", ht, before ? 1 : 0, g_app->conv ? 1 : 0);
+    }
     else if (op == L"sci") { g_app->sci = rest == L"1"; g_app->resizeKeep(); }
     else if (op == L"history") { g_app->showHistory = rest == L"1"; g_app->resizeKeep(); }
     else if (op == L"conv") {   // conv <0|1> [category] [from] [to]

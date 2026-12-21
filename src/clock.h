@@ -10,5 +10,12 @@ void Close();
 HWND Window();
 void TestCmd(const std::wstring& cmd);
 void Tick();                          // every second: alarms and the timer ring even when closed
+// "10", "10 min", "90 s", "1,5 h", "1:30" (minutes:seconds), "1:00:00"; a bare number is minutes.
+// False for anything else, for zero and for more than 24 hours.
+bool ParseDuration(const std::wstring& text, double& seconds);
+std::wstring DurationText(double seconds);   // 10:00, 1:30:00
+void StartTimer(double seconds);             // replaces a running timer
+// "7:30", "07.30", "7" -> a one-time alarm; false if the time does not parse
+bool AddAlarm(const std::wstring& time, const std::wstring& label, int& h, int& m);
 
 } // namespace q::clock

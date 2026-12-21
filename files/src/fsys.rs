@@ -129,7 +129,8 @@ pub fn recent_files_each(max: usize, mut out_batch: impl FnMut(Vec<Item>)) {
                 continue;
             }
             let mut buf = [0u16; 1024];
-            if link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).is_err() {
+            // flags 0: environment variables in the stored path come back expanded
+            if link.GetPath(&mut buf, std::ptr::null_mut(), 0).is_err() {
                 continue;
             }
             let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());

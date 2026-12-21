@@ -527,6 +527,7 @@ impl App {
         }
         self.search_stop.store(true, Ordering::Relaxed);
         self.ql_close();
+        let was_recent = matches!(self.loc, Loc::Recent);
         self.loc = loc;
         if let Loc::Dir(path) = &self.loc {
             let key = path.trim_end_matches('\\').to_lowercase();
@@ -542,6 +543,10 @@ impl App {
             // newest first, like Finder's Recents ("Date Added" is the time last opened here)
             self.sort = Sort::Added;
             self.asc = false;
+        } else if was_recent && !matches!(self.loc, Loc::Dir(_)) {
+            // Tags and search results do not keep the Recents order
+            self.sort = Sort::Name;
+            self.asc = true;
         }
         self.gen += 1;
         self.loading = true;

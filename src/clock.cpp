@@ -74,7 +74,7 @@ static std::wstring TimerText(double s) {
 }
 
 // i18n-table: {de, en} pairs below are translated with T()
-static const wchar_t* kDayShort[7][2] = {{L"Mo", L"Mon"}, {L"Di", L"Tue"}, {L"Mi", L"Wed"}, {L"Do", L"Thu"}, {L"Fr", L"Fri"}, {L"Sa", L"Sat"}, {L"So", L"Sun"}};
+static const wchar_t* kDayShort[7][2] = {{L"Mo", L"Mo"}, {L"Di", L"Tu"}, {L"Mi", L"We"}, {L"Do", L"Th"}, {L"Fr", L"Fr"}, {L"Sa", L"Sa"}, {L"So", L"Su"}};
 
 static std::wstring DaysText(int days) {
     if (days == 0) return T(L"Einmal", L"Once");
@@ -98,7 +98,72 @@ static void Ring(const std::wstring& title, const std::wstring& text) {
         PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
 }
 
-static void StartTimer(double seconds) {
+bool ParseDuration(const std::wstring& in, double& seconds) {
+    std::wstring t = in;
+    while (!t.empty() && iswspace(t.front())) t.erase(t.begin());
+    while (!t.empty() && iswspace(t.back())) t.pop_back();
+    if (t.empty()) return false;
+    seconds = 0;
+    if (t.find(L':') != std::wstring::npos) {   // m:ss or h:mm:ss
+        int a = 0, b = 0, c = 0;
+        wchar_t tail = 0;
+        int n = swscanf_s(t.c_str(), L"%d:%d:%d%c", &a, &b, &c, &tail, 1);
+        if (n == 3 && a >= 0 && b >= 0 && b < 60 && c >= 0 && c < 60) seconds = a * 3600.0 + b * 60.0 + c;
+        else {
+            n = swscanf_s(t.c_str(), L"%d:%d%c", &a, &b, &tail, 1);
+            if (n != 2 || a < 0 || b < 0 || b >= 60) return false;
+            seconds = a * 60.0 + b;
+        }
+    } else {
+        size_t i = 0;
+        std::wstring num;
+        while (i < t.size() && (iswdigit(t[i]) || t[i] == L',' || t[i] == L'.')) num += t[i] == L',' ? L'.' : t[i], ++i;
+        if (num.empty() || std::count(num.begin(), num.end(), L'.') > 1) return false;
+        double v = _wtof(num.c_str());
+        std::wstring unit = ToLower(t.substr(i));
+        while (!unit.empty() && iswspace(unit.front())) unit.erase(unit.begin());
+        while (!unit.empty() && unit.back() == L'.') unit.pop_back();
+        static const wchar_t* secs[] = {L"s", L"sek", L"sec", L"sekunde", L"sekunden", L"second", L"seconds"};
+        static const wchar_t* mins[] = {L"", L"m", L"min", L"mins", L"minute", L"minuten", L"minutes"};
+        static const wchar_t* hours[] = {L"h", L"std", L"stunde", L"stunden", L"hour", L"hours"};
+        auto in = [&](auto& list) { for (auto w : list) if (unit == w) return true; return false; };
+        if (in(secs)) seconds = v;
+        else if (in(mins)) seconds = v * 60;
+        else if (in(hours)) seconds = v * 3600;
+        else return false;
+    }
+    seconds = std::round(seconds);
+    return seconds >= 1 && seconds <= 24 * 3600;
+}
+
+std::wstring DurationText(double s) { return TimerText(s); }
+
+bool AddAlarm(const std::wstring& time, const std::wstring& label, int& h, int& m) {
+    h = m = -1;
+    std::wstring t = time;
+    while (!t.empty() && iswspace(t.front())) t.erase(t.begin());
+    while (!t.empty() && iswspace(t.back())) t.pop_back();
+    wchar_t tail = 0;
+    if (swscanf_s(t.c_str(), L"%d:%d%c", &h, &m, &tail, 1) != 2 && swscanf_s(t.c_str(), L"%d.%d%c", &h, &m, &tail, 1) != 2) {
+        m = 0;
+        if (t.empty() || t.size() > 2 || !std::all_of(t.begin(), t.end(), [](wchar_t c) { return iswdigit(c) != 0; })) return false;
+        h = _wtoi(t.c_str());
+    }
+    if (h < 0 || h > 23 || m < 0 || m > 59) return false;
+    Load();
+    Alarm a;
+    a.id = store::NewId();
+    a.h = h;
+    a.m = m;
+    a.label = label.substr(0, 80);
+    g_alarms.push_back(a);
+    std::sort(g_alarms.begin(), g_alarms.end(), [](const Alarm& x, const Alarm& y) { return x.h * 60 + x.m < y.h * 60 + y.m; });
+    Save();
+    Log(L"clock: alarm added for %02d:%02d", h, m);
+    return true;
+}
+
+void StartTimer(double seconds) {
     if (seconds <= 0) return;
     g_tTotal = g_tLeft = seconds;
     g_tEnd = NowSeconds() + seconds;
@@ -115,6 +180,9 @@ public:
     D2D1_RECT_F dayRc[7]{};
     std::vector<std::pair<D2D1_RECT_F, int>> presetHits;
     std::wstring sel;                 // the alarm being edited
+    float alarmScroll = 0;            // design px scrolled in the alarm list
+    float listBottom_ = 0;            // where the alarm list ends (layer px), from the last paint
+    bool revealSel = false;           // scroll the selected alarm into view at the next paint
     TextEdit fTime, fLabel, fMinutes;
     std::wstring loadedTime, loadedLabel;
 
@@ -127,22 +195,28 @@ public:
         tab = std::clamp(SettingI(L"clockTab", 0), 0, 3);
     }
     std::wstring windowTitle() const override { return T(L"Uhr", L"Clock"); }
-    bool animating() const override { return isOpen() && ((tab == 2 && g_swRun) || (tab == 3 && g_tRun)); }
+    bool toolbarControl(float px, float py) const override { return PtIn(tabSeg, px, py) || PtIn(addBtn, px, py); }
+    bool animating() const override { return isOpen() && !IsIconic(hwnd) && ((tab == 2 && g_swRun) || (tab == 3 && g_tRun)); }
     void tick() override { invalidate(); }
 
-    std::vector<int> cities() const { return wk::WorldClockCities(SettingS(L"clockCities", L"5,0,1,2")); }
+    std::vector<int> cities() const {
+        std::wstring s = SettingS(L"clockCities", L"5,0,1,2");
+        if (s == L"none") return {};   // every city removed (an empty list would mean the widget's defaults)
+        return wk::WorldClockCities(s);
+    }
     void setCities(const std::vector<int>& v) {
         std::wstring s;
         for (int c : v) s += (s.empty() ? L"" : L",") + std::to_wstring(c);
-        SetSettingS(L"clockCities", s);
+        SetSettingS(L"clockCities", s.empty() ? L"none" : s);
     }
     Alarm* cur() {
         for (auto& a : g_alarms) if (a.id == sel) return &a;
         return nullptr;
     }
-    void selectAlarm(const std::wstring& id) {
+    void selectAlarm(std::wstring id) {   // by value: commit() can sort the vector the id came from
         commit();
         sel = id;
+        revealSel = true;
         Alarm* a = cur();
         fTime.set(a ? Two(a->h) + L":" + Two(a->m) : L"");
         fLabel.set(a ? a->label : L"");
@@ -161,6 +235,7 @@ public:
             if ((swscanf_s(fTime.text.c_str(), L"%d:%d", &h, &m) == 2 || swscanf_s(fTime.text.c_str(), L"%d.%d", &h, &m) == 2) && h >= 0 && h < 24 && m >= 0 && m < 60) {
                 a->h = h; a->m = m; a->on = true; ch = true;
             }
+            fTime.set(Two(a->h) + L":" + Two(a->m));   // a time that does not parse shows the old one again
             loadedTime = fTime.text;
         }
         if (fLabel.text != loadedLabel) { a->label = fLabel.text.substr(0, 80); loadedLabel = fLabel.text; ch = true; }
@@ -169,7 +244,8 @@ public:
             Save();
         }
     }
-    void closed() override { commit(); focus(nullptr); }
+    void closed() override { commit(); focus(nullptr); sel.clear(); }
+    void deselect() { commit(); focus(nullptr); sel.clear(); invalidate(); }
 
     void drawToolbar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
         AppPal p = Pal();
@@ -259,11 +335,26 @@ public:
         Load();
         bool editing = cur() != nullptr;
         float listBottom = editing ? b.bottom - S(150) : b.bottom - S(10);
-        float y = b.top + S(8);
+        listBottom_ = listBottom;
+        float listH = (listBottom - (b.top + S(8))) / S(1);
+        float maxScroll = std::max(0.0f, (float)g_alarms.size() * 70 - listH);
+        if (revealSel) {
+            revealSel = false;
+            for (size_t i = 0; i < g_alarms.size(); ++i)
+                if (g_alarms[i].id == sel) {
+                    float top = i * 70.0f, bottom = top + 70;
+                    if (top < alarmScroll) alarmScroll = top;
+                    else if (bottom > alarmScroll + listH) alarmScroll = bottom - listH;
+                }
+        }
+        alarmScroll = std::clamp(alarmScroll, 0.0f, maxScroll);
+        dc->PushAxisAlignedClip(D2D1::RectF(b.left, b.top, b.right, listBottom), D2D1_ANTIALIAS_MODE_ALIASED);
+        float y = b.top + S(8) - S(alarmScroll);
         for (size_t i = 0; i < g_alarms.size(); ++i) {
             const Alarm& a = g_alarms[i];
             D2D1_RECT_F row = D2D1::RectF(b.left + S(20), y, b.right - S(20), y + S(66));
-            if (row.bottom > listBottom) break;
+            if (row.top > listBottom) break;
+            if (row.bottom < b.top) { y += S(70); continue; }
             if (a.id == sel) dc->FillRoundedRectangle(D2D1::RoundedRect(row, S(10), S(10)), Brush(dc, p.sel));
             else if (hot(row)) dc->FillRoundedRectangle(D2D1::RoundedRect(row, S(10), S(10)), Brush(dc, p.hover));
             D2D1_COLOR_F c = a.on ? p.text : p.sub;
@@ -277,6 +368,7 @@ public:
             dc->FillRectangle(D2D1::RectF(row.left + S(12), row.bottom + S(2), row.right - S(12), row.bottom + S(3)), Brush(dc, p.sep));
             y += S(70);
         }
+        dc->PopAxisAlignedClip();
         if (g_alarms.empty())
             DrawText(dc, T(L"Keine Wecker. Mit + einen hinzufügen.", L"No alarms. Add one with +."), Font(S(13), Weight::Regular, true), D2D1::RectF(b.left, b.top + S(120), b.right, b.top + S(140)), p.sub);
         // the selected alarm: time, label, days, delete
@@ -411,9 +503,14 @@ public:
         else drawTimer(dc, b);
     }
 
+    void wheel(float delta) override {
+        if (tab == 1) { alarmScroll -= delta * 40; invalidate(); }
+    }
+
     void setTab(int t) {
         commit();
         focus(nullptr);
+        sel.clear();
         tab = std::clamp(t, 0, 3);
         SetSettingI(L"clockTab", tab);
         invalidate();
@@ -475,10 +572,11 @@ public:
             return;
         }
         if (tab == 1) {
+            bool inList = py < listBottom_;
             for (auto& [r, i] : switchHits)
-                if (PtIn(r, px, py) && i < (int)g_alarms.size()) { g_alarms[i].on = !g_alarms[i].on; Save(); invalidate(); return; }
+                if (inList && PtIn(r, px, py) && i < (int)g_alarms.size()) { g_alarms[i].on = !g_alarms[i].on; Save(); invalidate(); return; }
             for (auto& [r, i] : alarmHits)
-                if (PtIn(r, px, py) && i < (int)g_alarms.size()) { selectAlarm(g_alarms[i].id); return; }
+                if (inList && PtIn(r, px, py) && i < (int)g_alarms.size()) { selectAlarm(g_alarms[i].id); return; }
             if (Alarm* a = cur()) {
                 for (int d = 0; d < 7; ++d)
                     if (PtIn(dayRc[d], px, py)) { a->days ^= 1 << d; Save(); invalidate(); return; }
@@ -493,9 +591,9 @@ public:
                 }
                 if (fTime.box.right > fTime.box.left && PtIn(fTime.box, px, py)) { focus(&fTime); return; }
                 if (fLabel.box.right > fLabel.box.left && PtIn(fLabel.box, px, py)) { focus(&fLabel); return; }
+                if (py >= listBottom_) { commit(); focus(nullptr); return; }   // inside the editor card
             }
-            commit();
-            focus(nullptr);
+            deselect();   // a click on the empty list closes the editor
             return;
         }
         if (tab == 2) {
@@ -516,7 +614,7 @@ public:
         }
         // timer
         for (auto& [r, secs] : presetHits)
-            if (PtIn(r, px, py)) { StartTimer(secs); invalidate(); return; }
+            if (PtIn(r, px, py)) { focus(nullptr); StartTimer(secs); invalidate(); return; }
         if (!g_tRun && g_tLeft <= 0) {
             if (fMinutes.box.right > fMinutes.box.left && PtIn(fMinutes.box, px, py)) { focus(&fMinutes); return; }
             if (PtIn(rightBtn, px, py)) startOwn();
@@ -524,7 +622,10 @@ public:
         }
         if (PtIn(leftBtn, px, py)) { g_tRun = false; g_tLeft = 0; invalidate(); return; }
         if (PtIn(rightBtn, px, py)) {
-            if (g_tRun) { g_tLeft = std::max(0.0, g_tEnd - NowSeconds()); g_tRun = false; }
+            if (g_tRun) {
+                double left = g_tEnd - NowSeconds();
+                if (left > 0.05) { g_tLeft = left; g_tRun = false; }   // already over: Tick() rings it
+            }
             else { g_tEnd = NowSeconds() + g_tLeft; g_tRun = true; }
             invalidate();
         }
@@ -536,7 +637,8 @@ public:
     }
 
     bool keyDown(UINT vk) override {
-        if (focused == &fMinutes && vk == VK_RETURN) { startOwn(); return true; }
+        if (focused == &fMinutes && vk == VK_RETURN) { if (!g_tRun && g_tLeft <= 0) startOwn(); return true; }
+        if (vk == VK_ESCAPE && tab == 1 && !sel.empty()) { deselect(); return true; }
         if ((focused == &fTime || focused == &fLabel) && vk == VK_RETURN) { commit(); focus(nullptr); invalidate(); return true; }
         if (!focused && tab == 2 && vk == VK_SPACE) {   // space starts and stops, as on the Mac
             double now = NowSeconds();
@@ -549,6 +651,17 @@ public:
         return false;
     }
 };
+
+
+// headless: what Windows answers for a point (HTCLIENT 1, HTCAPTION 2) and a click there, as a user does
+static int HitAndClick(AppWindow* w, const D2D1_RECT_F& r, bool click) {
+    float px = (r.left + r.right) / 2, py = (r.top + r.bottom) / 2;
+    POINT sp = {w->x + (LONG)px, w->y + (LONG)py};
+    bool handled = false;
+    LRESULT ht = w->onOtherMessage(WM_NCHITTEST, 0, MAKELPARAM(sp.x, sp.y), handled);
+    if (click && ht == HTCLIENT) { w->onMouseDown(px, py, 0); w->onMouseUp(px, py, 0); }
+    return (int)ht;
+}
 
 static ClockApp* g_app = nullptr;
 
@@ -564,6 +677,23 @@ bool IsOpen() { return g_app && g_app->isOpen(); }
 void Close() { if (g_app) g_app->closeApp(); }
 HWND Window() { return g_app ? g_app->hwnd : nullptr; }
 
+// local wall-clock minutes since 1601 (and back): the alarm check walks these
+static int64_t g_lastMinute = 0;
+static int64_t MinuteIndex(const SYSTEMTIME& st) {
+    SYSTEMTIME s = st;
+    s.wSecond = s.wMilliseconds = 0;
+    FILETIME ft{};
+    SystemTimeToFileTime(&s, &ft);
+    return (int64_t)((((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 600000000ULL);
+}
+static SYSTEMTIME FromMinuteIndex(int64_t idx) {
+    uint64_t v = (uint64_t)idx * 600000000ULL;
+    FILETIME ft{(DWORD)(v & 0xFFFFFFFF), (DWORD)(v >> 32)};
+    SYSTEMTIME st{};
+    FileTimeToSystemTime(&ft, &st);   // also fills wDayOfWeek
+    return st;
+}
+
 void Tick() {
     // the timer
     if (g_tRun && NowSeconds() >= g_tEnd) {
@@ -572,26 +702,34 @@ void Tick() {
         Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
         if (g_app && g_app->isOpen()) g_app->invalidate();
     }
-    // alarms: once per minute they match, each rings at most once that minute
-    Load();
-    if (g_alarms.empty()) return;
+    // alarms: every local minute since the last tick is checked once. A repeated hour (the clock
+    // going back for winter time) rings nothing twice; minutes skipped (summer time, a PC that
+    // slept) are caught up for at most 15 minutes, so a stale alarm does not ring hours late.
     SYSTEMTIME st;
     GetLocalTime(&st);
-    static std::wstring lastMinute;
-    std::wstring minuteKey = std::to_wstring(st.wYear) + Two(st.wMonth) + Two(st.wDay) + Two(st.wHour) + Two(st.wMinute);
-    if (minuteKey == lastMinute) return;
-    lastMinute = minuteKey;
-    int dayBit = 1 << ((st.wDayOfWeek + 6) % 7);   // Monday = bit 0
+    int64_t now = MinuteIndex(st);
+    if (g_lastMinute == 0 || now < g_lastMinute - 120) g_lastMinute = now - 1;   // start, or the clock was set back
+    if (now <= g_lastMinute) return;
+    int64_t from = std::max(g_lastMinute + 1, now - 14);
+    g_lastMinute = now;
+    Load();
+    if (g_alarms.empty()) return;
     bool changed = false;
-    std::vector<std::wstring> ring;
+    std::vector<std::pair<std::wstring, std::wstring>> ring;   // label, time
     for (auto& a : g_alarms) {
-        if (!a.on || a.h != st.wHour || a.m != st.wMinute) continue;
-        if (a.days != 0 && !(a.days & dayBit)) continue;
-        ring.push_back(a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label);
-        if (a.days == 0) { a.on = false; changed = true; }   // a one-time alarm turns itself off
+        if (!a.on) continue;
+        for (int64_t idx = from; idx <= now; ++idx) {
+            SYSTEMTIME m = FromMinuteIndex(idx);
+            if (a.h != m.wHour || a.m != m.wMinute) continue;
+            int dayBit = 1 << ((m.wDayOfWeek + 6) % 7);   // Monday = bit 0
+            if (a.days != 0 && !(a.days & dayBit)) continue;
+            ring.push_back({a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label, Two(a.h) + L":" + Two(a.m)});
+            if (a.days == 0) { a.on = false; changed = true; }   // a one-time alarm turns itself off
+            break;
+        }
     }
     if (changed) Save();
-    for (auto& r : ring) Ring(r, Two(st.wHour) + L":" + Two(st.wMinute));
+    for (auto& r : ring) Ring(r.first, r.second);
     if (!ring.empty() && g_app && g_app->isOpen()) g_app->invalidate();
 }
 
@@ -635,7 +773,43 @@ void TestCmd(const std::wstring& cmd) {
         for (double l : g_laps) sum += l;
         g_laps.push_back(g_swAcc + (g_swRun ? now - g_swStart : 0) - sum);
     } else if (op == L"timer") StartTimer(_wtof(rest.c_str()));
-    else if (op == L"ringcheck") Tick();
+    else if (op == L"clicktest") {   // the tab control and + through the real hit test, then clicks
+        int ht[5];
+        for (int i = 0; i < 4; ++i) {
+            D2D1_RECT_F seg = g_app->tabSeg;
+            float w4 = (seg.right - seg.left) / 4;
+            D2D1_RECT_F one = D2D1::RectF(seg.left + i * w4, seg.top, seg.left + (i + 1) * w4, seg.bottom);
+            ht[i] = HitAndClick(g_app, one, true);
+            if (g_app->tab != i) Log(L"clock clicktest: tab %d click left tab=%d", i, g_app->tab);
+        }
+        g_app->setTab(1);
+        size_t before = (Load(), g_alarms.size());
+        ht[4] = HitAndClick(g_app, g_app->addBtn, true);
+        Log(L"clock clicktest: hit %d %d %d %d add %d, tab now %d, alarms %d -> %d", ht[0], ht[1], ht[2], ht[3], ht[4], g_app->tab, (int)before, (int)g_alarms.size());
+    }
+    else if (op == L"ringcheck") { g_lastMinute = 0; Tick(); }   // as at start: this minute is checked again
+    else if (op == L"durtest") {   // the duration parser against a fixed table
+        struct C { const wchar_t* in; double want; };   // want < 0: must be refused
+        static const C cases[] = {{L"10", 600}, {L"10 min", 600}, {L"10min", 600}, {L"90 s", 90}, {L"90 Sekunden", 90}, {L"1,5 h", 5400},
+                                  {L"1.5 Std.", 5400}, {L"1:30", 90}, {L"1:00:00", 3600}, {L" 5 Minuten ", 300}, {L"2 hours", 7200},
+                                  {L"0", -1}, {L"", -1}, {L"abc", -1}, {L"5 km", -1}, {L"1:75", -1}, {L"25 h", -1}, {L"1..5", -1}, {L"1:30x", -1}};
+        int bad = 0;
+        for (auto& c : cases) {
+            double got = 0;
+            bool ok = ParseDuration(c.in, got);
+            if (c.want < 0 ? ok : (!ok || got != c.want)) { ++bad; Log(L"clock durtest: \"%s\" gave %d/%.0f", c.in, ok ? 1 : 0, got); }
+        }
+        int h, m;
+        const wchar_t* times[] = {L"7:30", L"07.05", L"7", L"24:00", L"7:60", L"7:3x"};
+        bool want[] = {true, true, true, false, false, false};
+        size_t before = (Load(), g_alarms.size());
+        for (int i = 0; i < 6; ++i)
+            if (AddAlarm(times[i], L"durtest", h, m) != want[i]) { ++bad; Log(L"clock durtest: alarm \"%s\" wrong", times[i]); }
+        g_alarms.erase(std::remove_if(g_alarms.begin(), g_alarms.end(), [](const Alarm& a) { return a.label == L"durtest"; }), g_alarms.end());
+        Save();
+        Log(L"clock durtest: %d of %d failed (alarms back to %d)", bad, (int)(std::size(cases) + 6), (int)g_alarms.size());
+        (void)before;
+    }
     else if (op == L"cities") SetSettingS(L"clockCities", rest);
     else if (op == L"close") { g_app->closeApp(); return; }
     g_app->invalidate();

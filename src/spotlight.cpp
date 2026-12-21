@@ -10,6 +10,7 @@
 #include "calendar.h"
 #include "textfield.h"
 #include "ai.h"
+#include "clock.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -346,7 +347,10 @@ public:
                 r.open = [calc] { CopyToClipboard(calc); };
                 results.push_back(r);
             }
-            // Actions (3.1): "Notiz: Milch kaufen" makes a note, "Erinnerung: Zahnarzt anrufen" a reminder
+            // Actions (3.1): "Notiz: Milch kaufen" makes a note, "Erinnerung: Zahnarzt anrufen" a reminder.
+            // Without the colon the text may just as well be a search ("note 8 manual"): those two
+            // actions then come last, above the web search, so Return still opens the top hit.
+            std::vector<Result> lateActions;
             {
                 std::wstring t = field.text;
                 while (!t.empty() && iswspace(t[0])) t.erase(0, 1);
@@ -361,12 +365,16 @@ public:
                     while (!rest.empty() && iswspace(rest.back())) rest.pop_back();
                     return rest;
                 };
+                bool colon = false;
                 auto first = [&](std::initializer_list<std::wstring> words) {
-                    for (auto& w : words) if (auto r = after(w); !r.empty()) return r;
+                    for (auto& w : words)
+                        if (auto r = after(w); !r.empty()) { colon = lt[ToLower(w).size()] == L':'; return r; }
                     return std::wstring();
                 };
                 std::wstring note = first({T(L"Notiz", L"Note"), L"notiz", L"note"});
+                bool noteColon = colon;
                 std::wstring rem = first({T(L"Erinnerung", L"Reminder"), L"erinnerung", L"reminder", T(L"Erinnere mich", L"Remind me"), L"erinnere mich", L"remind me"});
+                bool remColon = colon;
                 if (!note.empty()) {
                     Result r;
                     r.section = T(L"Aktionen", L"Actions");
@@ -374,7 +382,51 @@ public:
                     r.subtitle = T(L"Eingabetaste legt die Notiz an", L"Return creates the note");
                     r.icon = L"quasaros:notes";
                     r.open = [note] { std::wstring id = notes::Add(note); qapps::Open(L"notes", id); };
+                    (noteColon ? results : lateActions).push_back(r);
+                }
+                // "Timer 10 min", "Wecker 7:30"
+                std::wstring tm = first({L"timer", L"countdown"});
+                double secs = 0;
+                if (!tm.empty() && clock::ParseDuration(tm, secs)) {
+                    Result r;
+                    r.section = T(L"Aktionen", L"Actions");
+                    r.title = TF(L"Timer starten: %s", L"Start a timer: %s", clock::DurationText(secs));
+                    r.subtitle = T(L"Eingabetaste startet den Timer in der App Uhr", L"Return starts the timer in the Clock app");
+                    r.icon = L"quasaros:clock";
+                    r.open = [secs] {
+                        clock::StartTimer(secs);
+                        IslandNotify(T(L"Uhr", L"Clock"), T(L"Timer läuft", L"Timer started"), clock::DurationText(secs), L"");
+                    };
                     results.push_back(r);
+                }
+                std::wstring al = first({T(L"Wecker", L"Alarm"), L"wecker", L"alarm"});
+                if (!al.empty()) {
+                    std::wstring when = al, label;
+                    size_t sp = al.find_first_of(L" \t");
+                    if (sp != std::wstring::npos) { when = al.substr(0, sp); label = al.substr(sp + 1); }
+                    int h = -1, m = -1;
+                    bool ok = false;
+                    {
+                        wchar_t tail = 0;
+                        ok = (swscanf_s(when.c_str(), L"%d:%d%c", &h, &m, &tail, 1) == 2 || swscanf_s(when.c_str(), L"%d.%d%c", &h, &m, &tail, 1) == 2) &&
+                             h >= 0 && h < 24 && m >= 0 && m < 60;
+                    }
+                    if (ok) {
+                        wchar_t hm[8];
+                        swprintf_s(hm, L"%02d:%02d", h, m);
+                        std::wstring hmS = hm;
+                        Result r;
+                        r.section = T(L"Aktionen", L"Actions");
+                        r.title = TF(L"Wecker stellen: %s", L"Set an alarm: %s", hmS) + (label.empty() ? L"" : L" \u00B7 " + label);
+                        r.subtitle = T(L"Eingabetaste stellt einen einmaligen Wecker", L"Return sets a one-time alarm");
+                        r.icon = L"quasaros:clock";
+                        r.open = [when, label, hmS] {
+                            int hh, mm;
+                            if (clock::AddAlarm(when, label, hh, mm))
+                                IslandNotify(T(L"Uhr", L"Clock"), T(L"Wecker gestellt", L"Alarm set"), hmS + (label.empty() ? L"" : L" \u00B7 " + label), L"");
+                        };
+                        results.push_back(r);
+                    }
                 }
                 if (!rem.empty()) {
                     Result r;
@@ -383,7 +435,7 @@ public:
                     r.subtitle = T(L"Eingabetaste legt die Erinnerung an", L"Return creates the reminder");
                     r.icon = L"quasaros:reminders";
                     r.open = [rem] { reminders::Add(rem); IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), rem, L""); };
-                    results.push_back(r);
+                    (remColon ? results : lateActions).push_back(r);
                 }
             }
             std::wstring conv, from;
@@ -537,6 +589,7 @@ public:
                 }
                 apps::Open(u);
             };
+            for (auto& a : lateActions) results.push_back(a);
             results.push_back(w);
             // Keep sections together in a fixed order after the top hit.
             // Questions: "Ask Quasar" first (Tab asks Quasar for any text).

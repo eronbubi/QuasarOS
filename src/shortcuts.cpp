@@ -5,6 +5,7 @@
 // synced through the account.
 #include "appwin.h"
 #include "shortcuts.h"
+#include "clock.h"
 #include "qapps.h"
 #include "apps.h"
 #include "shell.h"
@@ -39,7 +40,7 @@ static std::vector<Shortcut> g_list;
 static bool g_loaded = false;
 static const uint32_t kColors[] = {0x0A84FF, 0xFF9F0A, 0x30D158, 0xBF5AF2, 0xFF375F, 0x5E5CE6};
 static const int kColorCount = 6;
-static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop"};
+static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop", L"timer"};
 // i18n-table: {de, en} pairs below are translated with T()
 static const wchar_t* kKindNames[][2] = {
     {L"App öffnen", L"Open App"},
@@ -53,8 +54,9 @@ static const wchar_t* kKindNames[][2] = {
     {L"Warten", L"Wait"},
     {L"Bildschirmfoto", L"Take Screenshot"},
     {L"Schreibtisch zeigen", L"Show Desktop"},
+    {L"Timer starten", L"Start Timer"},
 };
-static const int kKindCount = 11;
+static const int kKindCount = 12;
 // actions without a setting
 static bool NoArg(const std::wstring& k) { return k == L"standby" || k == L"lock" || k == L"screenshot" || k == L"desktop"; }
 static int KindIndex(const std::wstring& k) {
@@ -220,6 +222,10 @@ static void Exec(RunState& r, const Action& a) {
         fx::ToggleShowDesktop();
     } else if (k == L"notify") {
         Notify(r.name, a.arg);
+    } else if (k == L"timer") {
+        double secs = 0;
+        if (clock::ParseDuration(a.arg, secs)) clock::StartTimer(secs);
+        else Notify(r.name, TF(L"„%s“ ist keine Dauer (z. B. 10 min).", L"“%s” is not a duration (e.g. 10 min).", a.arg));
     }
 }
 
@@ -595,6 +601,7 @@ public:
                                     : a.kind == L"open" ? T(L"Pfad, z. B. C:\\Users\\…\\Dokumente", L"Path, e.g. C:\\Users\\…\\Documents")
                                     : a.kind == L"volume" ? T(L"0 bis 100", L"0 to 100")
                                     : a.kind == L"wait" ? T(L"Sekunden", L"Seconds")
+                                    : a.kind == L"timer" ? T(L"Dauer, z. B. 10 min", L"Duration, e.g. 10 min")
                                     : T(L"Text der Mitteilung", L"Notification text");
                     DrawField(dc, field, *fArgs[i], ph, 13);
                     if (a.kind == L"app" && !fArgs[i]->text.empty() && !fArgs[i]->focus) {
@@ -640,6 +647,7 @@ public:
         if (kind == L"dark") a.arg = L"1";
         if (kind == L"volume") a.arg = L"30";
         if (kind == L"wait") a.arg = L"5";
+        if (kind == L"timer") a.arg = L"10 min";
         s->actions.push_back(a);
         changed();
         rebuildArgs();
