@@ -915,7 +915,7 @@ public:
                 if (o.allDay && o.end <= d) continue;
                 if (shown >= maxRows - (total > maxRows ? 1 : 0)) break;
                 D2D1_RECT_F er = D2D1::RectF(cr.left + S(4), y, cr.right - S(4), y + S(18));
-                bool sel = o.key == selKey;
+                bool sel = o.key == selKey && !(dragMoving && o.key == dragKey);
                 if (o.allDay || sel) {
                     dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(4), S(4)), Brush(dc, sel ? Hex(o.color) : Hex(o.color, g.dark ? 0.35f : 0.22f)));
                     DrawText(dc, o.title, Font(S(11.5f), Weight::Medium), D2D1::RectF(er.left + S(6), er.top, er.right - S(4), er.bottom), sel ? Hex(0xFFFFFF) : p.text, true);
@@ -934,6 +934,19 @@ public:
             if (total > shown)
                 DrawText(dc, TF(L"%s weitere", L"%s more", std::to_wstring(total - shown)), Font(S(11)), D2D1::RectF(cr.left + S(8), y, cr.right, y + S(17)), p.sub, true);
         }
+        // the dragged event on its new day
+        if (dragMoving && !dragKey.empty())
+            if (Ev* e = FindEv(dragId))
+                for (auto& h : dayHits) {
+                    if (!h.key.empty() || !SameDay(h.day, dragNew)) continue;
+                    const D2D1_RECT_F& cr = h.r;
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cr.left + 1.5f, cr.top + 1.5f, cr.right - 1.5f, cr.bottom - 1.5f), S(3), S(3)), Brush(dc, Accent()), S(2));
+                    D2D1_RECT_F er = D2D1::RectF(cr.left + S(4), cr.top + S(26), cr.right - S(4), cr.top + S(44));
+                    Cal* c = FindCal(e->cal);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(4), S(4)), Brush(dc, Hex(c ? c->color : 0x0A84FF, 0.95f)));
+                    DrawText(dc, e->title, Font(S(11.5f), Weight::Medium), D2D1::RectF(er.left + S(6), er.top, er.right - S(4), er.bottom), Hex(0xFFFFFF), true);
+                    break;
+                }
     }
 
     void drawWeek(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, int days) {
@@ -1091,7 +1104,7 @@ public:
     }
     Ev* draggable(const std::wstring& key) const {
         Ev* e = FindEv(key.substr(0, key.find(L'@')));
-        if (!e || e->deleted || e->allDay || !e->rrule.empty() || e->end <= e->start) return nullptr;
+        if (!e || e->deleted || (e->allDay && view != 2) || !e->rrule.empty() || e->end <= e->start) return nullptr;   // all-day ones move in the month
         if (Cal* c = FindCal(e->cal); c && !c->url.empty()) return nullptr;   // subscribed calendars are read-only
         return e;
     }
@@ -1135,7 +1148,10 @@ public:
         if (!dragMoving && std::hypot(px - dragX, py - dragY) < S(4)) return;
         dragMoving = true;
         double t;
-        if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
+        if (view == 2) {   // month: another day, the same time of day
+            for (auto& h : dayHits)
+                if (h.key.empty() && PtIn(h.r, px, py)) { dragNew = DayStart(h.day) + (dragOrig - DayStart(dragOrig)); break; }
+        } else if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
             double d = DayStart(dragNew);
             double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
             double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, d + 86400);
@@ -1485,9 +1501,9 @@ public:
             if (PtIn(h.r, px, py)) {
                 selKey = h.key;
                 selDay = DayStart(h.day);
-                if (button == 0 && clicks < 2 && view != 2) {
-                    double t;
-                    if (Ev* e = draggable(h.key); e && pointerTime(px, py, t)) {   // opened on release, moved on drag
+                if (button == 0 && clicks < 2) {
+                    double t = 0;
+                    if (Ev* e = draggable(h.key); e && (view == 2 || pointerTime(px, py, t))) {   // opened on release, moved on drag
                         dragKey = h.key;
                         dragId = e->id;
                         dragGrab = t - e->start;
@@ -1680,6 +1696,29 @@ void TestCmd(const std::wstring& cmd) {
     std::wstring rest;
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"monthdragtest") {   // month view: drag the first own event one week down
+        g_app->openApp();
+        g_app->view = 2;
+        for (auto& h : g_app->occHits) {
+            Ev* e = g_app->draggable(h.key);
+            if (!e) continue;
+            const CalendarApp::Hit* from = nullptr;
+            for (auto& d : g_app->dayHits) if (d.key.empty() && PtIn(d.r, (h.r.left + h.r.right) / 2, (h.r.top + h.r.bottom) / 2)) from = &d;
+            if (!from) continue;
+            float cx = (h.r.left + h.r.right) / 2, cy = (h.r.top + h.r.bottom) / 2, rowH = from->r.bottom - from->r.top;
+            std::wstring id = e->id;
+            double before = e->start;
+            g_app->down(cx, cy, 0);
+            g_app->move(cx, cy + rowH / 2);
+            g_app->move(cx, cy + rowH);
+            g_app->up(cx, cy + rowH, 0);
+            Ev* after = FindEv(id);
+            Log(L"calendar monthdragtest: %s -> %s", store::LongDate(before, true).c_str(), after ? store::LongDate(after->start, true).c_str() : L"?");
+            return;
+        }
+        Log(L"calendar monthdragtest: no draggable event");
+        return;
+    }
     if (op == L"resizetest") {   // drag the first own event's bottom edge 1.5 hours down
         g_app->openApp();
         for (auto& h : g_app->occHits) {
