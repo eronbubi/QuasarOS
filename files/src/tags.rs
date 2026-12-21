@@ -3,13 +3,23 @@
 // (no streams, no new modified date). Renames and moves made in Dateien carry the tags along.
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
+use windows::core::w;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub const COUNT: usize = 7;
 /// red, orange, yellow, green, blue, purple, grey
 pub const COLORS: [u32; COUNT] = [0xFF3B30, 0xFF9500, 0xFFCC00, 0x34C759, 0x0A84FF, 0xAF52DE, 0x8E8E93];
 
+// Every Dateien window is its own process. Each keeps a copy of the file in memory, looks at
+// the file again at most every 0.7 s for reading, and re-reads it before every change under a
+// mutex shared by all processes, so two windows never undo each other's tags.
 struct Store {
-    map: HashMap<String, (String, u8)>, // lower-case path -> (path as written, bits)
+    map: HashMap<String, (String, u8)>, // key(path) -> (path as written, bits)
+    stamp: Option<(u64, SystemTime)>,   // size and time of the file as last read
+    checked: Option<Instant>,
+    broken: bool,                       // the file could not be read: never overwrite it
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -21,24 +31,96 @@ fn file() -> Option<std::path::PathBuf> {
     Some(crate::theme::quasar_settings_path()?.with_file_name("file-tags.txt"))
 }
 
-fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
-    let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    if g.is_none() {
-        let mut map = HashMap::new();
-        if let Some(text) = file().and_then(|p| std::fs::read_to_string(p).ok()) {
-            for line in text.lines() {
-                if let Some((bits, path)) = line.split_once(' ') {
-                    if let Ok(b) = bits.parse::<u8>() {
-                        if b != 0 && !path.is_empty() {
-                            map.insert(key(path), (path.to_string(), b & 0x7F));
-                        }
-                    }
+fn stamp() -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(file()?).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Ok(empty) when there is no file yet; Err when it exists but cannot be read.
+fn read_file() -> Result<HashMap<String, (String, u8)>, ()> {
+    let Some(p) = file() else { return Ok(HashMap::new()) };
+    let bytes = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(_) => return Err(()),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| ())?;
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        if let Some((bits, path)) = line.split_once(' ') {
+            if let Ok(b) = bits.parse::<u8>() {
+                if b & 0x7F != 0 && !path.is_empty() {
+                    map.insert(key(path), (path.to_string(), b & 0x7F));
                 }
             }
         }
-        *g = Some(Store { map });
     }
-    f(g.as_mut().unwrap())
+    Ok(map)
+}
+
+fn refresh(s: &mut Store, force: bool) {
+    if !force && s.checked.map(|t| t.elapsed() < Duration::from_millis(700)).unwrap_or(false) {
+        return;
+    }
+    s.checked = Some(Instant::now());
+    let now = stamp();
+    if !force && now == s.stamp && s.stamp.is_some() {
+        return;
+    }
+    match read_file() {
+        Ok(m) => {
+            s.map = m;
+            s.broken = false;
+            s.stamp = now;
+        }
+        Err(()) => s.broken = true, // keep what we have, and do not write over the file
+    }
+}
+
+fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
+    let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.get_or_insert_with(|| Store { map: HashMap::new(), stamp: None, checked: None, broken: false });
+    refresh(s, false);
+    f(s)
+}
+
+/// A change: under the shared mutex, from the file as it is now, then written back.
+fn change(f: impl FnOnce(&mut Store) -> bool) {
+    let lock = SharedLock::take();
+    let mut g = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.get_or_insert_with(|| Store { map: HashMap::new(), stamp: None, checked: None, broken: false });
+    refresh(s, true);
+    if s.broken || lock.is_none() {
+        return; // better no change than tags lost in someone else's file
+    }
+    if f(s) {
+        save(s);
+        s.stamp = stamp();
+    }
+}
+
+struct SharedLock(HANDLE);
+impl SharedLock {
+    fn take() -> Option<SharedLock> {
+        unsafe {
+            let h = CreateMutexW(None, false, w!("Local\\QuasarOS.FileTags")).ok()?;
+            let r = WaitForSingleObject(h, 3000);
+            if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
+                Some(SharedLock(h))
+            } else {
+                let _ = CloseHandle(h);
+                None
+            }
+        }
+    }
+}
+impl Drop for SharedLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 fn save(s: &Store) {
@@ -47,7 +129,9 @@ fn save(s: &Store) {
         lines.sort();
         let tmp = p.with_extension("txt.tmp");
         if std::fs::write(&tmp, lines.join("\n") + "\n").is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
+            if std::fs::rename(&tmp, &p).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }
@@ -65,7 +149,7 @@ pub fn set(paths: &[String], color: usize, on: bool) {
     if color >= COUNT {
         return;
     }
-    with(|s| {
+    change(|s| {
         for p in paths {
             let k = key(p);
             let bits = s.map.get(&k).map(|v| v.1).unwrap_or(0);
@@ -76,7 +160,7 @@ pub fn set(paths: &[String], color: usize, on: bool) {
                 s.map.insert(k, (p.trim_end_matches('\\').to_string(), nb));
             }
         }
-        save(s);
+        true
     });
 }
 
@@ -85,10 +169,10 @@ pub fn set(paths: &[String], color: usize, on: bool) {
 pub fn moved(old: &str, new: &str) {
     let ok = key(old);
     let prefix = format!("{}\\", ok);
-    with(|s| {
+    change(|s| {
         let hit: Vec<String> = s.map.keys().filter(|k| **k == ok || k.starts_with(&prefix)).cloned().collect();
         if hit.is_empty() {
-            return;
+            return false;
         }
         let new = new.trim_end_matches('\\');
         for k in hit {
@@ -99,21 +183,18 @@ pub fn moved(old: &str, new: &str) {
                 s.map.insert(key(&np), (np, b));
             }
         }
-        save(s);
+        true
     });
 }
 
 /// A copy (Dateien copied `from` to `to`) gets the same tags. Only the top item: copying a
 /// folder does not copy the tags of everything inside.
 pub fn copied(from: &str, to: &str) {
-    let bits = get(from);
-    if bits == 0 {
-        return;
-    }
-    with(|s| {
+    change(|s| {
+        let Some(bits) = s.map.get(&key(from)).map(|v| v.1) else { return false };
         let to = to.trim_end_matches('\\');
         s.map.insert(key(to), (to.to_string(), bits));
-        save(s);
+        true
     });
 }
 
@@ -125,12 +206,17 @@ pub fn tagged(color: usize) -> Vec<String> {
     with(|s| s.map.values().filter(|(_, b)| b & (1 << color) != 0).map(|(p, _)| p.clone()).collect())
 }
 
+/// The tests that use the tag store run one at a time (one store per process).
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn set_get_move_and_keys() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let a = r"C:\Users\x\Docs\Plan.txt".to_string();
         let dir = r"C:\Users\x\Docs".to_string();
         let inner = r"C:\Users\x\Docs\Sub\Bild.png".to_string();
@@ -158,6 +244,19 @@ mod tests {
         let mut blue = tagged(4);
         blue.sort();
         assert_eq!(blue, vec![r"D:\Archiv\Docs\Plan.txt".to_string()]);
-        let _ = std::fs::remove_file(file().unwrap());
+        // another Dateien window (another process) wrote the file meanwhile: nothing is lost
+        let f = file().unwrap();
+        let mut text = std::fs::read_to_string(&f).unwrap();
+        text.push_str("8 C:\\Other\\Fenster.txt\n");
+        std::fs::write(&f, text).unwrap();
+        set(&[r"C:\Mine.txt".to_string()], 1, true);
+        assert_eq!(get(r"C:\Other\Fenster.txt"), 8);
+        assert_eq!(get(r"C:\Mine.txt"), 2);
+        assert_eq!(get(r"D:\Archiv\Docs\Plan.txt"), 0b1_0000);
+        // a file that cannot be read is never overwritten
+        std::fs::write(&f, [0xFFu8, 0xFE, 0x00, 0x41]).unwrap();
+        set(&[r"C:\Neu.txt".to_string()], 3, true);
+        assert_eq!(std::fs::read(&f).unwrap(), vec![0xFFu8, 0xFE, 0x00, 0x41]);
+        let _ = std::fs::remove_file(f);
     }
 }

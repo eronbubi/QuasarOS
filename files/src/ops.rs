@@ -211,13 +211,17 @@ unsafe fn execute(h: SendHwnd, op: Op, silent: bool) -> &'static str {
         Op::Rename(..) => None,
     };
     let sink: Option<IFileOperationProgressSink> = label.map(|l| Progress::new(h, l));
-    // colour tags follow a rename or a move (only for what really arrived at the new place)
+    // colour tags follow a rename or a move (only for what really arrived at the new place).
+    // When the new name was taken before (a conflict: replace or keep both), the item may
+    // have ended up under another name: then its tags stay behind rather than land on the
+    // wrong file.
     let join = |dir: &str, name: &str| if dir.ends_with('\\') { format!("{dir}{name}") } else { format!("{dir}\\{name}") };
     let tag_moves: Vec<(String, String)> = match &op {
         Op::Rename(p, name) => fsys::parent(p).map(|d| vec![(p.clone(), join(&d, name))]).unwrap_or_default(),
         Op::Move(ps, dest) => ps.iter().map(|p| (p.clone(), join(dest, &fsys::leaf(p)))).collect(),
         _ => Vec::new(),
     };
+    let tag_moves: Vec<(String, String)> = tag_moves.into_iter().filter(|(_, to)| !fsys::exists(to)).collect();
     // a copy keeps the tags too (only for copies that did not exist before; renamed copies get none)
     let tag_copies: Vec<(String, String)> = match &op {
         Op::Copy(ps, dest) => ps.iter().filter(|p| crate::tags::get(p) != 0).map(|p| (p.clone(), join(dest, &fsys::leaf(p)))).filter(|(_, to)| !fsys::exists(to)).collect(),
@@ -762,6 +766,7 @@ mod tests {
     /// without dialogs; the tag store is a temp file under test).
     #[test]
     fn tags_follow_rename_move_and_copy() {
+        let _one = crate::tags::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let shell_runs = FindWindowW(w!("QuasarOSMain"), None).map(|h| !h.is_invalid()).unwrap_or(false);
             let dir = std::env::temp_dir().join(format!("dateien-test-tags-{}", std::process::id()));
@@ -792,6 +797,29 @@ mod tests {
             assert_eq!(crate::tags::get(&s(&b)), 0);
             assert_eq!(crate::tags::get(&s(&other.join("Plan 2.txt"))), 1 << 6);
             CoUninitialize();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A move into a folder where the name is taken leaves the tags where they were.
+    #[test]
+    fn tags_stay_when_the_new_name_was_taken() {
+        let _one = crate::tags::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let dir = std::env::temp_dir().join(format!("dateien-test-tags2-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let a = dir.join("a.txt");
+            let b = dir.join("b.txt");
+            std::fs::write(&a, b"a").unwrap();
+            std::fs::write(&b, b"b").unwrap();
+            let s = |p: &std::path::Path| p.to_string_lossy().to_string();
+            crate::tags::set(&[s(&a)], 5, true);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            // renaming a.txt to b.txt fails silently (the name is taken), nothing moves
+            let _ = execute(SendHwnd(0), Op::Rename(s(&a), "b.txt".into()), true);
+            assert_eq!(crate::tags::get(&s(&b)), 0, "b.txt never gets a.txt's tag");
+            CoUninitialize();
+            crate::tags::set(&[s(&a)], 5, false);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
