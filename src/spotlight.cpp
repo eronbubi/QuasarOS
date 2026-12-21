@@ -1,6 +1,7 @@
 // QuasarOS - Spotlight: search apps, files, settings, calculate, search the web.
 #include "shell.h"
 #include "units.h"
+#include "island.h"
 #include "clipboard.h"
 #include "qapps.h"
 #include "notes.h"
@@ -344,6 +345,46 @@ public:
                 r.glyph = 1;
                 r.open = [calc] { CopyToClipboard(calc); };
                 results.push_back(r);
+            }
+            // Actions (3.1): "Notiz: Milch kaufen" makes a note, "Erinnerung: Zahnarzt anrufen" a reminder
+            {
+                std::wstring t = field.text;
+                while (!t.empty() && iswspace(t[0])) t.erase(0, 1);
+                std::wstring lt = ToLower(t);
+                auto after = [&](const std::wstring& word) -> std::wstring {
+                    std::wstring w = ToLower(word);
+                    if (w.empty() || lt.rfind(w, 0) != 0 || lt.size() <= w.size()) return L"";
+                    wchar_t c = lt[w.size()];
+                    if (c != L':' && !iswspace(c)) return L"";
+                    std::wstring rest = t.substr(w.size() + 1);
+                    while (!rest.empty() && iswspace(rest[0])) rest.erase(0, 1);
+                    while (!rest.empty() && iswspace(rest.back())) rest.pop_back();
+                    return rest;
+                };
+                auto first = [&](std::initializer_list<std::wstring> words) {
+                    for (auto& w : words) if (auto r = after(w); !r.empty()) return r;
+                    return std::wstring();
+                };
+                std::wstring note = first({T(L"Notiz", L"Note"), L"notiz", L"note"});
+                std::wstring rem = first({T(L"Erinnerung", L"Reminder"), L"erinnerung", L"reminder", T(L"Erinnere mich", L"Remind me"), L"erinnere mich", L"remind me"});
+                if (!note.empty()) {
+                    Result r;
+                    r.section = T(L"Aktionen", L"Actions");
+                    r.title = TF(L"Neue Notiz: „%s“", L"New note: “%s”", note);
+                    r.subtitle = T(L"Eingabetaste legt die Notiz an", L"Return creates the note");
+                    r.icon = L"quasaros:notes";
+                    r.open = [note] { std::wstring id = notes::Add(note); qapps::Open(L"notes", id); };
+                    results.push_back(r);
+                }
+                if (!rem.empty()) {
+                    Result r;
+                    r.section = T(L"Aktionen", L"Actions");
+                    r.title = TF(L"Neue Erinnerung: „%s“", L"New reminder: “%s”", rem);
+                    r.subtitle = T(L"Eingabetaste legt die Erinnerung an", L"Return creates the reminder");
+                    r.icon = L"quasaros:reminders";
+                    r.open = [rem] { reminders::Add(rem); IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), rem, L""); };
+                    results.push_back(r);
+                }
             }
             std::wstring conv, from;
             if (units::TryQuery(field.text, conv, from)) {

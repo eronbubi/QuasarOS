@@ -757,6 +757,21 @@ public:
 static NotesApp* g_app = nullptr;
 static void AppReloaded() { if (g_app && g_app->isOpen()) g_app->reloaded(); }
 
+std::wstring Add(const std::wstring& text) {
+    Load();
+    if (g_app && g_app->isOpen()) g_app->commitEditor();   // what is being typed is saved first
+    Note n;
+    n.id = store::NewId();
+    n.folder = L"default";
+    n.created = n.modified = store::Now();
+    n.text = text;
+    g_notes.push_back(n);
+    Save();
+    if (g_app && g_app->isOpen()) { g_app->collect(); g_app->invalidate(); }
+    Log(L"notes: added a note from Spotlight");
+    return n.id;
+}
+
 void Open(const std::wstring& arg) {
     if (!g_app) g_app = new NotesApp();
     g_app->openApp();
