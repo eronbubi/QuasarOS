@@ -103,6 +103,8 @@ inline int Si(float v) { return (int)std::lround(v * g.scale); }
 // UI text: German and English are written at the call site, Russian, Chinese, Hindi and Arabic
 // come from the translation table in i18n_table.inc (looked up by the English text, English if missing).
 const wchar_t* Translate(const wchar_t* de, const wchar_t* en);
+// The text in every UI language (German, English and what the table has), for matching what a user typed.
+std::vector<std::wstring> AllTranslations(const wchar_t* de, const wchar_t* en);
 inline const wchar_t* T(const wchar_t* de, const wchar_t* en) {
     if (g.lang == Lang::de) return de;
     if (g.lang == Lang::en) return en;

@@ -65,8 +65,9 @@ std::wstring IdForName(const std::wstring& name) {
     std::wstring n = ToLower(name);
     while (!n.empty() && iswspace(n.back())) n.pop_back();
     while (!n.empty() && iswspace(n[0])) n.erase(0, 1);
-    for (auto& d : kApps)
-        if (n == ToLower(d.de) || n == ToLower(d.en) || n == ToLower(T(d.de, d.en))) return d.id;
+    for (auto& d : kApps)   // in any UI language: a shortcut keeps working after the language changes
+        for (auto& t : AllTranslations(d.de, d.en))
+            if (n == ToLower(t)) return d.id;
     return L"";
 }
 std::wstring NameOf(const std::wstring& id) {

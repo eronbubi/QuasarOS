@@ -57,6 +57,19 @@ int Index(Lang l) { return std::clamp((int)l, 0, kLangCount - 1); }
 
 } // namespace
 
+std::vector<std::wstring> AllTranslations(const wchar_t* de, const wchar_t* en) {
+    std::vector<std::wstring> v;
+    if (de) v.push_back(de);
+    if (en) v.push_back(en);
+    if (!en) return v;
+    const TrMaps& m = Maps();
+    const TrEntry* e = nullptr;
+    if (de) { auto it = m.byDe.find(std::wstring_view(de)); if (it != m.byDe.end()) e = it->second; }
+    if (!e) { auto it = m.byEn.find(std::wstring_view(en)); if (it != m.byEn.end()) e = it->second; }
+    if (e) for (const wchar_t* s : {e->ru, e->zh, e->hi, e->ar}) if (s && *s) v.push_back(s);
+    return v;
+}
+
 const wchar_t* Translate(const wchar_t* de, const wchar_t* en) {
     if (!en) return L"";
     const TrMaps& m = Maps();
