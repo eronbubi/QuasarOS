@@ -216,6 +216,74 @@ pub fn tagged(color: usize) -> Vec<String> {
     with(|s| s.map.values().filter(|(_, b)| b & (1 << color) != 0).map(|(p, _)| p.clone()).collect())
 }
 
+// ---- own names for the colours (file-tag-names.txt: "<index> <name>" per line) ----------
+static NAMES: Mutex<Option<(Option<(u64, SystemTime)>, Instant, [String; COUNT])>> = Mutex::new(None);
+
+fn names_file() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return Some(std::env::temp_dir().join(format!("quasar-tags-test-names-{}.txt", std::process::id())));
+    #[cfg(not(test))]
+    Some(crate::theme::quasar_settings_path()?.with_file_name("file-tag-names.txt"))
+}
+
+fn names_stamp() -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(names_file()?).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+fn read_names() -> [String; COUNT] {
+    let mut out: [String; COUNT] = Default::default();
+    if let Some(text) = names_file().and_then(|p| std::fs::read(p).ok()).and_then(|b| String::from_utf8(b).ok()) {
+        for line in text.lines() {
+            if let Some((i, n)) = line.split_once(' ') {
+                if let Ok(i) = i.parse::<usize>() {
+                    if i < COUNT {
+                        out[i] = n.trim().chars().take(40).collect();
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The name the user gave a colour, if any (re-read when the file changes, at most every 0.7 s).
+pub fn name(i: usize) -> Option<String> {
+    let mut g = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = match g.as_ref() {
+        Some((_, t, _)) => t.elapsed() < Duration::from_millis(700),
+        None => false,
+    };
+    if !fresh {
+        let st = names_stamp();
+        let same = matches!(g.as_ref(), Some((old, _, _)) if *old == st && st.is_some());
+        let names = if same { g.as_ref().map(|x| x.2.clone()).unwrap_or_default() } else { read_names() };
+        *g = Some((st, Instant::now(), names));
+    }
+    g.as_ref().and_then(|x| x.2.get(i).cloned()).filter(|n| !n.is_empty())
+}
+
+/// Gives a colour a name; an empty name goes back to the colour's own name.
+pub fn set_name(i: usize, new: &str) {
+    if i >= COUNT {
+        return;
+    }
+    let Some(p) = names_file() else { return };
+    let _lock = SharedLock::take();
+    let mut names = read_names();
+    names[i] = new.trim().replace(['\r', '\n'], " ").chars().take(40).collect();
+    let text: String = names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(k, n)| format!("{k} {n}\n")).collect();
+    if text.is_empty() {
+        let _ = std::fs::remove_file(&p);
+    } else {
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, text.as_bytes()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+    *NAMES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The tests that use the tag store run one at a time (one store per process).
 #[cfg(test)]
 pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -223,6 +291,20 @@ pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_names() {
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_name(2, "  Arbeit  ");
+        set_name(5, "Privat\nzwei");
+        assert_eq!(name(2).as_deref(), Some("Arbeit"));
+        assert_eq!(name(5).as_deref(), Some("Privat zwei"));
+        assert_eq!(name(0), None);
+        set_name(2, "");
+        assert_eq!(name(2), None);
+        set_name(5, "");
+        assert!(!names_file().unwrap().exists());
+    }
 
     #[test]
     fn set_get_move_and_keys() {

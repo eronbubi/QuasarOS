@@ -171,6 +171,7 @@ pub enum T {
     TagBlue,
     TagPurple,
     TagGrey,
+    RenameTag,
     NoTagged,
     Markup,
     CopyText,
@@ -298,6 +299,7 @@ fn row(t: T) -> [&'static str; 6] {
         TagBlue => ["Blue", "Blau", "Синий", "蓝色", "नीला", "أزرق"],
         TagPurple => ["Purple", "Lila", "Фиолетовый", "紫色", "बैंगनी", "بنفسجي"],
         TagGrey => ["Grey", "Grau", "Серый", "灰色", "धूसर", "رمادي"],
+        RenameTag => ["Rename Tag", "Tag umbenennen", "Переименовать тег", "重命名标签", "टैग का नाम बदलें", "إعادة تسمية الوسم"],
         NoTagged => ["Nothing has this tag yet. Right-click a file or folder and choose Tags.", "Noch nichts hat dieses Tag. Rechtsklick auf eine Datei oder einen Ordner und Tags wählen.", "С этим тегом пока ничего нет. Нажмите правой кнопкой на файл или папку и выберите «Теги».", "还没有项目带有此标签。右键点按文件或文件夹并选择“标签”。", "इस टैग वाला अभी कुछ नहीं है। किसी फ़ाइल या फ़ोल्डर पर राइट-क्लिक करके टैग चुनें।", "لا يوجد شيء بهذا الوسم بعد. انقر بزر الماوس الأيمن على ملف أو مجلد واختر الوسوم."],
     }
 }

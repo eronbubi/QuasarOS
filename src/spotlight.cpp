@@ -106,7 +106,36 @@ static bool TryCalc(const std::wstring& q, std::wstring& out) {
 static const wchar_t* kTagNames[7][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"},
                                          {L"Blau", L"Blue"}, {L"Lila", L"Purple"}, {L"Grau", L"Grey"}};
 
-// The colour a query names ("rot", "#red", "tag blau"), or -1.
+// Own names the user gave the colours in Dateien (file-tag-names.txt: "<index> <name>" per line).
+static std::wstring OwnTagName(int color) {
+    std::string bytes;
+    HANDLE f = CreateFileW((g.dataDir + L"\\file-tag-names.txt").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return L"";
+    char buf[4096];
+    DWORD got = 0;
+    if (ReadFile(f, buf, sizeof(buf), &got, nullptr)) bytes.assign(buf, got);
+    CloseHandle(f);
+    std::wstring text = Utf8ToWide(bytes);
+    size_t a = 0;
+    while (a < text.size()) {
+        size_t b = text.find(L'\n', a);
+        std::wstring line = text.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a);
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        size_t sp = line.find(L' ');
+        if (sp != std::wstring::npos && _wtoi(line.substr(0, sp).c_str()) == color && sp > 0 && iswdigit(line[0])) return line.substr(sp + 1);
+        if (b == std::wstring::npos) break;
+        a = b + 1;
+    }
+    return L"";
+}
+
+static std::wstring TagLabel(int color) {
+    std::wstring own = OwnTagName(color);
+    return own.empty() ? std::wstring(T(kTagNames[color][0], kTagNames[color][1])) : own;
+}
+
+// The colour a query names ("rot", "#red", "tag blau", or the colour's own name), or -1.
 static int TagColorOf(std::wstring q) {
     if (!q.empty() && q[0] == L'#') q.erase(0, 1);
     if (q.rfind(L"tag ", 0) == 0) q.erase(0, 4);
@@ -115,6 +144,10 @@ static int TagColorOf(std::wstring q) {
         if (q == ToLower(T(kTagNames[i][0], kTagNames[i][1])) || q == ToLower(kTagNames[i][0]) || q == ToLower(kTagNames[i][1]) ||
             (i == 6 && q == L"gray"))
             return i;
+    for (int i = 0; i < 7; ++i) {
+        std::wstring own = OwnTagName(i);
+        if (!own.empty() && q == ToLower(own)) return i;
+    }
     return -1;
 }
 
@@ -612,7 +645,7 @@ public:
             if (int tc = TagColorOf(q); tc >= 0) {
                 for (auto& path : TaggedFiles(tc, 6)) {
                     Result r;
-                    r.section = std::wstring(T(L"Tags", L"Tags")) + L" \u00B7 " + T(kTagNames[tc][0], kTagNames[tc][1]);
+                    r.section = std::wstring(T(L"Tags", L"Tags")) + L" \u00B7 " + TagLabel(tc);
                     r.title = PathFindFileNameW(path.c_str());
                     r.subtitle = path.substr(0, path.find_last_of(L'\\'));
                     r.icon = path;

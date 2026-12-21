@@ -241,6 +241,7 @@ pub struct App {
     search: TextEdit,
     rename: TextEdit,
     rename_path: String,
+    rename_tag: Option<usize>, // a colour tag renamed in the sidebar (rename_path is then empty)
     caret_on: bool,
     icons: IconCache,
     types: HashMap<String, String>,
@@ -372,6 +373,7 @@ impl App {
             search: TextEdit::default(),
             rename: TextEdit::default(),
             rename_path: String::new(),
+            rename_tag: None,
             caret_on: true,
             icons: IconCache::new(hwnd),
             types: HashMap::new(),
@@ -466,8 +468,8 @@ impl App {
         }
         v.push(Side { label: tr(T::Trash).into(), kind: SideKind::Trash });
         v.push(Side { label: tr(T::Tags).into(), kind: SideKind::Header });
-        for (i, t) in TAG_NAMES.iter().enumerate() {
-            v.push(Side { label: tr(*t).into(), kind: SideKind::Tag(i) });
+        for i in 0..TAG_NAMES.len() {
+            v.push(Side { label: tag_name(i), kind: SideKind::Tag(i) });
         }
         self.side = v;
     }
@@ -1510,6 +1512,15 @@ impl App {
                 }
                 SideKind::Header => {}
             }
+            if let (SideKind::Tag(k), true) = (&sd.kind, self.focus == Focus::Rename) {
+                if self.rename_tag == Some(*k) {
+                    let er = ltrb(r.left + s(30.0), r.top + s(2.0), r.right - s(4.0), r.bottom - s(2.0));
+                    g.fill_rr(er, s(3.0), t.bg);
+                    g.stroke_rr(er, s(3.0), t.accent, s(2.0));
+                    edit_draw(g, &self.rename, ltrb(er.left + s(3.0), er.top, er.right - s(3.0), er.bottom), s(13.0), t, self.caret_on);
+                    continue;
+                }
+            }
             g.text(&sd.label, ltrb(r.left + s(34.0), r.top, r.right - s(4.0), r.bottom), s(13.0), Weight::Regular, t.text, Align::Left);
         }
         // overlay scroll bar while the sidebar scrolls
@@ -2047,7 +2058,7 @@ impl App {
         self.press_path = None;
         let ctrl = down(VK_CONTROL);
         let shift = down(VK_SHIFT);
-        if self.focus == Focus::Rename && !matches!(h, Hot::Row(_)) {
+        if self.focus == Focus::Rename && (self.rename_tag.is_some() || !matches!(h, Hot::Row(_))) {
             self.commit_rename();
         }
         match h {
@@ -2294,7 +2305,10 @@ impl App {
                 vec![MItem::new(tr(T::Open), 60), MItem::new(tr(T::OpenNewWindow), 61), MItem::sep(), MItem::new(tr(T::GetInfo), 62)]
             }
             Hot::Side(i) => {
-                if self.side_target(i).is_some() {
+                if let Some(SideKind::Tag(_)) = self.side.get(i).map(|x| &x.kind) {
+                    self.pc_sel = None;
+                    vec![MItem::new(tr(T::Open), 70), MItem::new(tr(T::OpenNewWindow), 71), MItem::sep(), MItem::new(tr(T::RenameTag), 73)]
+                } else if self.side_target(i).is_some() {
                     self.pc_sel = None;
                     vec![MItem::new(tr(T::Open), 70), MItem::new(tr(T::OpenNewWindow), 71), MItem::new(tr(T::GetInfo), 72)]
                 } else {
@@ -2352,9 +2366,9 @@ impl App {
         m.push(MItem::sep());
         // colour tags: checked when every selected item has the colour
         let mut sub = Vec::new();
-        for (k, t) in TAG_NAMES.iter().enumerate() {
+        for k in 0..TAG_NAMES.len() {
             let all = !paths.is_empty() && paths.iter().all(|p| tags::get(p) & (1 << k) != 0);
-            let mut it = MItem::new(tr(*t), 300 + k as u32);
+            let mut it = MItem::new(&tag_name(k), 300 + k as u32);
             it.checked = all;
             it.dot = Some(tags::COLORS[k]);
             sub.push(it);
@@ -2603,6 +2617,11 @@ impl App {
                     }
                 }
             }
+            73 => {
+                if let Some(i) = self.side_menu_target {
+                    self.start_tag_rename(i);
+                }
+            }
             70..=72 => {
                 let target = self.side_menu_target.and_then(|i| self.side_target(i));
                 match (id, target) {
@@ -2649,6 +2668,7 @@ impl App {
         }
         let paths = vec![items[0].path.clone()];
         let name = fsys::leaf(&paths[0]);
+        self.rename_tag = None;
         self.rename = TextEdit::new(&name);
         if items[0].dir {
             self.rename.select_all();
@@ -2662,11 +2682,34 @@ impl App {
         self.set_focus(Focus::Rename);
     }
 
+    /// Renaming a colour tag in the sidebar (Finder: right-click a tag, Rename).
+    fn start_tag_rename(&mut self, side_index: usize) {
+        let Some(SideKind::Tag(k)) = self.side.get(side_index).map(|x| x.kind.clone()) else { return };
+        self.kill_slow_click();
+        self.rename = TextEdit::new(&tag_name(k));
+        self.rename.select_all();
+        self.rename_path.clear();
+        self.rename_tag = Some(k);
+        self.set_focus(Focus::Rename);
+    }
+
     fn commit_rename(&mut self) {
         if self.focus != Focus::Rename {
             return;
         }
         self.set_focus(Focus::Content);
+        if let Some(k) = self.rename_tag.take() {
+            let new = self.rename.string().trim().to_string();
+            // the colour's own name (in any UI language) means "no own name"
+            let own = TAG_NAMES.get(k).map(|t| tr(*t).to_string()).unwrap_or_default();
+            tags::set_name(k, if new == own { "" } else { &new });
+            self.build_side();
+            if matches!(self.loc, Loc::Tag(t) if t as usize == k) {
+                self.go(Loc::Tag(k as u8), false);
+            }
+            self.inv();
+            return;
+        }
         let new = self.rename.string().trim().to_string();
         let old = fsys::leaf(&self.rename_path);
         if new.is_empty() || new == old || new.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
@@ -3686,6 +3729,17 @@ impl App {
                 }
             }
             "ql" => self.ql_open(),
+            "tagrename" => {
+                let k: usize = arg.parse().unwrap_or(0);
+                if let Some(i) = self.side.iter().position(|x| matches!(x.kind, SideKind::Tag(t) if t == k)) {
+                    self.start_tag_rename(i);
+                }
+            }
+            "settext" => {
+                if self.focus == Focus::Rename {
+                    self.rename = TextEdit::new(arg);
+                }
+            }
             "summarize" => {
                 if let Some(q) = self.ql.as_mut() {
                     q.summarize();
@@ -3812,7 +3866,7 @@ impl App {
 const TAG_NAMES: [T; tags::COUNT] = [T::TagRed, T::TagOrange, T::TagYellow, T::TagGreen, T::TagBlue, T::TagPurple, T::TagGrey];
 
 fn tag_name(i: usize) -> String {
-    TAG_NAMES.get(i).map(|t| tr(*t).to_string()).unwrap_or_default()
+    tags::name(i).unwrap_or_else(|| TAG_NAMES.get(i).map(|t| tr(*t).to_string()).unwrap_or_default())
 }
 
 /// Small overlapping dots, one per colour, starting at x (centre of the first dot).
