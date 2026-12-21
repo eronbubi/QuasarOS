@@ -576,9 +576,11 @@ public:
                     long long mins = (d + (d >= 0 ? 30 : -30)) / 60;
                     wchar_t hm[8], diff[32];
                     swprintf_s(hm, L"%02d:%02d", there.wHour, there.wMinute);
+                    long long am = mins < 0 ? -mins : mins;   // the sign apart: -0:30 has no negative hours
+                    wchar_t sign = mins < 0 ? L'-' : L'+';
                     if (mins == 0) diff[0] = 0;
-                    else if (mins % 60 == 0) swprintf_s(diff, L"%+lld Std.", mins / 60);
-                    else swprintf_s(diff, L"%+lld:%02lld Std.", mins / 60, (mins < 0 ? -mins : mins) % 60);
+                    else if (am % 60 == 0) swprintf_s(diff, L"%c%lld Std.", sign, am / 60);
+                    else swprintf_s(diff, L"%c%lld:%02lld Std.", sign, am / 60, am % 60);
                     std::wstring diffS = diff;
                     if (g.lang == Lang::en) for (size_t k = diffS.find(L" Std."); k != std::wstring::npos; k = std::wstring::npos) diffS.replace(k, 5, L" h");
                     double dayKey = store::Now() + (double)d;

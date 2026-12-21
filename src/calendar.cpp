@@ -182,7 +182,9 @@ bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, do
             int a = 0, b = 0, c = 0;
             wchar_t tail = 0;
             size_t yd = t.size() - t.rfind(L'.') - 1;   // digits of the year: 2 or 4 (not "3.12.1", a version)
-            if (swscanf_s(t.c_str(), L"%d.%d.%d%c", &a, &b, &c, &tail, 1) == 3 && ((yd == 4 && c >= 2000 && c < 2100) || (yd == 2 && c >= 0 && c < 100))) {
+            int nowYy = Lt(now).wYear % 100;           // "24.12.26" yes, "3.12.10" (a version) no
+            if (swscanf_s(t.c_str(), L"%d.%d.%d%c", &a, &b, &c, &tail, 1) == 3 &&
+                ((yd == 4 && c >= 2000 && c < 2100) || (yd == 2 && c >= nowYy - 1 && c <= nowYy + 5))) {
                 dd = a; mm = b; yy = c < 100 ? 2000 + c : c;   // 24.12.26 or 24.12.2026
             }
             else if (t.size() >= 4 && t.back() == L'.' && swscanf_s(t.c_str(), L"%d.%d.%c", &a, &b, &tail, 1) == 2) { dd = a; mm = b; }
@@ -214,9 +216,10 @@ bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, do
                 if (nx == L"am" && j + 1 < tok.size()) {
                     std::wstring after = ToLower(tok[j + 1]);
                     while (!after.empty() && (after.back() == L',' || after.back() == L';')) after.pop_back();
-                    bool dayWord = after == L"heute" || after == L"today" || after == L"morgen" || after == L"tomorrow" || after == L"übermorgen" ||
-                                   after == uiToday || after == uiTomorrow || (!after.empty() && iswdigit(after[0]) && after.find(L'.') != std::wstring::npos);
-                    for (int w = 0; w < 7; ++w) dayWord = dayWord || after == wdDe[w] || after == wdEn[w];
+                    // German "am Freitag": only German day words and dates ("9 am tomorrow" stays English)
+                    bool dayWord = after == L"heute" || after == L"morgen" || after == L"übermorgen" ||
+                                   (!after.empty() && iswdigit(after[0]) && after.find(L'.') != std::wstring::npos);
+                    for (int w = 0; w < 7; ++w) dayWord = dayWord || after == wdDe[w];
                     if (dayWord) return false;
                 }
                 isPm = nx == L"pm";
@@ -713,14 +716,14 @@ public:
     CalendarApp() {
         key = L"quasaros.calendar";
         contentW = 1000; contentH = 660; sidebarW = 220;
-        for (TextEdit* t : {&fTitle, &fLoc, &fDate, &fStart, &fEnd, &fNotes, &sUrl, &sName}) t->multiline = false;
+        for (TextEdit* t : {&fTitle, &fLoc, &fDate, &fStart, &fEnd, &fNotes, &sUrl, &sName, &fQuick}) t->multiline = false;
         shownDay = DayStart(store::Now());
         selDay = shownDay;
     }
     std::wstring windowTitle() const override { return T(L"Kalender", L"Calendar"); }
 
     void opened() override { Load(); for (auto& c : g_cals) if (!c.url.empty() && !c.deleted && store::Now() - c.fetched > 10 * 60) Fetch(c.id); }
-    void closed() override { editing = false; subscribing = false; }
+    void closed() override { editing = false; subscribing = false; quick = false; if (!dragKey.empty()) endDrag(false); }
 
     double rangeStart() const { return view == 0 ? shownDay : view == 1 ? WeekStart(shownDay) : WeekStart(MonthStart(shownDay)); }
     double rangeEnd() const { return view == 0 ? AddDays(shownDay, 1) : view == 1 ? AddDays(WeekStart(shownDay), 7) : AddDays(WeekStart(MonthStart(shownDay)), 42); }
@@ -1090,6 +1093,7 @@ public:
     // Only one-off timed events of own calendars move; a click without moving opens the event.
     std::wstring dragKey, dragId;
     double dragGrab = 0, dragDur = 0, dragNew = 0, dragOrig = 0;   // grab: seconds from the event's start to the pointer
+    double dragGrabDay = 0;                                         // month: the day of the chip that was grabbed
     float dragX = 0, dragY = 0;
     bool dragMoving = false, dragResize = false;   // resize: the bottom edge sets the end
     bool onBottomEdge(const D2D1_RECT_F& r, float px, float py) const {
@@ -1105,6 +1109,7 @@ public:
     Ev* draggable(const std::wstring& key) const {
         Ev* e = FindEv(key.substr(0, key.find(L'@')));
         if (!e || e->deleted || (e->allDay && view != 2) || !e->rrule.empty() || e->end <= e->start) return nullptr;   // all-day ones move in the month
+        if (view != 2 && e->end > AddDays(DayStart(e->start), 1)) return nullptr;   // past midnight: only in the month view
         if (Cal* c = FindCal(e->cal); c && !c->url.empty()) return nullptr;   // subscribed calendars are read-only
         return e;
     }
@@ -1134,8 +1139,10 @@ public:
         if (!moved) { if (apply) openOcc(key); return; }
         Ev* e = FindEv(id);
         if (!apply || !e || (dragNew == e->start && dragNew + dragDur == e->end)) { invalidate(); return; }
+        double newEnd = dragNew + dragDur;
+        if (e->allDay) newEnd = AddDays(dragNew, (int)std::lround((e->end - e->start) / 86400.0));   // whole days, also across a clock change
         e->start = dragNew;
-        e->end = dragNew + dragDur;
+        e->end = newEnd;
         e->modified = store::Now();
         Save();
         selKey = e->id + L"@" + std::to_wstring((long long)e->start);
@@ -1145,26 +1152,32 @@ public:
     }
     void move(float px, float py) override {
         if (dragKey.empty()) return;
+        if (!g.headless && GetCapture() != hwnd) { endDrag(false); return; }   // Alt+Tab, lock screen: the drag is over
         if (!dragMoving && std::hypot(px - dragX, py - dragY) < S(4)) return;
         dragMoving = true;
         double t;
-        if (view == 2) {   // month: another day, the same time of day
+        if (view == 2) {   // month: moved by as many days as the pointer moved (the grabbed chip may be a later day), same local time
             for (auto& h : dayHits)
-                if (h.key.empty() && PtIn(h.r, px, py)) { dragNew = DayStart(h.day) + (dragOrig - DayStart(dragOrig)); break; }
+                if (h.key.empty() && PtIn(h.r, px, py)) {
+                    int days = (int)std::lround((DayStart(h.day) - dragGrabDay) / 86400.0);   // whole days, also across a clock change
+                    dragNew = AddDays(dragOrig, days);
+                    break;
+                }
         } else if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
             double d = DayStart(dragNew);
             double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
-            double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, d + 86400);
+            double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, AddDays(d, 1));
             dragDur = end - dragNew;
         } else if (pointerTime(px, py, t)) {
             double ns = Snap15(t - dragGrab);
             double d = DayStart(ns);
-            dragNew = std::clamp(ns, d, d + 86400 - std::min(dragDur, 86400.0 - 900));   // stays on its day
+            double dayEnd = AddDays(d, 1);   // 23 or 25 hours on a clock change
+            dragNew = std::clamp(ns, d, std::max(d, dayEnd - dragDur));   // stays on its day
         }
         invalidate();
     }
     void up(float px, float py, int button) override {
-        if (!dragKey.empty()) endDrag(true);
+        if (!dragKey.empty() && button == 0) endDrag(true);
     }
 
     // ---- editing ----
@@ -1460,6 +1473,7 @@ public:
     }
 
     void down(float px, float py, int button) override {
+        if (!dragKey.empty()) endDrag(false);   // a second button during a drag cancels it
         if (quick) {   // a click outside the card closes it, like a popover
             if (PtIn(quickRc, px, py)) { focus(&fQuick); return; }
             quick = false;
@@ -1513,6 +1527,10 @@ public:
                         dragY = py;
                         dragMoving = false;
                         dragResize = onBottomEdge(h.r, px, py);
+                        dragGrabDay = DayStart(h.day);
+                        if (view == 2)
+                            for (auto& d : dayHits)
+                                if (d.key.empty() && PtIn(d.r, px, py)) dragGrabDay = DayStart(d.day);   // the chip's own day
                         if (!g.headless) SetCapture(hwnd);
                         return;
                     }
@@ -1699,9 +1717,13 @@ void TestCmd(const std::wstring& cmd) {
     if (op == L"monthdragtest") {   // month view: drag the first own event one week down
         g_app->openApp();
         g_app->view = 2;
-        for (auto& h : g_app->occHits) {
+        // "last": the last chip of a multi-day event (its later day is grabbed)
+        std::vector<CalendarApp::Hit> hits = g_app->occHits;
+        if (rest == L"last") std::reverse(hits.begin(), hits.end());
+        for (auto& h : hits) {
             Ev* e = g_app->draggable(h.key);
             if (!e) continue;
+            if (rest == L"last" && e->end - e->start < 2 * 86400) continue;
             const CalendarApp::Hit* from = nullptr;
             for (auto& d : g_app->dayHits) if (d.key.empty() && PtIn(d.r, (h.r.left + h.r.right) / 2, (h.r.top + h.r.bottom) / 2)) from = &d;
             if (!from) continue;
@@ -1713,7 +1735,8 @@ void TestCmd(const std::wstring& cmd) {
             g_app->move(cx, cy + rowH);
             g_app->up(cx, cy + rowH, 0);
             Ev* after = FindEv(id);
-            Log(L"calendar monthdragtest: %s -> %s", store::LongDate(before, true).c_str(), after ? store::LongDate(after->start, true).c_str() : L"?");
+            Log(L"calendar monthdragtest: %s -> %s, ends %s", store::LongDate(before, true).c_str(), after ? store::LongDate(after->start, true).c_str() : L"?",
+                after ? store::LongDate(after->end, true).c_str() : L"?");
             return;
         }
         Log(L"calendar monthdragtest: no draggable event");
@@ -1799,6 +1822,9 @@ void TestCmd(const std::wstring& cmd) {
             {L"Meeting 14:00 am Freitag", L"Meeting", 2026, 12, 25, 14, 0},
             {L"12:00 am Montag Essen", L"Essen", 2026, 12, 28, 12, 0},
             {L"Update 3.12.1 morgen", L"Update 3.12.1", 2026, 12, 22, -1, 0},
+            {L"Release 3.12.10 morgen", L"Release 3.12.10", 2026, 12, 22, -1, 0},
+            {L"Dentist 9 am tomorrow", L"Dentist", 2026, 12, 22, 9, 0},
+            {L"Call 12:30 am Monday", L"Call", 2026, 12, 28, 0, 30},
             {L"14:00 pm Test", L"pm Test", 2026, 12, 21, 14, 0},
         };
         int bad = 0;

@@ -1,6 +1,7 @@
 // QuasarOS - Clock (3.1): world clock, alarms, stopwatch and timer, like the Clock app on the Mac.
 // Alarms are kept in data\clock-alarms.txt (this PC only, not synced). Alarms and the timer ring
 // from Tick() even while the window is closed: a notification in the Dynamic Island and a sound.
+#include <set>
 #include "appwin.h"
 #include "clock.h"
 #include "qapps.h"
@@ -103,17 +104,22 @@ static std::wstring SoundFile(int sound) {
 }
 
 // Snoozed alarms (in memory only): a click on an alarm's notification rings it again in 9 minutes.
-struct Snooze { double at; std::wstring title; int sound; };
+// One snooze per ring (the notification stays clickable in the history); a deleted alarm's snoozes are dropped.
+struct Snooze { double at; std::wstring title; int sound; std::wstring alarmId; };
 static std::vector<Snooze> g_snoozes;
 static const int kSnoozeMin = 9;
+static int g_ringCount = 0;
+static std::set<int> g_snoozedRings;
 
-static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1, bool alarm = false) {
+static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1, const std::wstring& alarmId = L"") {
     Log(L"clock: ring %s", title.c_str());
-    if (alarm) {
+    if (!alarmId.empty()) {
+        int ringId = ++g_ringCount;
         IslandNotify(T(L"Uhr", L"Clock"), title, text + L" \u00B7 " + T(L"Klicken: 9 Min. schlummern", L"Click to snooze 9 min"), L"quasaros:clock",
-                     [title, sound] {
+                     [title, sound, alarmId, ringId] {
+                         if (!g_snoozedRings.insert(ringId).second) { Open(L"alarm"); return; }   // snoozed already
                          double at = NowSeconds() + kSnoozeMin * 60;
-                         g_snoozes.push_back({at, title, sound});
+                         g_snoozes.push_back({at, title, sound, alarmId});
                          SYSTEMTIME st;
                          GetLocalTime(&st);
                          int m = st.wHour * 60 + st.wMinute + kSnoozeMin;
@@ -892,7 +898,9 @@ void Tick() {
         }
         SYSTEMTIME st;
         GetLocalTime(&st);
-        for (auto& d : due) Ring(d.title, Two(st.wHour) + L":" + Two(st.wMinute), d.sound, true);
+        for (auto& d : due)
+            if (std::any_of(g_alarms.begin(), g_alarms.end(), [&](const Alarm& a) { return a.id == d.alarmId; }))   // not deleted meanwhile
+                Ring(d.title, Two(st.wHour) + L":" + Two(st.wMinute), d.sound, d.alarmId);
     }
     // alarms: every local minute since the last tick is checked once. A repeated hour (the clock
     // going back for winter time) rings nothing twice; minutes skipped (summer time, a PC that
@@ -907,7 +915,7 @@ void Tick() {
     Load();
     if (g_alarms.empty()) return;
     bool changed = false;
-    struct RingItem { std::wstring label, time; int sound; };
+    struct RingItem { std::wstring label, time; int sound; std::wstring id; };
     std::vector<RingItem> ring;
     for (auto& a : g_alarms) {
         if (!a.on) continue;
@@ -916,13 +924,13 @@ void Tick() {
             if (a.h != m.wHour || a.m != m.wMinute) continue;
             int dayBit = 1 << ((m.wDayOfWeek + 6) % 7);   // Monday = bit 0
             if (a.days != 0 && !(a.days & dayBit)) continue;
-            ring.push_back({a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label, Two(a.h) + L":" + Two(a.m), a.sound});
+            ring.push_back({a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label, Two(a.h) + L":" + Two(a.m), a.sound, a.id});
             if (a.days == 0) { a.on = false; changed = true; }   // a one-time alarm turns itself off
             break;
         }
     }
     if (changed) Save();
-    for (auto& r : ring) Ring(r.label, r.time, r.sound, true);
+    for (auto& r : ring) Ring(r.label, r.time, r.sound, r.id);
     if (!ring.empty() && g_app && g_app->isOpen()) g_app->invalidate();
 }
 
@@ -980,7 +988,9 @@ void TestCmd(const std::wstring& cmd) {
         Save();
     }
     else if (op == L"snoozetest") {   // as a click on the last alarm notification: snooze, then ring now
-        g_snoozes.push_back({NowSeconds() - 1, L"Snooze test", 3});
+        Load();
+        if (!g_alarms.empty()) g_snoozes.push_back({NowSeconds() - 1, L"Snooze test", 3, g_alarms[0].id});
+        g_snoozes.push_back({NowSeconds() - 1, L"Snooze of a deleted alarm", 3, L"gone"});
         Tick();
     }
     else if (op == L"ringcheck") { g_lastMinute = 0; Tick(); }   // as at start: this minute is checked again

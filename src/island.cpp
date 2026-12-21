@@ -1014,7 +1014,7 @@ void Island::tick() {
         st.hud = H_TIMERDONE;
         st.hudAt = now;
         st.hudUntil = now + (demo ? 60 : 6);
-        if (!demo && !g.headless) PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        if (!demo && !g.headless && opt.on && opt.timer) PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
     }
     // Copy operations that stopped reporting
     st.copies.erase(std::remove_if(st.copies.begin(), st.copies.end(), [&](const CopyOp& c) { return now - c.last > 90; }), st.copies.end());
