@@ -103,6 +103,20 @@ pub fn moved(old: &str, new: &str) {
     });
 }
 
+/// A copy (Dateien copied `from` to `to`) gets the same tags. Only the top item: copying a
+/// folder does not copy the tags of everything inside.
+pub fn copied(from: &str, to: &str) {
+    let bits = get(from);
+    if bits == 0 {
+        return;
+    }
+    with(|s| {
+        let to = to.trim_end_matches('\\');
+        s.map.insert(key(to), (to.to_string(), bits));
+        save(s);
+    });
+}
+
 /// Every path with this colour (the paths may no longer exist).
 pub fn tagged(color: usize) -> Vec<String> {
     if color >= COUNT {

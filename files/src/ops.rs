@@ -218,10 +218,20 @@ unsafe fn execute(h: SendHwnd, op: Op, silent: bool) -> &'static str {
         Op::Move(ps, dest) => ps.iter().map(|p| (p.clone(), join(dest, &fsys::leaf(p)))).collect(),
         _ => Vec::new(),
     };
+    // a copy keeps the tags too (only for copies that did not exist before; renamed copies get none)
+    let tag_copies: Vec<(String, String)> = match &op {
+        Op::Copy(ps, dest) => ps.iter().filter(|p| crate::tags::get(p) != 0).map(|p| (p.clone(), join(dest, &fsys::leaf(p)))).filter(|(_, to)| !fsys::exists(to)).collect(),
+        _ => Vec::new(),
+    };
     let res = perform(h.get(), op, sink.as_ref(), silent);
     for (from, to) in &tag_moves {
         if !fsys::exists(from) && fsys::exists(to) {
             crate::tags::moved(from, to);
+        }
+    }
+    for (from, to) in &tag_copies {
+        if fsys::exists(to) {
+            crate::tags::copied(from, to);
         }
     }
     let state = match &res {
@@ -745,6 +755,44 @@ mod tests {
                 assert!(mine.last().unwrap().contains("state=done;pct=100"));
                 assert_eq!(mine.iter().filter(|s| s.contains("state=done")).count(), 1);
             }
+        }
+    }
+
+    /// Colour tags follow a rename and a move, and a copy gets them too (file operations
+    /// without dialogs; the tag store is a temp file under test).
+    #[test]
+    fn tags_follow_rename_move_and_copy() {
+        unsafe {
+            let shell_runs = FindWindowW(w!("QuasarOSMain"), None).map(|h| !h.is_invalid()).unwrap_or(false);
+            let dir = std::env::temp_dir().join(format!("dateien-test-tags-{}", std::process::id()));
+            let sub = dir.join("Ziel");
+            std::fs::create_dir_all(&sub).unwrap();
+            let a = dir.join("Plan.txt");
+            std::fs::write(&a, b"x").unwrap();
+            let s = |p: &std::path::Path| p.to_string_lossy().to_string();
+            crate::tags::set(&[s(&a)], 6, true);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            assert_eq!(execute(SendHwnd(0), Op::Rename(s(&a), "Plan 2.txt".into()), true), "done");
+            let b = dir.join("Plan 2.txt");
+            assert_eq!(crate::tags::get(&s(&a)), 0);
+            assert_eq!(crate::tags::get(&s(&b)), 1 << 6);
+            if shell_runs {
+                // a rename reports nothing; copy and move would show progress in the real island
+                eprintln!("QuasarOS is running: copy and move part skipped");
+                CoUninitialize();
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            assert_eq!(execute(SendHwnd(0), Op::Copy(vec![s(&b)], s(&sub)), true), "done");
+            assert_eq!(crate::tags::get(&s(&sub.join("Plan 2.txt"))), 1 << 6, "the copy has the tag");
+            assert_eq!(crate::tags::get(&s(&b)), 1 << 6, "the original keeps it");
+            let other = dir.join("Andere");
+            std::fs::create_dir_all(&other).unwrap();
+            assert_eq!(execute(SendHwnd(0), Op::Move(vec![s(&b)], s(&other)), true), "done");
+            assert_eq!(crate::tags::get(&s(&b)), 0);
+            assert_eq!(crate::tags::get(&s(&other.join("Plan 2.txt"))), 1 << 6);
+            CoUninitialize();
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 }
