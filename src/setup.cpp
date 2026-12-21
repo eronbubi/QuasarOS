@@ -362,10 +362,10 @@ public:
                                                L"Several steps at once, by hand, at start or every day at the same time"));
         row(4, T(L"Uhr", L"Clock"), T(L"Weltuhr, Wecker, Stoppuhr und Timer, der Timer auch in der Dynamic Island",
                                     L"World clock, alarms, stopwatch and timer, the timer also in the Dynamic Island"));
-        row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags; alles mit einer Farbe in der Seitenleiste",
-                                                                    L"Right-click > Tags; everything with one colour in the sidebar"));
-        DrawText(dc, T(L"Dazu: Notizen, Termine und Timer direkt aus Spotlight, Umrechnen, Schnelle Notiz, sicherer synchronisieren.",
-                       L"Plus: notes, events and timers right from Spotlight, conversions, Quick Note, safer syncing."),
+        row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags, mit eigenen Namen; alles mit einer Farbe in der Seitenleiste",
+                                                                    L"Right-click > Tags, with your own names; everything with one colour in the sidebar"));
+        DrawText(dc, T(L"Dazu: Termine per Maus verschieben, Notizen, Termine und Timer aus Spotlight, Umrechnen, sicherer synchronisieren.",
+                       L"Plus: drag events in Calendar, notes, events and timers from Spotlight, conversions, safer syncing."),
                  Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
