@@ -806,13 +806,25 @@ static bool FromFiles(WPARAM wp) {
 
 bool HandleCopyData(WPARAM wp, LPARAM lp) {
     auto* cds = (COPYDATASTRUCT*)lp;
-    if (!cds || cds->dwData != 0x51464D4B || !cds->lpData || cds->cbData >= 4096) return false;
+    // "QFMK": open in Markup; "QFLT": Live Text, copy the picture's text (both from the Dateien preview)
+    if (!cds || (cds->dwData != 0x51464D4B && cds->dwData != 0x51464C54) || !cds->lpData || cds->cbData >= 4096) return false;
+    bool liveText = cds->dwData == 0x51464C54;
     std::wstring p((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
     while (!p.empty() && p.back() == 0) p.pop_back();
     if (p.size() < 4 || p[1] != L':' || (p[2] != L'\\' && p[2] != L'/')) { Log(L"markup: refused a path that is not local"); return false; }
     if (GetDriveTypeW(p.substr(0, 3).c_str()) == DRIVE_REMOTE) { Log(L"markup: refused a network drive path"); return false; }
     if (!FromFiles(wp)) { Log(L"markup: refused a request that did not come from Dateien"); return false; }
     if (!CanOpen(p)) return false;
+    if (liveText) {
+        PostToMain([p] {
+            livetext::RecognizeFile(p, [](const std::wstring& text, int lines, int st) {
+                std::wstring msg = livetext::CopyResult(text, lines, st);
+                Log(L"markup: live text for Dateien, status %d, %d lines", st, lines);
+                IslandNotify(T(L"Live Text", L"Live Text"), msg, st == livetext::kOk && !text.empty() ? text.substr(0, 160) : L"", L"");
+            });
+        });
+        return true;
+    }
     PostToMain([p] { Open(p, false); });   // not inside SendMessage: the sender waits
     return true;
 }
@@ -845,6 +857,14 @@ void TestCmd(const std::wstring& cmd) {
         if (!p.empty() && p[0] == L' ') p.erase(0, 1);
         COPYDATASTRUCT cds{0x51464D4B, (DWORD)(p.size() * sizeof(wchar_t)), (PVOID)p.data()};
         Log(L"markup: copydata answered %d", HandleCopyData(0, (LPARAM)&cds) ? 1 : 0);
+        return;
+    }
+    if (op == L"livetextviacopydata") {   // as the Dateien preview asks for it (Copy Text)
+        std::wstring p;
+        std::getline(ws, p);
+        if (!p.empty() && p[0] == L' ') p.erase(0, 1);
+        COPYDATASTRUCT cds{0x51464C54, (DWORD)(p.size() * sizeof(wchar_t)), (PVOID)p.data()};
+        Log(L"markup: live text copydata answered %d", HandleCopyData(0, (LPARAM)&cds) ? 1 : 0);
         return;
     }
     if (!g_win || !g_win->isOpen()) { Log(L"markup: not open"); return; }

@@ -59,6 +59,7 @@ pub enum QlHot {
     Summarize,
     SummaryClose,
     Markup,
+    CopyText,
     Body,
 }
 
@@ -819,6 +820,13 @@ impl QuickLook {
         Some(rect(o.left - self.s(8.0) - w, o.top, w, o.bottom - o.top))
     }
 
+    /// Live Text, left of Markup (the same pictures, QuasarOS does the reading)
+    fn copytext_rect(&self) -> Option<Rect> {
+        let m = self.markup_rect()?;
+        let w = self.gfx.text_w(tr(T::CopyText), self.s(13.0), Weight::Regular) + self.s(24.0);
+        Some(rect(m.left - self.s(8.0) - w, m.top, w, m.bottom - m.top))
+    }
+
     pub fn can_summarize(&self) -> bool {
         self.kind == Kind::Text && self.ai_ready
     }
@@ -916,6 +924,9 @@ impl QuickLook {
         if self.markup_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
             return QlHot::Markup;
         }
+        if self.copytext_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
+            return QlHot::CopyText;
+        }
         if self.summary_close_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
             return QlHot::SummaryClose;
         }
@@ -1011,6 +1022,12 @@ impl QuickLook {
             g.fill_rr(mr, 6.0 * s, if on { with_alpha(t.accent, 0.85) } else { t.field });
             g.text(tr(T::Markup), inflate(&mr, -8.0 * s), 13.0 * s, Weight::Regular, if on { hex(0xFFFFFF, 1.0) } else { t.text }, Align::Center);
             right = mr.left - 8.0 * s;
+        }
+        if let Some(cr) = self.copytext_rect() {
+            let on = self.hot == QlHot::CopyText;
+            g.fill_rr(cr, 6.0 * s, if on { with_alpha(t.accent, 0.85) } else { t.field });
+            g.text(tr(T::CopyText), inflate(&cr, -8.0 * s), 13.0 * s, Weight::Regular, if on { hex(0xFFFFFF, 1.0) } else { t.text }, Align::Center);
+            right = cr.left - 8.0 * s;
         }
         // title: name centred (as long as it does not hit the buttons)
         let left = c.right + 12.0 * s;

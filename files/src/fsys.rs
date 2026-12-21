@@ -92,6 +92,7 @@ fn visible(d: &WIN32_FIND_DATAW, show_hidden: bool) -> bool {
 /// files that still exist; folders are left out (as in Finder's Recents), and so are network
 /// paths (a slow server must not hold the list up). Needs COM on the calling thread.
 /// QUASAR_RECENT_DIR replaces the folder (tests never show the real list).
+#[allow(dead_code)] // the whole list at once (tests); the app takes it in batches
 pub fn recent_files(max: usize) -> Vec<Item> {
     let mut all = Vec::new();
     recent_files_each(max, |batch| all.extend(batch));

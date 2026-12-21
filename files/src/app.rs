@@ -3638,6 +3638,11 @@ impl App {
                 self.ql_close();
                 ops::open_markup(self.hwnd, &p);
             }
+            QlHot::CopyText => {
+                // the preview stays open; QuasarOS answers in the Dynamic Island
+                let p = q.item.path.clone();
+                ops::live_text(self.hwnd, &p);
+            }
             QlHot::OpenWith => {
                 let it = q.item.clone();
                 self.ql_close();

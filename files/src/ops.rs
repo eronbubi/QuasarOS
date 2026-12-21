@@ -268,6 +268,16 @@ pub fn markup_possible(path: &str) -> bool {
 /// Asks QuasarOS to open the picture in Markup ("QFMK"); the copy keeps the original. `from` is
 /// our window: QuasarOS checks that the request comes from QuasarFiles.exe.
 pub fn open_markup(from: HWND, path: &str) {
+    send_picture(from, path, 0x51464D4B, true);
+}
+
+/// Live Text: QuasarOS reads the text in the picture, copies it and says so in the Dynamic Island.
+pub fn live_text(from: HWND, path: &str) {
+    send_picture(from, path, 0x51464C54, false);
+}
+
+/// A picture path for QuasarOS (Markup "QFMK" or Live Text "QFLT"); front: it opens a window.
+fn send_picture(from: HWND, path: &str, kind: usize, front: bool) {
     unsafe {
         let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };
         if target.is_invalid() {
@@ -275,11 +285,11 @@ pub fn open_markup(from: HWND, path: &str) {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(target, Some(&mut pid));
-        if pid != 0 {
+        if pid != 0 && front {
             let _ = AllowSetForegroundWindow(pid); // the Markup window may come to the front
         }
         let w: Vec<u16> = path.encode_utf16().collect();
-        let cds = COPYDATASTRUCT { dwData: 0x51464D4B, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
+        let cds = COPYDATASTRUCT { dwData: kind, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
         let _ = SendMessageTimeoutW(target, WM_COPYDATA, WPARAM(from.0 as usize), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, None);
     }
 }
