@@ -49,8 +49,11 @@ enum X {
     xBigDay, xWeek, xHolidays, xHabits, xWater, xQuote, xVolume, xPhotos, xMusicBig, xAudioOut, xMic,
     xHardware,
     // 3.0: the built-in apps
-    xEvents, xNotes, xScreenTime
+    xEvents, xNotes, xScreenTime,
+    xCount
 };
+// widgets.ini entries with a higher type are dropped on load: the count must cover every widget
+static_assert(xCount == kExtraCount, "kExtraCount in widgetkit.h must match the widget list");
 
 bool g_dataLoaded = false;
 KeyFile& Data() {
