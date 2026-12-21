@@ -58,6 +58,7 @@ pub enum QlHot {
     OpenWith,
     Summarize,
     SummaryClose,
+    Markup,
     Body,
 }
 
@@ -804,6 +805,20 @@ impl QuickLook {
 
     // ---- Summary ---------------------------------------------------------------------------
 
+    /// Pictures can be marked up in QuasarOS (when it runs).
+    pub fn can_markup(&self) -> bool {
+        self.kind == Kind::Image && crate::ops::markup_possible(&self.item.path)
+    }
+
+    fn markup_rect(&self) -> Option<Rect> {
+        if !self.can_markup() {
+            return None;
+        }
+        let o = self.summarize_rect().unwrap_or_else(|| self.open_rect());
+        let w = self.gfx.text_w(tr(T::Markup), self.s(13.0), Weight::Regular) + self.s(24.0);
+        Some(rect(o.left - self.s(8.0) - w, o.top, w, o.bottom - o.top))
+    }
+
     pub fn can_summarize(&self) -> bool {
         self.kind == Kind::Text && self.ai_ready
     }
@@ -898,6 +913,9 @@ impl QuickLook {
         if self.summarize_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
             return QlHot::Summarize;
         }
+        if self.markup_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
+            return QlHot::Markup;
+        }
         if self.summary_close_rect().map(|r| inside(&r, x, y)).unwrap_or(false) {
             return QlHot::SummaryClose;
         }
@@ -987,6 +1005,12 @@ impl QuickLook {
             sparkle(g, sr.left + 16.0 * s, (sr.top + sr.bottom) / 2.0, 6.0 * s, fg, busy);
             g.text(tr(T::Summarize), ltrb(sr.left + 28.0 * s, sr.top, sr.right - 8.0 * s, sr.bottom), 13.0 * s, Weight::Medium, fg, Align::Left);
             right = sr.left - 8.0 * s;
+        }
+        if let Some(mr) = self.markup_rect() {
+            let on = self.hot == QlHot::Markup;
+            g.fill_rr(mr, 6.0 * s, if on { with_alpha(t.accent, 0.85) } else { t.field });
+            g.text(tr(T::Markup), inflate(&mr, -8.0 * s), 13.0 * s, Weight::Regular, if on { hex(0xFFFFFF, 1.0) } else { t.text }, Align::Center);
+            right = mr.left - 8.0 * s;
         }
         // title: name centred (as long as it does not hit the buttons)
         let left = c.right + 12.0 * s;

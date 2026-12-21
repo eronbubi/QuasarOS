@@ -3628,6 +3628,11 @@ impl App {
             QlHot::Close => self.ql_close(),
             QlHot::Summarize => q.summarize(),
             QlHot::SummaryClose => q.close_summary(),
+            QlHot::Markup => {
+                let p = q.item.path.clone();
+                self.ql_close();
+                ops::open_markup(self.hwnd, &p);
+            }
             QlHot::OpenWith => {
                 let it = q.item.clone();
                 self.ql_close();
