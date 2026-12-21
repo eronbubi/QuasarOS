@@ -472,9 +472,11 @@ static void Reload(const SyncFile& f, const std::string& oldLocal, const std::st
 }
 
 // ---- talking to the server --------------------------------------------------------------------
+static std::wstring g_testHeader;     // headless tests only: one extra header (a preview deployment's access cookie)
 static net::Response Call(const std::wstring& method, const std::wstring& path, const std::string& body, const std::string& token) {
     std::wstring h = L"Content-Type: application/json\r\n";
     if (!token.empty()) h += L"Authorization: Bearer " + Utf8ToWide(token) + L"\r\n";
+    if (g.headless && !g_testHeader.empty()) h += g_testHeader + L"\r\n";
     return net::Request(method, Server() + path, body, h, 8u * 1024 * 1024);
 }
 static std::wstring NetError(const net::Response& r) {
@@ -492,9 +494,12 @@ static std::wstring DeviceName() {
     return n[0] ? n : L"PC";
 }
 
+static std::wstring g_lastEmail;       // filled into the sign-in form after the server signed this PC out
+
 static void SignedOutRemotely() {
     {
         std::lock_guard<std::mutex> l(g_mx);
+        if (g_acct.in) g_lastEmail = g_acct.email;
         g_acct.token.clear();
         g_acct.in = false;
     }
@@ -700,6 +705,143 @@ static void SignOut() {
     Log(L"account: signed out");
 }
 
+// ---- password, recovery key, devices -------------------------------------------------------------
+// "2026-12-21T01:23:45.678Z" -> seconds since 1970 (0 when empty or not a date)
+static double IsoTime(const std::string& s) {
+    SYSTEMTIME t{};
+    if (s.size() < 19 || sscanf_s(s.c_str(), "%hu-%hu-%huT%hu:%hu:%hu", &t.wYear, &t.wMonth, &t.wDay, &t.wHour, &t.wMinute, &t.wSecond) != 6) return 0;
+    FILETIME ft{};
+    if (!SystemTimeToFileTime(&t, &ft)) return 0;
+    ULARGE_INTEGER u{};
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (double)(u.QuadPart - 116444736000000000ULL) / 1e7;
+}
+static bool WrongSignIn(const net::Response& r) { return r.status == 401 && r.body.find("\"signin\"") != std::string::npos; }
+
+// The password checked by the server, and the account's data key opened with it (the key on this PC
+// should be the same; the account's own copy wins). Runs on a worker.
+static bool Unlock(const Acct& a, const std::wstring& pw, Keys& pk, std::array<uint8_t, 32>& mk, std::wstring& err) {
+    std::string e8 = net::JsonEscape(WideToUtf8(a.email));
+    net::Response pre = Call(L"POST", L"/api/auth", "{\"action\":\"prelogin\",\"email\":\"" + e8 + "\"}", "");
+    if (pre.status != 200) { err = NetError(pre); return false; }
+    if (!PasswordKeys(pw, net::JsonGet(pre.body, "salt"), pk)) { err = L"PBKDF2"; return false; }
+    net::Response r = Call(L"POST", L"/api/auth", "{\"action\":\"unlock\",\"authKey\":\"" + pk.authKey + "\"}", a.token);
+    if (WrongSignIn(r)) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
+    if (r.status == 401) { err = T(L"Das Passwort stimmt nicht.", L"The password is wrong."); return false; }
+    if (r.status != 200) { err = NetError(r); return false; }
+    std::string key;
+    if (!Open(pk.kek, net::JsonGet(r.body, "wrappedPw"), "quasaros-mk", key) || key.size() != 32) { err = T(L"Der Schlüssel des Accounts lässt sich nicht öffnen.", L"The account key cannot be opened."); return false; }
+    memcpy(mk.data(), key.data(), 32);
+    SecureZeroMemory(key.data(), key.size());
+    if (memcmp(mk.data(), a.mk.data(), 32) != 0) {
+        Log(L"account: the data key on this PC differed from the account's, replaced");
+        {
+            std::lock_guard<std::mutex> l(g_mx);
+            if (g_acct.in && g_acct.email == a.email) memcpy(g_acct.mk.data(), mk.data(), 32);
+        }
+        SaveAcct();
+    }
+    return true;
+}
+
+static bool DoChangePassword(const std::wstring& oldPw, const std::wstring& newPw, std::wstring& err) {
+    Acct a;
+    { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
+    if (!a.in) { err = T(L"Nicht angemeldet", L"Not signed in"); return false; }
+    Keys ok, nk;
+    std::array<uint8_t, 32> mk{};
+    if (!Unlock(a, oldPw, ok, mk, err)) return false;
+    uint8_t salt[16];
+    Random(salt, 16);
+    std::string saltHex = ToHex(salt, 16);
+    if (!PasswordKeys(newPw, saltHex, nk)) { err = L"PBKDF2"; return false; }
+    std::string mks((char*)mk.data(), 32);
+    std::string wp = Seal(nk.kek, mks, "quasaros-mk");
+    SecureZeroMemory(mks.data(), mks.size());
+    SecureZeroMemory(mk.data(), 32);
+    SecureZeroMemory(ok.kek, 32);
+    SecureZeroMemory(nk.kek, 32);
+    net::Response r = Call(L"POST", L"/api/auth", "{\"action\":\"changepw\",\"authKey\":\"" + ok.authKey + "\",\"salt\":\"" + saltHex +
+                                                    "\",\"newAuthKey\":\"" + nk.authKey + "\",\"wrappedPw\":\"" + wp + "\"}", a.token);
+    if (WrongSignIn(r)) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
+    if (r.status == 401) { err = T(L"Das Passwort stimmt nicht.", L"The password is wrong."); return false; }
+    if (r.status != 200) { err = NetError(r); return false; }
+    Log(L"account: password changed, other devices signed out");
+    return true;
+}
+
+static bool DoNewRecoveryKey(const std::wstring& pw, std::wstring& code, std::wstring& err) {
+    Acct a;
+    { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
+    if (!a.in) { err = T(L"Nicht angemeldet", L"Not signed in"); return false; }
+    Keys pk, rk;
+    std::array<uint8_t, 32> mk{};
+    if (!Unlock(a, pw, pk, mk, err)) return false;
+    std::wstring c = NewRecoveryCode();
+    if (!RecoveryKeys(c, a.email, rk)) { err = L"PBKDF2"; return false; }
+    std::string mks((char*)mk.data(), 32);
+    std::string wr = Seal(rk.kek, mks, "quasaros-mk");
+    SecureZeroMemory(mks.data(), mks.size());
+    SecureZeroMemory(mk.data(), 32);
+    SecureZeroMemory(pk.kek, 32);
+    SecureZeroMemory(rk.kek, 32);
+    net::Response r = Call(L"POST", L"/api/auth", "{\"action\":\"rekey\",\"authKey\":\"" + pk.authKey + "\",\"recAuth\":\"" + rk.authKey +
+                                                    "\",\"wrappedRec\":\"" + wr + "\"}", a.token);
+    if (WrongSignIn(r)) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
+    if (r.status == 401) { err = T(L"Das Passwort stimmt nicht.", L"The password is wrong."); return false; }
+    if (r.status != 200) { err = NetError(r); return false; }
+    code = c;
+    SecureZeroMemory(c.data(), c.size() * sizeof(wchar_t));
+    Log(L"account: new recovery key made, the old one no longer works");
+    return true;
+}
+
+// A date inside a sentence ("last seen yesterday"): ShortDate starts "Yesterday" with a capital.
+static std::wstring DateInText(double epoch) {
+    std::wstring s = store::ShortDate(epoch);
+    if (s == T(L"Gestern", L"Yesterday") && !s.empty()) s[0] = (wchar_t)(uintptr_t)CharLowerW((LPWSTR)(uintptr_t)s[0]);
+    return s;
+}
+
+struct Overview {
+    struct Dev { std::wstring name; double seen = 0; bool current = false; };
+    std::vector<Dev> devs;
+    double created = 0, pwChanged = 0, recChanged = 0;
+};
+static bool FetchOverview(Overview& o, std::wstring& err) {
+    Acct a;
+    { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
+    if (!a.in) { err = T(L"Nicht angemeldet", L"Not signed in"); return false; }
+    net::Response r = Call(L"POST", L"/api/auth", "{\"action\":\"me\"}", a.token);
+    if (r.status == 401) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
+    if (r.status != 200) { err = NetError(r); return false; }
+    size_t arr = r.body.find("\"items\"");
+    std::string head = arr == std::string::npos ? r.body : r.body.substr(0, arr);   // the account's own fields come first
+    o.created = IsoTime(net::JsonGet(head, "created"));
+    o.pwChanged = IsoTime(net::JsonGet(head, "pwChanged"));
+    o.recChanged = IsoTime(net::JsonGet(head, "recChanged"));
+    for (auto& d : net::JsonArrayObjects(r.body, "devices")) {
+        Overview::Dev v;
+        v.name = Utf8ToWide(net::JsonGet(d, "device"));
+        v.seen = IsoTime(net::JsonGet(d, "lastSeen"));
+        v.current = d.find("\"current\":true") != std::string::npos;
+        o.devs.push_back(v);
+    }
+    return true;
+}
+
+static bool DoSignOutOthers(std::wstring& err) {
+    Acct a;
+    { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
+    if (!a.in) return false;
+    net::Response r = Call(L"POST", L"/api/auth", "{\"action\":\"logoutall\"}", a.token);
+    if (r.status == 401) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
+    if (r.status != 200) { err = NetError(r); return false; }
+    Log(L"account: all other devices signed out");
+    return true;
+}
+
 // ---- the window ----------------------------------------------------------------------------------
 static void DrawSwitch(ID2D1DeviceContext* dc, const D2D1_RECT_F& sw, bool on, bool enabled) {
     AppPal p = Pal();
@@ -723,29 +865,44 @@ static void Wrapped(ID2D1DeviceContext* dc, const std::wstring& s, float px, D2D
 class AccountApp : public AppWindow {
 public:
     int mode = 0;                     // signed out: 0 sign in, 1 create
+    int page = 0;                     // signed in: 0 sync, 1 security, 2 devices
+    int sheet = 0;                    // 1 change the password, 2 a new recovery key
     TextEdit fEmail, fPw, fPw2;
-    std::wstring err;
+    TextEdit sOld, sNew, sNew2;       // the sheet's fields
+    std::wstring err, sheetErr, notice;
     std::atomic<bool> working{false};
-    std::wstring recCode;             // shown once after creating the account
+    std::wstring recCode;             // shown once after creating the account or a new key
+    bool recNew = false;              // recCode replaces an older key
     bool recConfirmed = false;
     bool fakeIn = false;              // headless pictures
     std::wstring fakeEmail;
+    // the account overview from the server (devices, dates)
+    Overview ov;
+    bool ovLoaded = false;
+    std::atomic<bool> ovLoading{false};
+    std::wstring ovErr;
     D2D1_RECT_F seg{}, mainBtn{}, forgot{}, syncBtn{}, webBtn{}, outBtn{}, copyBtn{}, doneBtn{}, confirmBox{};
+    D2D1_RECT_F pageSeg{}, pwBtn{}, keyBtn{}, othersBtn{}, sheetOk{}, sheetCancel{};
     D2D1_RECT_F rows[5]{};
 
     AccountApp() {
         key = L"quasaros.account";
         contentW = 540;
         contentH = 645;
-        fEmail.multiline = fPw.multiline = fPw2.multiline = false;
-        fPw.password = fPw2.password = true;
+        for (TextEdit* e : {&fEmail, &fPw, &fPw2, &sOld, &sNew, &sNew2}) e->multiline = false;
+        fPw.password = fPw2.password = sOld.password = sNew.password = sNew2.password = true;
     }
     std::wstring windowTitle() const override { return T(L"QuasarOS-Account", L"QuasarOS Account"); }
     void opened() override {
         err.clear();
-        if (!signedIn()) focus(&fEmail);
+        if (!signedIn()) {
+            std::lock_guard<std::mutex> l(g_mx);
+            if (fEmail.text.empty() && !g_lastEmail.empty()) fEmail.set(g_lastEmail);
+        }
+        if (!signedIn()) focus(fEmail.text.empty() ? &fEmail : &fPw);
+        else if (page != 0) loadOverview();
     }
-    void tick() override { if (working || g_busy) invalidate(); }
+    void tick() override { if (working || g_busy || ovLoading) invalidate(); }
 
     bool signedIn() const {
         if (fakeIn) return true;
@@ -753,13 +910,32 @@ public:
         return g_acct.in;
     }
 
+    void run(std::function<void()> job) { if (g.headless) job(); else std::thread(job).detach(); }
+
+    void loadOverview() {
+        if (fakeIn || ovLoading.exchange(true)) return;
+        run([this] {
+            Overview o;
+            std::wstring e;
+            bool ok = FetchOverview(o, e);
+            OnMain([this, ok, o, e] {
+                ovLoading = false;
+                if (ok) { ov = o; ovLoaded = true; ovErr.clear(); }
+                else ovErr = e;
+                invalidate();
+            });
+        });
+    }
+
     void drawBody(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) override {
         AppPal p = Pal();
         float cx = (b.left + b.right) / 2;
         float y = b.top + S(26);
-        qapps::DrawIcon(dc, L"account", RectF(cx - S(34), y, S(68), S(68)));
-        y += S(80);
+        for (D2D1_RECT_F* r : {&seg, &mainBtn, &forgot, &syncBtn, &webBtn, &outBtn, &pageSeg, &pwBtn, &keyBtn, &othersBtn}) *r = {};
+        for (auto& r : rows) r = {};
         if (!signedIn()) {
+            qapps::DrawIcon(dc, L"account", RectF(cx - S(34), y, S(68), S(68)));
+            y += S(80);
             DrawText(dc, T(L"QuasarOS-Account", L"QuasarOS Account"), Font(S(20), Weight::Bold, true), D2D1::RectF(b.left, y, b.right, y + S(28)), p.text, true);
             y += S(32);
             Wrapped(dc, T(L"Einstellungen, Dock, Widgets, Notizen, Erinnerungen und Kalender auf allen deinen PCs. Ende-zu-Ende verschlüsselt: nur deine PCs können die Daten lesen.",
@@ -793,62 +969,230 @@ public:
             if (mode == 0) {
                 forgot = RectF(cx - S(100), y, S(200), S(20));
                 DrawText(dc, T(L"Passwort vergessen?", L"Forgot password?"), Font(S(12.5f), Weight::Regular, true), forgot, Accent(), true);
-            } else forgot = {};
+            }
         } else {
+            y = b.top + S(18);
+            qapps::DrawIcon(dc, L"account", RectF(cx - S(28), y, S(56), S(56)));
+            y += S(64);
             std::wstring email = fakeIn ? fakeEmail : Email();
             DrawText(dc, email, Font(S(17), Weight::Bold, true), D2D1::RectF(b.left + S(20), y, b.right - S(20), y + S(24)), p.text, true);
-            y += S(26);
-            DrawText(dc, TF(L"Angemeldet auf %s", L"Signed in on %s", DeviceName()), Font(S(12.5f), Weight::Regular, true), D2D1::RectF(b.left, y, b.right, y + S(18)), p.sub, true);
             y += S(24);
-            bool errNow;
-            std::wstring st = StatusText();
-            { std::lock_guard<std::mutex> l(g_mx); errNow = g_statusError; }
-            if (fakeIn) { st = TF(L"Synchronisiert um %s", L"Synced at %s", store::TimeText(store::Now())); errNow = false; }
-            Wrapped(dc, st, S(12.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(34)), errNow ? Hex(0xFF3B30) : p.sub, true);
-            y += S(40);
-            // what is synced
-            D2D1_RECT_F card = RectF(cx - S(220), y, S(440), S(36) + 5 * S(38));
-            dc->FillRoundedRectangle(D2D1::RoundedRect(card, S(10), S(10)), Brush(dc, p.card));
-            DrawText(dc, T(L"Auf diesem PC synchronisieren", L"Sync on this PC"), Font(S(12), Weight::Semibold), D2D1::RectF(card.left + S(16), card.top + S(10), card.right - S(16), card.top + S(28)), p.sub, true);
-            // i18n-table: {de, en} pairs below are translated with T()
-            const wchar_t* names[5][2] = {{L"Einstellungen, Dock und Glas", L"Settings, Dock and Glass"}, {L"Widgets", L"Widgets"}, {L"Notizen", L"Notes"},
-                                          {L"Erinnerungen", L"Reminders"}, {L"Kalender", L"Calendars"}};
-            for (int i = 0; i < 5; ++i) {
-                float ry = card.top + S(36) + i * S(38);
-                rows[i] = D2D1::RectF(card.left, ry, card.right, ry + S(38));
-                if (i) dc->DrawLine(D2D1::Point2F(card.left + S(16), ry), D2D1::Point2F(card.right - S(16), ry), Brush(dc, p.sep), 1.0f);
-                float tx = card.left + S(16);
-                DrawText(dc, T(names[i][0], names[i][1]), Font(S(13.5f)), D2D1::RectF(tx, ry, card.right - S(70), ry + S(38)), p.text, true);
-                DrawSwitch(dc, RectF(card.right - S(58), ry + S(9), S(40), S(22)), CatOn(i), true);
-            }
-            y = card.bottom + S(18);
-            // three buttons in a row, or one under the other when the language needs more room
-            std::wstring t1 = T(L"Jetzt synchronisieren", L"Sync Now"), t2 = T(L"Im Web verwalten …", L"Manage on the Web…"), t3 = T(L"Abmelden …", L"Sign Out…");
-            float wd[3], sum = 0, need = 0;
-            const std::wstring* ts[3] = {&t1, &t2, &t3};
-            for (int i = 0; i < 3; ++i) { wd[i] = MeasureText(*ts[i], Font(S(13))).width + S(28); sum += wd[i]; need = std::max(need, wd[i]); }
-            float gap = S(10);
-            if (sum + 2 * gap <= S(440)) {
-                float extra = (S(440) - sum - 2 * gap) / 3, bx = cx - S(220);
-                syncBtn = RectF(bx, y, wd[0] + extra, S(30));
-                webBtn = RectF(syncBtn.right + gap, y, wd[1] + extra, S(30));
-                outBtn = RectF(webBtn.right + gap, y, wd[2] + extra, S(30));
-            } else {
-                float bw = std::min(S(440), need), bx = cx - bw / 2;
-                syncBtn = RectF(bx, y, bw, S(30));
-                webBtn = RectF(bx, y + S(38), bw, S(30));
-                outBtn = RectF(bx, y + S(76), bw, S(30));
-                y += S(76);
-            }
-            DrawPushButton(dc, syncBtn, t1, false, hot(syncBtn), !g_busy);
-            DrawPushButton(dc, webBtn, t2, false, hot(webBtn));
-            DrawPushButton(dc, outBtn, t3, false, hot(outBtn));
-            y += S(46);
-            Wrapped(dc, T(L"Ende-zu-Ende verschlüsselt. Der Server sieht nur verschlüsselte Daten. KI, Stimme und was nur zu diesem PC gehört, bleibt hier.",
-                          L"End-to-end encrypted. The server only sees encrypted data. AI, voice and what belongs only to this PC stay here."),
-                    S(11.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(40)), p.sub, true);
+            DrawText(dc, TF(L"Angemeldet auf %s", L"Signed in on %s", DeviceName()), Font(S(12.5f), Weight::Regular, true), D2D1::RectF(b.left, y, b.right, y + S(18)), p.sub, true);
+            y += S(28);
+            pageSeg = RectF(cx - S(200), y, S(400), S(28));
+            DrawSegments(dc, pageSeg, {T(L"Synchronisieren", L"Sync"), T(L"Sicherheit", L"Security"), T(L"Geräte", L"Devices")}, page);
+            y += S(44);
+            if (page == 0) drawSync(dc, b, y);
+            else if (page == 1) drawSecurity(dc, b, y);
+            else drawDevices(dc, b, y);
         }
+        if (sheet) drawSheet(dc, b);
         if (!recCode.empty()) drawRecovery(dc, b);
+    }
+
+    void drawSync(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, float y) {
+        AppPal p = Pal();
+        float cx = (b.left + b.right) / 2;
+        bool errNow;
+        std::wstring st = StatusText();
+        { std::lock_guard<std::mutex> l(g_mx); errNow = g_statusError; }
+        if (fakeIn) { st = TF(L"Synchronisiert um %s", L"Synced at %s", store::TimeText(store::Now())); errNow = false; }
+        Wrapped(dc, st, S(12.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(34)), errNow ? Hex(0xFF3B30) : p.sub, true);
+        y += S(36);
+        // what is synced
+        D2D1_RECT_F card = RectF(cx - S(220), y, S(440), S(36) + 5 * S(38));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(card, S(10), S(10)), Brush(dc, p.card));
+        DrawText(dc, T(L"Auf diesem PC synchronisieren", L"Sync on this PC"), Font(S(12), Weight::Semibold), D2D1::RectF(card.left + S(16), card.top + S(10), card.right - S(16), card.top + S(28)), p.sub, true);
+        // i18n-table: {de, en} pairs below are translated with T()
+        const wchar_t* names[5][2] = {{L"Einstellungen, Dock und Glas", L"Settings, Dock and Glass"}, {L"Widgets", L"Widgets"}, {L"Notizen", L"Notes"},
+                                      {L"Erinnerungen", L"Reminders"}, {L"Kalender", L"Calendars"}};
+        for (int i = 0; i < 5; ++i) {
+            float ry = card.top + S(36) + i * S(38);
+            rows[i] = D2D1::RectF(card.left, ry, card.right, ry + S(38));
+            if (i) dc->DrawLine(D2D1::Point2F(card.left + S(16), ry), D2D1::Point2F(card.right - S(16), ry), Brush(dc, p.sep), 1.0f);
+            float tx = card.left + S(16);
+            DrawText(dc, T(names[i][0], names[i][1]), Font(S(13.5f)), D2D1::RectF(tx, ry, card.right - S(70), ry + S(38)), p.text, true);
+            DrawSwitch(dc, RectF(card.right - S(58), ry + S(9), S(40), S(22)), CatOn(i), true);
+        }
+        y = card.bottom + S(18);
+        // three buttons in a row, or one under the other when the language needs more room
+        std::wstring t1 = T(L"Jetzt synchronisieren", L"Sync Now"), t2 = T(L"Im Web verwalten …", L"Manage on the Web…"), t3 = T(L"Abmelden …", L"Sign Out…");
+        float wd[3], sum = 0, need = 0;
+        const std::wstring* ts[3] = {&t1, &t2, &t3};
+        for (int i = 0; i < 3; ++i) { wd[i] = MeasureText(*ts[i], Font(S(13))).width + S(28); sum += wd[i]; need = std::max(need, wd[i]); }
+        float gap = S(10);
+        if (sum + 2 * gap <= S(440)) {
+            float extra = (S(440) - sum - 2 * gap) / 3, bx = cx - S(220);
+            syncBtn = RectF(bx, y, wd[0] + extra, S(30));
+            webBtn = RectF(syncBtn.right + gap, y, wd[1] + extra, S(30));
+            outBtn = RectF(webBtn.right + gap, y, wd[2] + extra, S(30));
+        } else {
+            float bw = std::min(S(440), need), bx = cx - bw / 2;
+            syncBtn = RectF(bx, y, bw, S(30));
+            webBtn = RectF(bx, y + S(38), bw, S(30));
+            outBtn = RectF(bx, y + S(76), bw, S(30));
+            y += S(76);
+        }
+        DrawPushButton(dc, syncBtn, t1, false, hot(syncBtn), !g_busy);
+        DrawPushButton(dc, webBtn, t2, false, hot(webBtn));
+        DrawPushButton(dc, outBtn, t3, false, hot(outBtn));
+        y += S(46);
+        Wrapped(dc, T(L"Ende-zu-Ende verschlüsselt. Der Server sieht nur verschlüsselte Daten. KI, Stimme und was nur zu diesem PC gehört, bleibt hier.",
+                      L"End-to-end encrypted. The server only sees encrypted data. AI, voice and what belongs only to this PC stay here."),
+                S(11.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(40)), p.sub, true);
+    }
+
+    // One card: title, text lines, a button at the bottom. Returns the button rectangle.
+    D2D1_RECT_F infoCard(ID2D1DeviceContext* dc, float cx, float& y, const std::wstring& title, const std::wstring& text, const std::wstring& when,
+                     const std::wstring& button, bool enabled) {
+        AppPal p = Pal();
+        float x = cx - S(220), w = S(440), pad = S(16);
+        float textH = MeasureText(text, EditFont(S(12), true), w - 2 * pad).height;
+        float h = S(14) + S(22) + textH + S(8) + (when.empty() ? 0 : S(20)) + S(8) + S(30) + S(14);
+        D2D1_RECT_F c = RectF(x, y, w, h);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(c, S(10), S(10)), Brush(dc, p.card));
+        float ty = y + S(14);
+        DrawText(dc, title, Font(S(14), Weight::Semibold), D2D1::RectF(x + pad, ty, x + w - pad, ty + S(22)), p.text, true);
+        ty += S(22);
+        Wrapped(dc, text, S(12), D2D1::RectF(x + pad, ty, x + w - pad, ty + textH + S(2)), p.sub, false);
+        ty += textH + S(8);
+        if (!when.empty()) {
+            DrawText(dc, when, Font(S(12)), D2D1::RectF(x + pad, ty, x + w - pad, ty + S(20)), p.sub, true);
+            ty += S(20);
+        }
+        ty += S(8);
+        float bw = MeasureText(button, Font(S(13))).width + S(32);
+        D2D1_RECT_F btn = RectF(x + pad, ty, std::min(bw, w - 2 * pad), S(30));
+        DrawPushButton(dc, btn, button, false, hot(btn), enabled);
+        y += h + S(14);
+        return btn;
+    }
+
+    void drawSecurity(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, float y) {
+        AppPal p = Pal();
+        float cx = (b.left + b.right) / 2;
+        bool busy = working || sheet;
+        std::wstring pwWhen, recWhen;
+        if (ovLoaded) {
+            pwWhen = ov.pwChanged > 0 ? TF(L"Zuletzt geändert: %s", L"Last changed: %s", DateInText(ov.pwChanged))
+                                      : T(L"Seit dem Erstellen des Accounts nicht geändert.", L"Not changed since the account was created.");
+            recWhen = ov.recChanged > 0 ? TF(L"Erneuert: %s", L"Renewed: %s", DateInText(ov.recChanged))
+                                        : T(L"Der Schlüssel vom Erstellen des Accounts gilt.", L"The key from creating the account is in use.");
+        }
+        pwBtn = infoCard(dc, cx, y, T(L"Passwort", L"Password"),
+                     T(L"Ein neues Passwort meldet alle anderen Geräte ab. Sie brauchen danach das neue Passwort; deine Daten bleiben, wie sie sind.",
+                       L"A new password signs out all other devices. They need the new password afterwards; your data stays as it is."),
+                     pwWhen, T(L"Passwort ändern …", L"Change Password…"), !busy);
+        keyBtn = infoCard(dc, cx, y, T(L"Wiederherstellungsschlüssel", L"Recovery Key"),
+                      T(L"Damit setzt du das Passwort zurück, wenn du es vergessen hast. Wer den Schlüssel und deine E-Mail kennt, kann deine Daten lesen: bewahre ihn offline auf und gib ihn nie weiter. Ein neuer Schlüssel macht den alten sofort ungültig.",
+                        L"It resets the password if you forget it. Anyone who knows the key and your email can read your data: keep it offline and never share it. A new key makes the old one invalid at once."),
+                      recWhen, T(L"Neuen Schlüssel erstellen …", L"Create New Key…"), !busy);
+        if (!notice.empty()) Wrapped(dc, notice, S(12.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(36)), Hex(0x34C759), true);
+        else if (!ovErr.empty()) Wrapped(dc, ovErr, S(12.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(36)), Hex(0xFF3B30), true);
+    }
+
+    void drawDevices(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, float y) {
+        AppPal p = Pal();
+        float cx = (b.left + b.right) / 2;
+        const int maxRows = 7;
+        int n = std::min((int)ov.devs.size(), maxRows);
+        float rowH = S(42);
+        D2D1_RECT_F c = RectF(cx - S(220), y, S(440), S(36) + std::max(1, n) * rowH + (ov.devs.size() > (size_t)maxRows ? S(26) : 0));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(c, S(10), S(10)), Brush(dc, p.card));
+        DrawText(dc, T(L"Angemeldete Geräte", L"Signed-in Devices"), Font(S(12), Weight::Semibold), D2D1::RectF(c.left + S(16), c.top + S(10), c.right - S(16), c.top + S(28)), p.sub, true);
+        float ry = c.top + S(36);
+        if (!ovLoaded) {
+            std::wstring s = !ovErr.empty() ? ovErr : T(L"Wird geladen …", L"Loading…");
+            DrawText(dc, s, Font(S(13)), D2D1::RectF(c.left + S(16), ry, c.right - S(16), ry + rowH), ovErr.empty() ? p.sub : Hex(0xFF3B30), true);
+        }
+        for (int i = 0; i < n; ++i) {
+            auto& d = ov.devs[i];
+            if (i) dc->DrawLine(D2D1::Point2F(c.left + S(16), ry), D2D1::Point2F(c.right - S(16), ry), Brush(dc, p.sep), 1.0f);
+            std::wstring name = d.name.empty() ? L"?" : d.name;
+            IDWriteTextFormat* f = Font(S(13.5f));
+            float nw = std::min(MeasureText(name, f).width, S(220));
+            DrawText(dc, name, f, D2D1::RectF(c.left + S(16), ry, c.left + S(16) + nw + S(2), ry + rowH), p.text, true);
+            if (d.current) {
+                std::wstring tag = T(L"dieser PC", L"this PC");
+                IDWriteTextFormat* tf = Font(S(11), Weight::Semibold, true);
+                float tw = MeasureText(tag, tf).width + S(14);
+                D2D1_RECT_F tr = RectF(c.left + S(24) + nw, ry + (rowH - S(18)) / 2, tw, S(18));
+                D2D1_COLOR_F ac = Accent();
+                ac.a = 0.16f;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(tr, S(9), S(9)), Brush(dc, ac));
+                DrawText(dc, tag, tf, tr, Accent(), true);
+            }
+            std::wstring seen = d.seen > 0 ? TF(L"zuletzt %s", L"last seen %s", DateInText(d.seen)) : L"";
+            IDWriteTextFormat* sf = Font(S(12));
+            float sw = MeasureText(seen, sf).width;
+            DrawText(dc, seen, sf, D2D1::RectF(c.right - S(16) - sw - S(2), ry, c.right - S(16), ry + rowH), p.sub, true);
+            ry += rowH;
+        }
+        if (ov.devs.size() > (size_t)maxRows)
+            DrawText(dc, TF(L"und %s weitere", L"and %s more", std::to_wstring(ov.devs.size() - maxRows)), Font(S(12)), D2D1::RectF(c.left + S(16), ry, c.right - S(16), ry + S(22)), p.sub, true);
+        y = c.bottom + S(16);
+        std::wstring t = T(L"Alle anderen Geräte abmelden", L"Sign Out All Other Devices");
+        othersBtn = RectF(cx - S(220), y, MeasureText(t, Font(S(13))).width + S(32), S(30));
+        DrawPushButton(dc, othersBtn, t, false, hot(othersBtn), !working && ov.devs.size() > 1);
+        y += S(44);
+        Wrapped(dc, T(L"Auch Anmeldungen auf der Website stehen hier. Abgemeldete Geräte behalten ihre Daten und synchronisieren erst wieder nach einer neuen Anmeldung.",
+                      L"Sign-ins on the website are listed here too. Signed-out devices keep their data and sync again only after a new sign-in."),
+                S(11.5f), D2D1::RectF(cx - S(220), y, cx + S(220), y + S(40)), p.sub, false);
+        if (!notice.empty()) Wrapped(dc, notice, S(12.5f), D2D1::RectF(cx - S(220), y + S(44), cx + S(220), y + S(80)), Hex(0x34C759), false);
+    }
+
+    std::vector<TextEdit*> sheetFields() {
+        if (sheet == 1) return {&sOld, &sNew, &sNew2};
+        if (sheet == 2) return {&sOld};
+        return {};
+    }
+
+    void drawSheet(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
+        AppPal p = Pal();
+        dc->FillRectangle(b, Brush(dc, Rgba(0, 0, 0, g.dark ? 0.45f : 0.25f)));
+        float W = S(420);
+        float x0 = (b.left + b.right - W) / 2, x = x0 + S(24), w = W - S(48);
+        std::wstring title = sheet == 1 ? T(L"Passwort ändern", L"Change Password") : T(L"Neuer Wiederherstellungsschlüssel", L"New Recovery Key");
+        std::wstring text = sheet == 1
+            ? T(L"Alle anderen Geräte werden abgemeldet und brauchen danach das neue Passwort. Der Wiederherstellungsschlüssel bleibt gültig.",
+                L"All other devices are signed out and need the new password afterwards. The recovery key stays valid.")
+            : T(L"Der alte Schlüssel funktioniert danach nicht mehr. Deine Daten und dein Passwort bleiben, wie sie sind.",
+                L"The old key stops working afterwards. Your data and your password stay as they are.");
+        float textH = MeasureText(text, EditFont(S(12), true), w).height;
+        int nf = (int)sheetFields().size();
+        float H = S(20) + S(30) + textH + S(14) + nf * S(40) + (sheetErr.empty() ? 0 : S(38)) + S(16) + S(30) + S(20);
+        D2D1_RECT_F box = RectF(x0, b.top + S(70), W, H);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, g.dark ? Hex(0x2C2C2E) : Hex(0xFFFFFF)));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, p.border), 1.0f);
+        float y = box.top + S(20);
+        DrawText(dc, title, Font(S(16), Weight::Bold), D2D1::RectF(x, y, x + w, y + S(24)), p.text, true);
+        y += S(30);
+        Wrapped(dc, text, S(12), D2D1::RectF(x, y, x + w, y + textH + S(2)), p.sub, false);
+        y += textH + S(14);
+        if (sheet == 1) {
+            DrawField(dc, RectF(x, y, w, S(30)), sOld, T(L"Aktuelles Passwort", L"Current password"), 13);
+            y += S(40);
+            DrawField(dc, RectF(x, y, w, S(30)), sNew, T(L"Neues Passwort", L"New password"), 13);
+            y += S(40);
+            DrawField(dc, RectF(x, y, w, S(30)), sNew2, T(L"Neues Passwort wiederholen", L"Repeat new password"), 13);
+            y += S(40);
+        } else {
+            DrawField(dc, RectF(x, y, w, S(30)), sOld, T(L"Passwort", L"Password"), 13);
+            y += S(40);
+        }
+        if (!sheetErr.empty()) {
+            Wrapped(dc, sheetErr, S(12), D2D1::RectF(x, y, x + w, y + S(34)), Hex(0xFF3B30), false);
+            y += S(38);
+        }
+        y += S(16) - S(10);
+        std::wstring okText = working ? T(L"Einen Moment …", L"One moment…") : sheet == 1 ? T(L"Ändern", L"Change") : T(L"Erstellen", L"Create");
+        std::wstring cancel = T(L"Abbrechen", L"Cancel");
+        float okW = std::max(S(110), MeasureText(okText, Font(S(13))).width + S(32)), caW = std::max(S(110), MeasureText(cancel, Font(S(13))).width + S(32));
+        sheetOk = RectF(box.right - S(24) - okW, y, okW, S(30));
+        sheetCancel = RectF(sheetOk.left - S(10) - caW, y, caW, S(30));
+        bool can = !working && !sOld.text.empty() && (sheet == 2 || (!sNew.text.empty() && !sNew2.text.empty()));
+        DrawPushButton(dc, sheetCancel, cancel, false, hot(sheetCancel), !working);
+        DrawPushButton(dc, sheetOk, okText, true, hot(sheetOk), can);
     }
 
     void drawRecovery(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
@@ -859,10 +1203,13 @@ public:
         dc->FillRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, g.dark ? Hex(0x2C2C2E) : Hex(0xFFFFFF)));
         dc->DrawRoundedRectangle(D2D1::RoundedRect(box, S(12), S(12)), Brush(dc, p.border), 1.0f);
         float x = box.left + S(24), w = W - S(48), y = box.top + S(20);
-        DrawText(dc, T(L"Dein Wiederherstellungsschlüssel", L"Your Recovery Key"), Font(S(16), Weight::Bold), D2D1::RectF(x, y, x + w, y + S(24)), p.text, true);
+        DrawText(dc, recNew ? T(L"Dein neuer Wiederherstellungsschlüssel", L"Your New Recovery Key") : T(L"Dein Wiederherstellungsschlüssel", L"Your Recovery Key"),
+                 Font(S(16), Weight::Bold), D2D1::RectF(x, y, x + w, y + S(24)), p.text, true);
         y += S(30);
-        Wrapped(dc, T(L"Schreib ihn auf und bewahre ihn sicher auf. Wenn du das Passwort vergisst, kommst du nur mit diesem Schlüssel wieder an deine Daten. Er wird nur dieses eine Mal angezeigt.",
-                      L"Write it down and keep it safe. If you forget the password, only this key gets you back to your data. It is shown only this once."),
+        Wrapped(dc, recNew ? T(L"Der alte Schlüssel gilt nicht mehr. Schreib diesen auf und bewahre ihn offline auf, nicht in Chats oder Mails. Er wird nur dieses eine Mal angezeigt.",
+                               L"The old key is no longer valid. Write this one down and keep it offline, not in chats or emails. It is shown only this once.")
+                           : T(L"Schreib ihn auf und bewahre ihn sicher auf. Wenn du das Passwort vergisst, kommst du nur mit diesem Schlüssel wieder an deine Daten. Er wird nur dieses eine Mal angezeigt.",
+                               L"Write it down and keep it safe. If you forget the password, only this key gets you back to your data. It is shown only this once."),
                 S(12), D2D1::RectF(x, y, x + w, y + S(54)), p.sub, false);
         y += S(62);
         D2D1_RECT_F kb = RectF(x, y, w, S(46));
@@ -900,7 +1247,7 @@ public:
         if (pw.empty()) return;
         working = true;
         int m = mode;
-        auto job = [this, email, pw, m] {
+        run([this, email, pw, m] {
             std::wstring e, code;
             bool ok = m == 0 ? DoSignIn(email, pw, e) : DoRegister(email, pw, code, e);
             OnMain([this, ok, e, code] {
@@ -909,13 +1256,84 @@ public:
                 SaveAcct();
                 fPw.set(L""); fPw2.set(L"");
                 focus(nullptr);
-                if (!code.empty()) { recCode = code; recConfirmed = false; }
+                page = 0;
+                ovLoaded = false;
+                notice.clear();
+                if (!code.empty()) { recCode = code; recNew = false; recConfirmed = false; }
                 Log(L"account: %s", code.empty() ? L"signed in" : L"account created");
                 SyncAsync();
                 invalidate();
             });
-        };
-        if (g.headless) job(); else std::thread(job).detach();
+        });
+    }
+
+    void openSheet(int s) {
+        sheet = s;
+        sheetErr.clear();
+        notice.clear();
+        for (TextEdit* e : {&sOld, &sNew, &sNew2}) e->set(L"");
+        focus(&sOld);
+    }
+    void closeSheet() {
+        if (working) return;
+        for (TextEdit* e : {&sOld, &sNew, &sNew2}) { SecureZeroMemory(e->text.data(), e->text.size() * sizeof(wchar_t)); e->set(L""); }
+        sheet = 0;
+        sheetErr.clear();
+        focus(nullptr);
+    }
+    void submitSheet() {
+        if (working || !sheet) return;
+        sheetErr.clear();
+        std::wstring oldPw = sOld.text, newPw = sNew.text;
+        if (oldPw.empty()) return;
+        if (sheet == 1) {
+            if (newPw.size() < 8) { sheetErr = T(L"Das Passwort braucht mindestens 8 Zeichen.", L"The password needs at least 8 characters."); return; }
+            if (newPw != sNew2.text) { sheetErr = T(L"Die Passwörter stimmen nicht überein.", L"The passwords do not match."); return; }
+            if (newPw == oldPw) { sheetErr = T(L"Das neue Passwort ist dasselbe wie das alte.", L"The new password is the same as the old one."); return; }
+        }
+        working = true;
+        int s = sheet;
+        run([this, s, oldPw, newPw] {
+            std::wstring e, code;
+            bool ok = s == 1 ? DoChangePassword(oldPw, newPw, e) : DoNewRecoveryKey(oldPw, code, e);
+            OnMain([this, s, ok, e, code] {
+                working = false;
+                if (!ok) {
+                    sheetErr = e;
+                    if (!signedIn()) closeSheet();
+                    invalidate();
+                    return;
+                }
+                closeSheet();
+                if (s == 1) notice = T(L"Das Passwort ist geändert. Alle anderen Geräte sind abgemeldet.", L"The password is changed. All other devices are signed out.");
+                else {
+                    notice = T(L"Der neue Wiederherstellungsschlüssel gilt. Der alte funktioniert nicht mehr.", L"The new recovery key is in use. The old one no longer works.");
+                    recCode = code;
+                    recNew = true;
+                    recConfirmed = false;
+                }
+                ovLoaded = false;
+                loadOverview();
+                invalidate();
+            });
+        });
+    }
+
+    void signOutOthers() {
+        if (working) return;
+        working = true;
+        notice.clear();
+        run([this] {
+            std::wstring e;
+            bool ok = DoSignOutOthers(e);
+            OnMain([this, ok, e] {
+                working = false;
+                if (ok) notice = T(L"Alle anderen Geräte sind abgemeldet.", L"All other devices are signed out.");
+                else ovErr = e;
+                loadOverview();
+                invalidate();
+            });
+        });
     }
 
     void down(float px, float py, int button) override {
@@ -926,6 +1344,13 @@ public:
             else if (PtIn(doneBtn, px, py) && recConfirmed) { SecureZeroMemory(recCode.data(), recCode.size() * sizeof(wchar_t)); recCode.clear(); }
             return;
         }
+        if (sheet) {
+            for (TextEdit* e : sheetFields())
+                if (PtIn(e->box, px, py)) { focus(e); e->mouseDown(px, py, false); return; }
+            if (PtIn(sheetOk, px, py)) submitSheet();
+            else if (PtIn(sheetCancel, px, py)) closeSheet();
+            return;
+        }
         if (!signedIn()) {
             int s = SegmentAt(seg, 2, px, py);
             if (s >= 0 && !working) { mode = s; err.clear(); return; }
@@ -934,6 +1359,20 @@ public:
             if (mode == 1 && PtIn(fPw2.box, px, py)) { focus(&fPw2); fPw2.mouseDown(px, py, false); return; }
             if (PtIn(mainBtn, px, py)) { submit(); return; }
             if (PtIn(forgot, px, py)) { apps::Open(Server()); return; }
+            return;
+        }
+        int pg = SegmentAt(pageSeg, 3, px, py);
+        if (pg >= 0) {
+            if (pg != page) { page = pg; notice.clear(); if (page != 0 && !ovLoaded) loadOverview(); }
+            return;
+        }
+        if (page == 1) {
+            if (PtIn(pwBtn, px, py) && !working) openSheet(1);
+            else if (PtIn(keyBtn, px, py) && !working) openSheet(2);
+            return;
+        }
+        if (page == 2) {
+            if (PtIn(othersBtn, px, py) && ov.devs.size() > 1) signOutOthers();
             return;
         }
         for (int i = 0; i < 5; ++i)
@@ -949,24 +1388,34 @@ public:
             m.push_back(MenuItem::Header(T(L"Alles bleibt auf diesem PC; es wird nur nicht mehr synchronisiert.", L"Everything stays on this PC; it is just no longer synced.")));
             MenuItem out;
             out.text = T(L"Auf diesem PC abmelden", L"Sign Out on This PC");
-            out.action = [this] { SignOut(); fakeIn = false; invalidate(); };
+            out.action = [this] { SignOut(); fakeIn = false; page = 0; ovLoaded = false; ov = Overview(); notice.clear(); invalidate(); };
             m.push_back(out);
             popup(m, outBtn.left, outBtn.bottom + S(4));
         }
     }
 
+    bool tabOrder(std::vector<TextEdit*> order) {
+        size_t i = 0;
+        while (i < order.size() && order[i] != focused) ++i;
+        bool back = GetKeyState(VK_SHIFT) < 0;
+        focus(order[(i + (back ? order.size() - 1 : 1)) % order.size()]);
+        return true;
+    }
+
     bool keyDown(UINT vk) override {
         if (!recCode.empty()) return vk != VK_TAB;
+        if (sheet) {
+            if (vk == VK_RETURN) { submitSheet(); return true; }
+            if (vk == VK_ESCAPE) { closeSheet(); return true; }
+            if (vk == VK_TAB) return tabOrder(sheetFields());
+            return false;
+        }
         if (signedIn()) return false;
         if (vk == VK_RETURN) { submit(); return true; }
         if (vk == VK_TAB) {
             std::vector<TextEdit*> order{&fEmail, &fPw};
             if (mode == 1) order.push_back(&fPw2);
-            size_t i = 0;
-            while (i < order.size() && order[i] != focused) ++i;
-            bool back = GetKeyState(VK_SHIFT) < 0;
-            focus(order[(i + (back ? order.size() - 1 : 1)) % order.size()]);
-            return true;
+            return tabOrder(order);
         }
         return false;
     }
@@ -1036,8 +1485,9 @@ bool IsOpen() { return g_app && g_app->isOpen(); }
 void Close() { if (g_app) g_app->closeApp(); }
 HWND Window() { return g_app ? g_app->hwnd : nullptr; }
 
-// headless: "demo-out", "demo-create", "demo-in", "demo-key", "crypto <file>", "register <email> <pw>",
-// "signin <email> <pw>", "sync", "signout", "status", "server <url>"
+// headless: "demo-out", "demo-create", "demo-in", "demo-key", "demo-sec", "demo-dev", "demo-pw", "demo-rec", "demo-newkey",
+// "crypto <file>", "register <email> <pw>", "signin <email> <pw>", "sync", "signout", "status", "server <url>",
+// "me", "changepw <old> <new>", "rekey <pw> [<file for the key>]", "others"
 void TestCmd(const std::wstring& cmd) {
     InitMain();
     if (!g_started) Start();
@@ -1052,11 +1502,47 @@ void TestCmd(const std::wstring& cmd) {
         g_app->fPw.set(L"geheimes passwort");
         g_app->fPw2.set(op == L"demo-create" ? L"geheimes passwort" : L"");
         g_app->focus(nullptr);
-    } else if (op == L"demo-in" || op == L"demo-key") {
+    } else if (op == L"demo-in" || op == L"demo-key" || op == L"demo-sec" || op == L"demo-dev" || op == L"demo-pw" || op == L"demo-rec" || op == L"demo-newkey") {
         g_app->openApp();
         g_app->fakeIn = true;
         g_app->fakeEmail = L"anna@example.com";
-        if (op == L"demo-key") g_app->recCode = L"K7QM-2XRD-PL4Z-VN6B-HT3W-9EJC-YS5A-GF2U";
+        g_app->recCode.clear();
+        g_app->sheet = 0;
+        g_app->notice.clear();
+        double now = store::Now();
+        g_app->ov = Overview();
+        g_app->ov.created = now - 86400 * 40;
+        g_app->ov.recChanged = now - 3600 * 2;
+        g_app->ov.devs = {{DeviceName(), now, true}, {L"LAPTOP-ANNA", now - 3600 * 5, false}, {L"Browser", now - 86400 * 3, false}};
+        g_app->ovLoaded = true;
+        g_app->page = op == L"demo-sec" || op == L"demo-pw" || op == L"demo-rec" || op == L"demo-newkey" ? 1 : op == L"demo-dev" ? 2 : 0;
+        if (op == L"demo-pw" || op == L"demo-rec") {
+            g_app->openSheet(op == L"demo-pw" ? 1 : 2);
+            g_app->sOld.set(L"altes passwort");
+            if (op == L"demo-pw") { g_app->sNew.set(L"neues passwort"); g_app->sNew2.set(L"neues pass"); g_app->sheetErr = T(L"Die Passwörter stimmen nicht überein.", L"The passwords do not match."); }
+            g_app->focus(nullptr);
+        }
+        if (op == L"demo-key" || op == L"demo-newkey") { g_app->recCode = L"K7QM-2XRD-PL4Z-VN6B-HT3W-9EJC-YS5A-GF2U"; g_app->recNew = op == L"demo-newkey"; }
+    } else if (op == L"me") {
+        Overview o;
+        std::wstring e;
+        bool ok = FetchOverview(o, e);
+        Log(L"account: overview %s, %d devices, password changed %s, recovery key renewed %s", ok ? L"ok" : e.c_str(), (int)o.devs.size(),
+            o.pwChanged > 0 ? L"yes" : L"no", o.recChanged > 0 ? L"yes" : L"no");
+    } else if (op == L"changepw") {
+        std::wstring e;
+        bool ok = DoChangePassword(a1, a2, e);
+        Log(L"account: changepw %s%s", ok ? L"ok" : L"failed: ", ok ? L"" : e.c_str());
+    } else if (op == L"rekey") {
+        std::wstring e, code;
+        bool ok = DoNewRecoveryKey(a1, code, e);
+        // the key itself is written only to the file named as the second argument (tests read it from there)
+        if (ok && !a2.empty()) WriteBytes(a2, WideToUtf8(code));
+        Log(L"account: rekey %s%s", ok ? L"ok" : L"failed: ", ok ? L"" : e.c_str());
+    } else if (op == L"others") {
+        std::wstring e;
+        bool ok = DoSignOutOthers(e);
+        Log(L"account: others %s%s", ok ? L"ok" : L"failed: ", ok ? L"" : e.c_str());
     } else if (op == L"crypto") {
         // vectors for scripts/test-crypto.mjs on the website side
         std::string out;
@@ -1087,6 +1573,8 @@ void TestCmd(const std::wstring& cmd) {
         Log(L"account: crypto vectors written");
     } else if (op == L"server") {
         SetSettingS(L"accountServer", a1);
+    } else if (op == L"header") {
+        g_testHeader = cmd.size() > 7 ? cmd.substr(7) : L"";
     } else if (op == L"register" || op == L"signin") {
         std::wstring e, code;
         bool ok = op == L"register" ? DoRegister(a1, a2, code, e) : DoSignIn(a1, a2, e);
