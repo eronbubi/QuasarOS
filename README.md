@@ -375,6 +375,14 @@ unverändert übernommen) und wird vorgelesen.</sub></p>
 <td align="center"><b>Aktionen in Spotlight</b><br><sub>Neu in 3.1: Notizen, Erinnerungen, Termine, Timer und Wecker per Eingabetaste</sub></td>
 <td align="center"><b>Timer in der Dynamic Island</b><br><sub>Neu in 3.1: Timer und Stoppuhr laufen sichtbar mit</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/calendar-quick-event.jpg" alt="Kalender mit einem schnellen Termin aus einem Satz"></td>
+<td width="50%"><img src="docs/calculator-programmer.jpg" alt="Der Rechner im Modus Programmierer mit Bit-Raster"></td>
+</tr>
+<tr>
+<td align="center"><b>Kalender</b><br><sub>Neu in 3.1: schneller Termin aus einem Satz, Termine per Maus verschieben</sub></td>
+<td align="center"><b>Rechner für Programmierer</b><br><sub>Neu in 3.1: Hex, Dezimal, Oktal, Bit-Operationen, 64-Bit-Raster</sub></td>
+</tr>
 </table>
 
 <img src="docs/boot-screen.jpg" alt="Startbildschirm mit gezeichneter Stadt" width="100%">
