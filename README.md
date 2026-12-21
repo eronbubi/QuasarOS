@@ -49,6 +49,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 | **Farb-Tags in Dateien** | Rechtsklick → Tags: sieben Farben wie im Finder, als Punkte in Liste und Symbolansicht. Die Seitenleiste zeigt unter „Tags“ alles mit einer Farbe. Die Tags liegen in `file-tags.txt` neben `settings.ini`, die Dateien selbst bleiben unverändert; Umbenennen, Verschieben und Kopieren in Dateien nimmt die Tags mit. In Spotlight zeigt „Rot“ (oder „#rot“) alle roten Dateien. |
 | **Live Text** | „Text kopieren“ in Markieren und Quick Look erkennt den Text in Bildern und Bildschirmfotos (Strg+Umschalt+C in Markieren). Die Texterkennung von Windows läuft auf dem PC, nichts wird hochgeladen; erkannt werden die für dich installierten Sprachen. |
 | **Schnelle Notiz** | Neue Aktion für die aktiven Ecken (Einstellungen → Schreibtisch & Dock): eine neue Notiz, sofort bereit zum Tippen. Leer gelassen verschwindet sie wieder. |
+| **Zuletzt benutzte Apps im Dock** | Wie am Mac: bis zu drei zuletzt geschlossene Apps stehen hinter einer Trennlinie im Dock. Abschaltbar unter Schreibtisch & Dock. |
 | **Umrechnen in Spotlight** | „10 km in mi“, „72 °F in °C“, „5 GB in MiB“, „100 km/h in mph“: Länge, Gewicht, Volumen, Tempo, Fläche, Datenmengen, Zeit, Temperatur, Energie und Druck, ohne Internet. Eingabetaste kopiert das Ergebnis. |
 
 ## Neu in 3.0.1

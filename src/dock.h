@@ -66,6 +66,8 @@ private:
     PopupMenu menu_;
     bool bounce_ = true;                  // bounce while an app opens
     bool dots_ = true;                    // dots under open apps
+    bool recents_ = true;                 // recently used apps after the open ones (setting dockRecents)
+    std::vector<AppEntry> recent_;        // newest first, at most 3, this session only
     bool magOn_ = true;                   // macOS magnification
     float magMax_ = 1.65f;
     Spring mag_;                          // 0..1 how much of the magnification is shown

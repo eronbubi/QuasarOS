@@ -31,6 +31,8 @@ bool Dock::init() {
 void Dock::applySettings() {
     bounce_ = SettingI(L"dockBounce", 1) != 0;
     dots_ = SettingI(L"dockDots", 1) != 0;
+    bool rec = SettingI(L"dockRecents", 1) != 0;
+    if (rec != recents_) { recents_ = rec; if (!firstRefresh_) refresh(); }
     magOn_ = SettingI(L"dockMagnify", 1) != 0;
     magMax_ = std::clamp(SettingI(L"dockMagnifySize", 165) / 100.0f, 1.0f, 2.2f);
     layoutItems();
@@ -219,6 +221,19 @@ void Dock::refresh() {
     std::map<std::wstring, bool> running;
     for (auto& wi : wins) running[wi.key] = true;
 
+    // Everything open now, QuasarOS's own windows included.
+    std::map<std::wstring, bool> openNow = running;
+    for (auto& a : qapps::Running()) openNow[a.key] = true;
+    if (SettingsOpen()) openNow[kSettingsKey] = true;
+    // An app that was open and is closed now becomes a recent app (macOS: recent apps in the Dock).
+    for (auto& b : items_) {
+        if (b.type != tApp || b.pinned || !b.running || b.dying || openNow.count(b.app.key)) continue;
+        if (b.app.key == kSettingsKey || b.app.key == kAppyKey || b.app.key.empty()) continue;
+        recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const AppEntry& a) { return a.key == b.app.key; }), recent_.end());
+        recent_.insert(recent_.begin(), b.app);
+        if (recent_.size() > 3) recent_.resize(3);
+    }
+
     // Keep existing animation state for items that stay.
     std::map<std::wstring, Item> old;
     for (auto& it : items_)
@@ -290,6 +305,19 @@ void Dock::refresh() {
         it.running = true;
         it.bounceStart = 0;
         next.push_back(it);
+    }
+    // Recent apps: closed, not in the Dock otherwise, behind their own separator.
+    if (recents_) {
+        std::vector<AppEntry> show;
+        for (auto& a : recent_) {
+            bool there = false;
+            for (auto& n : next) there |= n.type == tApp && n.app.key == a.key;
+            if (!there && !openNow.count(a.key)) show.push_back(a);
+        }
+        if (!show.empty()) {
+            Item rs; rs.type = tSep; next.push_back(rs);
+            for (auto& a : show) addApp(a, false);
+        }
     }
     Item sep; sep.type = tSep; next.push_back(sep);
     Item dl; dl.type = tDownloads; next.push_back(dl);

@@ -186,6 +186,7 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
             else dock->onMouseUp(lx, ly, 0);
         }
         else if (op == L"dock-leave") dock->onMouseLeave();
+        else if (op == L"dock-refresh") { if (dock) { dock->applySettings(); dock->refresh(); } }   // settings + what the refresh timer does (headless has none)
         else if (op == L"menu") { int i = 0; ws >> i; menubar->testOpen(i); }
         else if (op == L"tray") { int n = 0; ws >> n; menubar->testTray(n); }
         else if (op == L"battery") { int p = 50, c = 0, l = 0; ws >> p >> c >> l; menubar->testBattery(p, c != 0, l != 0); }
