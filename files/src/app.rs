@@ -166,6 +166,7 @@ enum SideKind {
     Drive(String, bool),
     Trash,
     Tag(usize),
+    Recent,
 }
 
 #[derive(Clone)]
@@ -441,6 +442,7 @@ impl App {
     // ---- Sidebar ------------------------------------------------------------------
     fn build_side(&mut self) {
         let mut v = vec![Side { label: tr(T::Favorites).into(), kind: SideKind::Header }];
+        v.push(Side { label: tr(T::Recents).into(), kind: SideKind::Recent });
         let favs = [
             (FOLDERID_Desktop, tr(T::Desktop), Glyph::Desktop),
             (FOLDERID_Downloads, tr(T::Downloads), Glyph::Downloads),
@@ -511,6 +513,7 @@ impl App {
             SideKind::Pc => Some(Loc::Pc),
             SideKind::Drive(r, _) => Some(Loc::Dir(r.clone())),
             SideKind::Tag(i) => Some(Loc::Tag(*i as u8)),
+            SideKind::Recent => Some(Loc::Recent),
             _ => None,
         }
     }
@@ -534,6 +537,11 @@ impl App {
             };
             self.sort = s;
             self.asc = a;
+        }
+        if matches!(self.loc, Loc::Recent) {
+            // newest first, like Finder's Recents ("Date Added" is the time last opened here)
+            self.sort = Sort::Added;
+            self.asc = false;
         }
         self.gen += 1;
         self.loading = true;
@@ -595,6 +603,24 @@ impl App {
                 std::thread::spawn(move || {
                     let drives = fsys::drives();
                     let _ = tx.send(Data::Pc { gen, drives });
+                    post(hw, WM_DATA);
+                });
+            }
+            Loc::Recent => {
+                self.items.clear();
+                self.keys.clear();
+                self.sel.clear();
+                self.view.clear();
+                std::thread::spawn(move || {
+                    unsafe {
+                        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+                    }
+                    let items = fsys::recent_files(150);
+                    unsafe {
+                        windows::Win32::System::Com::CoUninitialize();
+                    }
+                    let _ = tx.send(Data::Found { gen, items, done: false });
+                    let _ = tx.send(Data::Found { gen, items: Vec::new(), done: true });
                     post(hw, WM_DATA);
                 });
             }
@@ -725,6 +751,9 @@ impl App {
             Loc::Tag(t) => {
                 c.push((tag_name(*t as usize), self.loc.clone()));
             }
+            Loc::Recent => {
+                c.push((tr(T::Recents).to_string(), self.loc.clone()));
+            }
             Loc::Pc => {}
         }
         self.crumbs = c;
@@ -742,6 +771,7 @@ impl App {
             }
             Loc::Search { query, .. } => f1(T::SearchTitle, query),
             Loc::Tag(t) => tag_name(*t as usize),
+            Loc::Recent => tr(T::Recents).to_string(),
         };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(t));
@@ -772,7 +802,7 @@ impl App {
                 let r = root.clone();
                 self.go(Loc::Dir(r), true);
             }
-            Loc::Pc | Loc::Tag(_) => {}
+            Loc::Pc | Loc::Tag(_) | Loc::Recent => {}
         }
     }
 
@@ -1080,7 +1110,7 @@ impl App {
 
     /// Search results and tag lists: items from many folders, shown as a list with "Where".
     fn results(&self) -> bool {
-        matches!(self.loc, Loc::Search { .. } | Loc::Tag(_))
+        matches!(self.loc, Loc::Search { .. } | Loc::Tag(_) | Loc::Recent)
     }
 
     fn list_mode(&self) -> bool {
@@ -1434,6 +1464,7 @@ impl App {
                 (SideKind::Drive(p, _), Loc::Dir(d)) => p.eq_ignore_ascii_case(d),
                 (SideKind::Pc, Loc::Pc) => true,
                 (SideKind::Tag(a), Loc::Tag(b)) => *a == *b as usize,
+                (SideKind::Recent, Loc::Recent) => true,
                 _ => false,
             };
             if selected {
@@ -1463,6 +1494,12 @@ impl App {
                     g.line(cx - s(2.0), cy - s(7.0), cx + s(2.0), cy - s(7.0), gc, s(1.5));
                 }
                 SideKind::Tag(i) => g.fill_circle(cx, cy, s(5.5), hex(tags::COLORS[*i], 1.0)),
+                SideKind::Recent => {
+                    // a clock
+                    g.stroke_circle(cx, cy, s(7.0), gc, s(1.5));
+                    g.line(cx, cy, cx, cy - s(4.2), gc, s(1.5));
+                    g.line(cx, cy, cx + s(3.2), cy + s(1.6), gc, s(1.5));
+                }
                 SideKind::Header => {}
             }
             g.text(&sd.label, ltrb(r.left + s(34.0), r.top, r.right - s(4.0), r.bottom), s(13.0), Weight::Regular, t.text, Align::Left);
@@ -1685,6 +1722,8 @@ impl App {
                 if matches!(self.loc, Loc::Search { .. }) { tr(T::Searching).into() } else { String::new() }
             } else if matches!(self.loc, Loc::Tag(_)) {
                 tr(T::NoTagged).into()
+            } else if matches!(self.loc, Loc::Recent) {
+                tr(T::NoRecents).into()
             } else if !self.search.text.is_empty() || matches!(self.loc, Loc::Search { .. }) {
                 tr(T::NoResults).into()
             } else {
@@ -1772,7 +1811,8 @@ impl App {
         g.fill(hr, t.bg);
         g.fill(ltrb(c.left + 8.0 * s, hr.bottom - 1.0, c.right - 8.0 * s, hr.bottom), t.sep);
         let added = self.sort == Sort::Added;
-        let names = [tr(T::ColName), if added { tr(T::ColAdded) } else { tr(T::ColDate) }, if search { tr(T::ColWhere) } else { tr(T::ColKind) }, tr(T::ColSize)];
+        let added_name = if matches!(self.loc, Loc::Recent) { tr(T::ColOpened) } else { tr(T::ColAdded) };
+        let names = [tr(T::ColName), if added { added_name } else { tr(T::ColDate) }, if search { tr(T::ColWhere) } else { tr(T::ColKind) }, tr(T::ColSize)];
         let keys = [Sort::Name, self.date_sort(), Sort::Type, Sort::Size];
         for k in 0..4 {
             let r = ltrb(edges[k], hr.top, edges[k + 1], hr.bottom);
@@ -2008,7 +2048,7 @@ impl App {
                     let text = match &self.loc {
                         Loc::Dir(d) => d.clone(),
                         Loc::Search { root, .. } => root.clone(),
-                        Loc::Pc | Loc::Tag(_) => String::new(),
+                        Loc::Pc | Loc::Tag(_) | Loc::Recent => String::new(),
                     };
                     self.path_edit = TextEdit::new(&text);
                     self.path_edit.select_all();
@@ -3667,6 +3707,7 @@ impl App {
                     self.on_menu(300 + n.min(6));
                 }
             }
+            "recent" => self.go(Loc::Recent, true),
             "tagview" => {
                 if let Ok(n) = arg.parse::<u8>() {
                     self.go(Loc::Tag(n.min(6)), true);

@@ -33,6 +33,8 @@ pub enum Loc {
     Search { root: String, query: String },
     /// everything with one colour tag (tags.rs)
     Tag(u8),
+    /// recently opened files (Windows' Recent folder), newest first
+    Recent,
 }
 
 impl Loc {
@@ -84,6 +86,58 @@ fn visible(d: &WIN32_FIND_DATAW, show_hidden: bool) -> bool {
         return !(a & FILE_ATTRIBUTE_HIDDEN.0 != 0 && a & FILE_ATTRIBUTE_SYSTEM.0 != 0);
     }
     a & FILE_ATTRIBUTE_HIDDEN.0 == 0
+}
+
+/// Recently opened files: the shortcuts in Windows' Recent folder, resolved, newest first. Only
+/// files that still exist; folders are left out (as in Finder's Recents). Needs COM on the
+/// calling thread. QUASAR_RECENT_DIR replaces the folder (tests never show the real list).
+pub fn recent_files(max: usize) -> Vec<Item> {
+    use windows::Win32::System::Com::*;
+    let dir = std::env::var("QUASAR_RECENT_DIR").ok().or_else(|| known_folder(&FOLDERID_Recent));
+    let Some(dir) = dir else { return Vec::new() };
+    let mut links: Vec<(u64, String)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.extension().map(|x| x.eq_ignore_ascii_case("lnk")).unwrap_or(false) {
+                continue;
+            }
+            let t = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            links.push((t, p.to_string_lossy().to_string()));
+        }
+    }
+    links.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<Item> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (opened, lnk) in links.iter().take(max * 3) {
+        if out.len() >= max {
+            break;
+        }
+        let target = unsafe {
+            let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { continue };
+            let Ok(pf) = link.cast::<IPersistFile>() else { continue };
+            if pf.Load(&HSTRING::from(lnk.as_str()), STGM_READ).is_err() {
+                continue;
+            }
+            let mut buf = [0u16; 1024];
+            if link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).is_err() {
+                continue;
+            }
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+        };
+        if target.is_empty() || !seen.insert(target.to_lowercase()) {
+            continue;
+        }
+        if let Some(mut it) = item_for(&target) {
+            if !it.dir {
+                // "Date Added" of this view is the time it was last opened (FILETIME units)
+                it.ctime = (opened + 11_644_473_600) * 10_000_000;
+                out.push(it);
+            }
+        }
+    }
+    out
 }
 
 /// One file or folder by its full path (for the tag lists); None when it is gone.

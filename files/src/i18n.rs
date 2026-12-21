@@ -173,6 +173,9 @@ pub enum T {
     TagGrey,
     NoTagged,
     Markup,
+    Recents,
+    NoRecents,
+    ColOpened,
 }
 
 /// Translations in the order en, de, ru, zh, hi, ar.
@@ -281,6 +284,9 @@ fn row(t: T) -> [&'static str; 6] {
         OpticalDrive => ["CD Drive", "CD-Laufwerk", "CD-дисковод", "CD 驱动器", "CD ड्राइव", "محرك أقراص مضغوطة"],
         Today => ["Today", "Heute", "Сегодня", "今天", "आज", "اليوم"],
         Yesterday => ["Yesterday", "Gestern", "Вчера", "昨天", "कल", "أمس"],
+        ColOpened => ["Last Opened", "Zuletzt geöffnet", "Последнее открытие", "上次打开时间", "आख़िरी बार खोला", "آخر فتح"],
+        Recents => ["Recents", "Zuletzt benutzt", "Недавние", "最近使用", "हाल के", "الأخيرة"],
+        NoRecents => ["No recently opened files.", "Keine zuletzt geöffneten Dateien.", "Нет недавно открытых файлов.", "没有最近打开的文件。", "हाल में खोली गई कोई फ़ाइल नहीं।", "لا توجد ملفات مفتوحة مؤخرًا."],
         Markup => ["Markup", "Markieren", "Разметка", "标记", "मार्कअप", "التعليق التوضيحي"],
         Tags => ["Tags", "Tags", "Теги", "标签", "टैग", "الوسوم"],
         TagRed => ["Red", "Rot", "Красный", "红色", "लाल", "أحمر"],
