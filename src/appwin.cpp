@@ -308,8 +308,10 @@ void AppWindow::onMouseDown(float px, float py, int button) {
 }
 
 void AppWindow::onDoubleClick(float px, float py) {
-    // Windows sends a double click instead of the second press
-    lastDown = 0;
+    // Windows sends a double click instead of the second press: it counts as the second click, so
+    // down() sees clicks == 2 (Calendar: new event, Reminders: new reminder)
+    lastDown = NowSeconds();
+    lastDownX = px; lastDownY = py;
     clicks = 1;
     onMouseDown(px, py, 0);
     clicks = 2;

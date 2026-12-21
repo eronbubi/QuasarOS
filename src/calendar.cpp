@@ -941,7 +941,7 @@ public:
         if (dragMoving && !dragKey.empty())
             if (Ev* e = FindEv(dragId))
                 for (auto& h : dayHits) {
-                    if (!h.key.empty() || !SameDay(h.day, dragNew)) continue;
+                    if (!h.key.empty() || !SameDay(h.day, dragPointDay)) continue;   // where the pointer is (a later chip may be held)
                     const D2D1_RECT_F& cr = h.r;
                     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cr.left + 1.5f, cr.top + 1.5f, cr.right - 1.5f, cr.bottom - 1.5f), S(3), S(3)), Brush(dc, Accent()), S(2));
                     D2D1_RECT_F er = D2D1::RectF(cr.left + S(4), cr.top + S(26), cr.right - S(4), cr.top + S(44));
@@ -1108,9 +1108,11 @@ public:
     std::wstring dragKey, dragId;
     double dragGrab = 0, dragDur = 0, dragNew = 0, dragOrig = 0;   // grab: seconds from the event's start to the pointer
     double dragGrabDay = 0;                                         // month: the day of the chip that was grabbed
+    double dragPointDay = 0;                                        // month: the cell under the pointer
     // dragging on an empty part of the week/day grid: a new event over that time, like the Mac
     bool createArmed = false, creating = false;
     double createA = 0, createB = 0;   // the pressed time and the time under the pointer (15-minute steps)
+    double createDay = 0;               // the pressed column's day
     float createX = 0, createY = 0;
     void createRange(double& s, double& e) const {
         s = std::min(createA, createB);
@@ -1191,7 +1193,7 @@ public:
             if (!g.headless && GetCapture() != hwnd) { createArmed = creating = false; invalidate(); return; }
             if (!creating && std::hypot(px - createX, py - createY) < S(4)) return;
             creating = true;
-            double d = DayStart(createA);
+            double d = createDay;
             double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
             createB = std::clamp(d + std::round(hours * 4) * 900.0, d, AddDays(d, 1));   // on the pressed day
             invalidate();
@@ -1207,6 +1209,7 @@ public:
                 if (h.key.empty() && PtIn(h.r, px, py)) {
                     int days = (int)std::lround((DayStart(h.day) - dragGrabDay) / 86400.0);   // whole days, also across a clock change
                     dragNew = AddDays(dragOrig, days);
+                    dragPointDay = DayStart(h.day);
                     break;
                 }
         } else if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
@@ -1230,8 +1233,8 @@ public:
                 double s, e;
                 createRange(s, e);
                 startNew(DayStart(s), 9);
-                fStart.set(store::TimeText(s));
-                fEnd.set(e >= AddDays(DayStart(s), 1) ? std::wstring(L"23:59") : store::TimeText(e));
+                fStart.set(TimeStr(s));   // HH:MM as the editor reads it ("2:00 PM" would be read as 02:00)
+                fEnd.set(TimeStr(e));     // midnight is 00:00, which saving rolls to the next day
             }
             invalidate();
             return;
@@ -1588,6 +1591,7 @@ public:
                         dragMoving = false;
                         dragResize = onBottomEdge(h.r, px, py);
                         dragGrabDay = DayStart(h.day);
+                        dragPointDay = dragGrabDay;
                         if (view == 2)
                             for (auto& d : dayHits)
                                 if (d.key.empty() && PtIn(d.r, px, py)) dragGrabDay = DayStart(d.day);   // the chip's own day
@@ -1608,7 +1612,8 @@ public:
                 if (h.key == L"#grid" && button == 0 && clicks < 2 && pointerTime(px, py, t)) {
                     createArmed = true;
                     creating = false;
-                    createA = createB = Snap15(t);
+                    createDay = DayStart(h.day);
+                    createA = createB = std::min(Snap15(t), AddDays(createDay, 1) - 900);   // 23:55 does not round into tomorrow
                     createX = px;
                     createY = py;
                     if (!g.headless) SetCapture(hwnd);
@@ -1811,6 +1816,22 @@ void TestCmd(const std::wstring& cmd) {
             return;
         }
         Log(L"calendar monthdragtest: no draggable event");
+        return;
+    }
+    if (op == L"dbltest") {   // a real double click (press, release, WM_LBUTTONDBLCLK) on an empty day cell opens a new event
+        g_app->openApp();
+        g_app->editing = false;
+        for (auto& d : g_app->dayHits) {
+            if (d.key.empty() || d.key == L"#grid") {
+                float x = (d.r.left + d.r.right) / 2, y = d.r.bottom - S(6);
+                g_app->onMouseDown(x, y, 0);
+                g_app->onMouseUp(x, y, 0);
+                g_app->onDoubleClick(x, y);
+                g_app->onMouseUp(x, y, 0);
+                Log(L"calendar dbltest: editing=%d date=%s", g_app->editing ? 1 : 0, g_app->fDate.text.c_str());
+                return;
+            }
+        }
         return;
     }
     if (op == L"duptest") {   // select the first event on screen, Ctrl+D, count events with its title

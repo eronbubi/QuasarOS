@@ -307,9 +307,11 @@ public:
             if (dv >= base || (id == L"FF" && base != 16)) return;
             if (pError) { pError = false; pAcc = 0; pOp.clear(); }
             if (!pEntering) { pCur = 0; pEntering = true; }
-            if (id == L"00") pCur *= (uint64_t)base * (uint64_t)base;
-            else if (id == L"FF") pCur = (pCur << 8) | 0xFF;
-            else pCur = pCur * (uint64_t)base + (uint64_t)dv;
+            // a digit that would not fit into 64 bits is ignored (no silent wrap)
+            const uint64_t kMax = ~0ULL;
+            if (id == L"00") { uint64_t bb = (uint64_t)base * (uint64_t)base; if (pCur > kMax / bb) return; pCur *= bb; }
+            else if (id == L"FF") { if (pCur > (kMax >> 8)) return; pCur = (pCur << 8) | 0xFF; }
+            else { if (pCur > (kMax - (uint64_t)dv) / (uint64_t)base) return; pCur = pCur * (uint64_t)base + (uint64_t)dv; }
             pShowCur = true;
             return;
         }
@@ -839,9 +841,9 @@ public:
     void down(float px, float py, int button) override {
         if (PtIn(histBtn, px, py)) { showHistory = !showHistory; resizeKeep(); return; }
         if (!prog && PtIn(convBtn, px, py)) { conv = !conv; fixUnits(); saveConv(); resizeKeep(); return; }
-        if (conv && PtIn(catRc, px, py)) { catMenu(catRc.left, catRc.bottom + S(4)); return; }
-        if (conv && PtIn(fromRc, px, py)) { unitMenu(true, fromRc.left, fromRc.bottom + S(4)); return; }
-        if (conv && PtIn(toRc, px, py)) { unitMenu(false, toRc.left, toRc.bottom + S(4)); return; }
+        if (conv && !prog && PtIn(catRc, px, py)) { catMenu(catRc.left, catRc.bottom + S(4)); return; }
+        if (conv && !prog && PtIn(fromRc, px, py)) { unitMenu(true, fromRc.left, fromRc.bottom + S(4)); return; }
+        if (conv && !prog && PtIn(toRc, px, py)) { unitMenu(false, toRc.left, toRc.bottom + S(4)); return; }
         int seg = SegmentAt(modeSeg, 3, px, py);
         if (seg >= 0) {
             if (seg == 2) { setProg(true); return; }
@@ -860,7 +862,20 @@ public:
                 if (PtIn(k.first, px, py)) { pressProg(k.second); return; }
             if (PtIn(clearHistBtn, px, py)) { history.clear(); saveHistory(); return; }
             for (auto& h : histHits)
-                if (PtIn(h.first, px, py) && button == 1) { CopyToClipboard(history[h.second].result); return; }
+                if (PtIn(h.first, px, py)) {
+                    const std::wstring& r = history[h.second].result;
+                    if (button == 1) { CopyToClipboard(r); return; }
+                    // the entry's value as the current number (0x.., 0o.. or a decimal one)
+                    std::wstring dgt;
+                    for (wchar_t c : r) if (c != Group() && c != L'\u00A0' && c != L' ') dgt += c;
+                    if (dgt.size() > 2 && dgt[0] == L'0' && (dgt[1] == L'x' || dgt[1] == L'o')) pCur = wcstoull(dgt.c_str() + 2, nullptr, dgt[1] == L'x' ? 16 : 8);
+                    else if (!dgt.empty() && dgt.find_first_not_of(L"-0123456789") == std::wstring::npos) pCur = (uint64_t)_wcstoi64(dgt.c_str(), nullptr, 10);
+                    else return;   // a basic result with a fraction
+                    pShowCur = true;
+                    pEntering = false;
+                    pError = false;
+                    return;
+                }
             if (button == 1 && py < body().top + S(100)) {
                 std::vector<MenuItem> m;
                 MenuItem cp; cp.text = T(L"Ergebnis kopieren", L"Copy Result");
@@ -874,6 +889,9 @@ public:
         for (auto& h : histHits)
             if (PtIn(h.first, px, py)) {
                 std::wstring r = history[h.second].result;
+                // programmer results are tagged 0x / 0o: their value as a decimal integer
+                bool tagged = r.size() > 2 && r[0] == L'0' && (r[1] == L'x' || r[1] == L'o');
+                uint64_t tv = tagged ? wcstoull(r.c_str() + 2, nullptr, r[1] == L'x' ? 16 : 8) : 0;
                 std::wstring internal;
                 for (wchar_t c : r) {
                     if (c == Group() || c == L'\u00A0') continue;
@@ -882,6 +900,7 @@ public:
                     else internal += c;
                 }
                 if (button == 1) { CopyToClipboard(r); return; }
+                if (tagged) { long long sv = (long long)tv; internal = sv < 0 ? L"(" + std::to_wstring(sv) + L")" : std::to_wstring(sv); }
                 if (justEvaluated || ex.empty()) ex = internal;
                 else { if (!IsOp(ex.back()) && ex.back() != L'(') ex += L"*"; ex += internal; }
                 justEvaluated = false;
@@ -1032,6 +1051,8 @@ void TestCmd(const std::wstring& cmd) {
             {10, {L"5", L"xor", L"3", L"="}, 6, false},
             {10, {L"1", L"7", L"mod", L"5", L"="}, 2, false},
             {10, {L"6", L"+", L"*", L"2", L"="}, 12, false},          // a second operator replaces the first
+            {16, {L"FF", L"FF", L"FF", L"FF", L"FF", L"FF", L"FF", L"FF", L"1"}, ~0ULL, false},   // a 17th hex digit is ignored
+            {10, {L"1", L"8", L"4", L"4", L"6", L"7", L"4", L"4", L"0", L"7", L"3", L"7", L"0", L"9", L"5", L"5", L"1", L"6", L"1", L"5", L"9"}, 18446744073709551615ULL, false},
         };
         int fails = 0;
         for (auto& c : cases) {
