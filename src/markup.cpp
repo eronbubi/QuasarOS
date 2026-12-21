@@ -7,6 +7,8 @@
 #include "markup.h"
 #include "textfield.h"
 #include "shell.h"
+#include "island.h"
+#include <shlobj.h>
 #include <wincodec.h>
 #include <sstream>
 
@@ -217,10 +219,11 @@ public:
     std::wstring windowTitle() const override { return T(L"Markieren", L"Markup"); }
 
     bool load(const std::wstring& p, bool shot) {
+        // the open picture is saved first: it may be the same file, which is then read with the marks
+        if (isOpen() && dirty && !discard) saveOrKeep();
         std::vector<uint8_t> v;
         UINT w = 0, h = 0;
         if (!LoadPixels(p, v, w, h)) return false;
-        if (isOpen() && dirty && !discard) save();
         path = p;
         fromShot = shot;
         px = std::move(v);
@@ -489,7 +492,7 @@ public:
             if (PtIn(toolRc[t], x, y)) { finishText(); tool = (Tool)t; status.clear(); return; }
         if (PtIn(undoRc, x, y)) { undo(); return; }
         if (PtIn(redoRc, x, y)) { redoOne(); return; }
-        if (PtIn(doneRc, x, y)) { finishText(); closeApp(); return; }
+        if (PtIn(doneRc, x, y)) { done(); return; }
         if (PtIn(copyRc, x, y)) { finishText(); copy(); return; }
         if (PtIn(dropRc, x, y) && dirty) { discard = true; closeApp(); return; }
         for (int i = 0; i < kColorCount; ++i)
@@ -520,6 +523,7 @@ public:
         if (tool != tPen && tool != tMarker) s.pts.push_back(p);
         shapes.push_back(s);
         dragging = true;
+        if (!g.headless) SetCapture(hwnd);   // a drag that ends outside the window still ends
     }
 
     void move(float x, float y) override {
@@ -585,12 +589,15 @@ public:
         if (ctrl && vk == 'C') { copy(); return true; }
         if (ctrl && vk == 'S') { save(); return true; }
         if (!ctrl && vk >= '1' && vk < '1' + kTools) { tool = (Tool)(vk - '1'); status.clear(); return true; }
-        if (vk == VK_RETURN) { closeApp(); return true; }
+        if (vk == VK_RETURN) { done(); return true; }
         if (vk == VK_ESCAPE && dragging) { dragging = false; if (!shapes.empty()) shapes.pop_back(); return true; }
         return false;
     }
 
     void undo() {
+        if (dragging) return;
+        // an empty text box that is being typed is just dropped, nothing else is undone
+        if (editing >= 0 && editing < (int)shapes.size() && shapes[editing].text.empty()) { finishText(); invalidate(); return; }
         finishText();
         if (shapes.empty()) return;
         redo.push_back(shapes.back());
@@ -600,7 +607,7 @@ public:
         invalidate();
     }
     void redoOne() {
-        if (redo.empty()) return;
+        if (redo.empty() || dragging) return;
         shapes.push_back(redo.back());
         redo.pop_back();
         dirty = true;
@@ -671,6 +678,36 @@ public:
         return true;
     }
 
+    // Done: close only once the picture is saved; on failure the window stays open with the message.
+    void done() {
+        finishText();
+        if (dirty && !save()) { invalidate(); return; }
+        closeApp();
+    }
+
+    // Saves; when the picture's own folder refuses (read-only, locked), a copy goes to the desktop.
+    bool saveOrKeep() {
+        if (save()) return true;
+        PWSTR desk = nullptr;
+        if (FAILED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)) || !desk) return false;
+        std::wstring dir = desk;
+        CoTaskMemFree(desk);
+        if (g.headless) {   // tests never write to the real desktop
+            dir = g.dataDir + L"\\markup-desktop";
+            CreateDirectoryW(dir.c_str(), nullptr);
+        }
+        size_t sl = path.find_last_of(L"\\/");
+        std::wstring name = sl == std::wstring::npos ? path : path.substr(sl + 1);
+        std::wstring keepPath = path;
+        bool keepShot = fromShot;
+        path = dir + L"\\" + name;
+        fromShot = false;   // a new name next to it, nothing on the desktop is replaced
+        bool ok = save();
+        if (!ok) { path = keepPath; fromShot = keepShot; }
+        else IslandNotify(T(L"Markieren", L"Markup"), T(L"Auf dem Schreibtisch gesichert", L"Saved to the desktop"), status, L"");
+        return ok;
+    }
+
     void copy() {
         std::vector<uint8_t> out;
         UINT ow = 0, oh = 0;
@@ -704,7 +741,7 @@ public:
     void closed() override {
         finishText();
         dragging = false;
-        if (dirty && !discard) save();   // Done and closing keep the work, Discard throws it away
+        if (dirty && !discard) saveOrKeep();   // closing keeps the work, Discard throws it away
         px.clear();
         px.shrink_to_fit();
         bmp.Reset();
@@ -783,11 +820,19 @@ void TestCmd(const std::wstring& cmd) {
         w.shapes.back().fontPx = std::max(14.0f, w.baseWidth() * 10.0f);
         w.editing = (int)w.shapes.size() - 1;
     }
+    else if (op == L"emptytext") {   // a new, still empty text box (as right after clicking with the text tool)
+        float a, b;
+        ws >> a >> b;
+        add(tText, {D2D1::Point2F(a, b)});
+        w.editing = (int)w.shapes.size() - 1;
+    }
+    else if (op == L"state") Log(L"markup: state open=%d shapes=%d dirty=%d", w.isOpen() ? 1 : 0, (int)w.shapes.size(), w.dirty ? 1 : 0);
+    else if (op == L"close") w.closeApp();
     else if (op == L"undo") w.undo();
     else if (op == L"redo") w.redoOne();
     else if (op == L"save") Log(L"markup: save %s", w.save() ? L"ok" : L"failed");
     else if (op == L"copy") w.copy();
-    else if (op == L"done") w.closeApp();
+    else if (op == L"done") w.done();
     else if (op == L"discard") { w.discard = true; w.closeApp(); }
     w.invalidate();
 }

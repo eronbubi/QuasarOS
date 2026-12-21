@@ -64,6 +64,8 @@ void LoadAllAsync(std::function<void()> done) {
     }, true);
 }
 
+bool Loading() { return g_loading; }
+
 const std::vector<AppEntry>& All(bool refresh) {
     if (g_loading) return g_all;   // still loading in the background: what we have so far
     if (g_loaded && !refresh) return g_all;

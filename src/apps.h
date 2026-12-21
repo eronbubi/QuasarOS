@@ -44,6 +44,7 @@ namespace apps {
     // QuasarOS file manager "Dateien" (QuasarFiles.exe next to QuasarOS.exe)
     // Loads the app list on a background thread; done() runs on the UI thread afterwards.
     void LoadAllAsync(std::function<void()> done);
+    bool Loading();                       // the background load runs
     std::wstring FilesExe();
     bool FilesEnabled();
     void OpenInFiles(const std::wstring& path);   // "" = Dieser PC

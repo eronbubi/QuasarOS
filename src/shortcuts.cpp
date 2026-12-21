@@ -77,7 +77,7 @@ static void Load() {
         s.id = f[1];
         s.name = store::Unesc(f[2]);
         s.trigger = std::clamp(_wtoi(f[3].c_str()), 0, 2);
-        s.time = f[4];
+        s.time = store::Unesc(f[4]).substr(0, 16);
         s.days = _wtoi(f[5].c_str()) & 0x7F;
         s.enabled = f[6] == L"1";
         s.color = std::clamp(_wtoi(f[7].c_str()), 0, kColorCount - 1);
@@ -100,8 +100,10 @@ static void Save() {
     for (auto& s : g_list) {
         std::wstring acts;
         for (auto& a : s.actions) acts += a.kind + L"\t" + store::Esc(a.arg) + L"\n";
-        wchar_t num[64];
-        swprintf_s(num, L"%d\t%s\t%d\t%d\t%d\t%.0f", s.trigger, s.time.c_str(), s.days, s.enabled ? 1 : 0, s.color, s.modified);
+        wchar_t mod[32];
+        swprintf_s(mod, L"%.0f", s.modified);
+        std::wstring num = std::to_wstring(s.trigger) + L"\t" + store::Esc(s.time.substr(0, 16)) + L"\t" + std::to_wstring(s.days) + L"\t" +
+                           (s.enabled ? L"1" : L"0") + L"\t" + std::to_wstring(s.color) + L"\t" + mod;
         lines.push_back(L"K\t" + s.id + L"\t" + store::Esc(s.name) + L"\t" + num + L"\t" + store::Esc(acts));
     }
     store::WriteLines(FilePath(), lines);
@@ -197,7 +199,13 @@ static void Exec(RunState& r, const Action& a) {
             for (Layer* l : shell.layers) l->invalidate();
         }
     } else if (k == L"volume") {
-        SetVolume(_wtoi(a.arg.c_str()));
+        std::wstring v = a.arg;
+        while (!v.empty() && iswspace(v.back())) v.pop_back();
+        while (!v.empty() && iswspace(v.front())) v.erase(v.begin());
+        if (!v.empty() && v.back() == L'%') v.pop_back();
+        bool num = !v.empty() && v.size() <= 3 && std::all_of(v.begin(), v.end(), [](wchar_t c) { return iswdigit(c) != 0; });
+        if (num) SetVolume(std::clamp(_wtoi(v.c_str()), 0, 100));
+        else Notify(r.name, TF(L"„%s“ ist keine Lautstärke (0 bis 100).", L"“%s” is not a volume (0 to 100).", a.arg));
     } else if (k == L"standby") {
         standby::ShowNow();
     } else if (k == L"lock") {
@@ -208,9 +216,16 @@ static void Exec(RunState& r, const Action& a) {
 }
 
 static void Step() {
+    static bool inStep = false;   // an action can open a modal box, whose loop runs the timer again
+    if (inStep) return;
+    inStep = true;
     double now = NowSeconds();
-    for (auto& r : g_runs)
-        while (r.i < r.acts.size() && now >= r.resumeAt) Exec(r, r.acts[r.i++]);
+    for (size_t k = 0; k < g_runs.size(); ++k)
+        while (g_runs[k].i < g_runs[k].acts.size() && now >= g_runs[k].resumeAt) {
+            Action a = g_runs[k].acts[g_runs[k].i++];
+            Exec(g_runs[k], a);
+        }
+    inStep = false;
     g_runs.erase(std::remove_if(g_runs.begin(), g_runs.end(), [&](const RunState& r) { return r.i >= r.acts.size() && now >= r.resumeAt; }), g_runs.end());
 }
 
@@ -237,8 +252,12 @@ void Tick() {
     ++n;
     Load();
     Step();
-    if (n == 10)   // QuasarOS has started
+    static bool started = false;
+    // QuasarOS has started (and the app list is there, so "Open App" finds the apps)
+    if (!started && n >= 10 && (!apps::Loading() || n >= 120)) {
+        started = true;
         for (auto& s : g_list) if (s.enabled && s.trigger == kStart) Run(s.id);
+    }
     if (n % 5 != 0) return;
     SYSTEMTIME st;
     GetLocalTime(&st);
@@ -317,6 +336,7 @@ public:
     std::vector<std::unique_ptr<TextEdit>> fArgs;
     double dirtyAt = 0;
     float actScroll = 0;
+    float sideScroll = 0;
     // layout of the last frame
     std::vector<std::pair<std::wstring, D2D1_RECT_F>> rowsRc;
     D2D1_RECT_F newRc{}, runRc{}, delRc{}, trigSeg{}, enableRc{}, addRc{}, emptyNew{}, tplA{}, tplB{}, actArea{};
@@ -354,6 +374,8 @@ public:
         invalidate();
     }
     void rebuildArgs() {
+        // the focused field may be one of the action fields: let go before they are freed
+        for (auto& e : fArgs) if (focused == e.get()) focus(nullptr);
         fArgs.clear();
         if (Shortcut* s = cur())
             for (auto& a : s->actions) {
@@ -370,7 +392,8 @@ public:
         if (!s) return;
         bool ch = false;
         if (s->name != fName.text) { s->name = fName.text; ch = true; }
-        if (s->time != fTime.text) { s->time = fTime.text; ch = true; }
+        std::wstring tm = fTime.text.substr(0, 16);   // "08:00"; never a long pasted text
+        if (s->time != tm) { s->time = tm; ch = true; }
         for (size_t i = 0; i < s->actions.size() && i < fArgs.size(); ++i) {
             auto& a = s->actions[i];
             if (a.kind == L"dark") continue;
@@ -438,18 +461,24 @@ public:
         rowsRc.clear();
         float y = r.top + S(56), x = r.left + S(10), w = r.right - r.left - S(20);
         DrawText(dc, T(L"Meine Kurzbefehle", L"My Shortcuts"), Font(S(11.5f), Weight::Semibold), D2D1::RectF(x + S(8), y - S(22), r.right, y), p.sub, true);
+        float listTop = y, listBottom = r.bottom - S(44);
+        sideScroll = std::clamp(sideScroll, 0.0f, std::max(0.0f, g_list.size() * S(46) - (listBottom - listTop)));
+        y -= sideScroll;
+        dc->PushAxisAlignedClip(D2D1::RectF(r.left, listTop, r.right, listBottom), D2D1_ANTIALIAS_MODE_ALIASED);
         for (auto& s : g_list) {
             D2D1_RECT_F rr = D2D1::RectF(x, y, x + w, y + S(44));
-            if (rr.bottom > r.bottom - S(44)) break;
+            if (rr.top > listBottom) break;
+            if (rr.bottom < listTop) { y += S(46); continue; }
             if (s.id == sel) dc->FillRoundedRectangle(D2D1::RoundedRect(rr, S(8), S(8)), Brush(dc, p.sel));
             else if (hot(rr)) dc->FillRoundedRectangle(D2D1::RoundedRect(rr, S(8), S(8)), Brush(dc, p.hover));
             DrawGlyph(dc, D2D1::RectF(rr.left + S(8), rr.top + S(8), rr.left + S(36), rr.top + S(36)), Hex(kColors[s.color]));
             std::wstring name = s.name.empty() ? T(L"Neuer Kurzbefehl", L"New Shortcut") : s.name;
             DrawText(dc, name, Font(S(13), Weight::Semibold), D2D1::RectF(rr.left + S(44), rr.top + S(5), rr.right - S(6), rr.top + S(24)), p.text, true);
             DrawText(dc, triggerText(s), Font(S(11.5f)), D2D1::RectF(rr.left + S(44), rr.top + S(23), rr.right - S(6), rr.top + S(40)), p.sub, true);
-            rowsRc.push_back({s.id, rr});
+            rowsRc.push_back({s.id, D2D1::RectF(rr.left, std::max(rr.top, listTop), rr.right, std::min(rr.bottom, listBottom))});
             y += S(46);
         }
+        dc->PopAxisAlignedClip();
         newRc = D2D1::RectF(x, r.bottom - S(38), x + w, r.bottom - S(12));
         DrawText(dc, std::wstring(L"+  ") + T(L"Neuer Kurzbefehl", L"New Shortcut"), Font(S(12.5f)), D2D1::RectF(newRc.left + S(8), newRc.top, newRc.right, newRc.bottom), hot(newRc) ? p.text : p.sub, true);
     }
@@ -584,7 +613,11 @@ public:
         if (!status.empty()) DrawText(dc, status, Font(S(12)), D2D1::RectF(addRc.right + S(16), by, x + w, by + S(30)), p.sub, true);
     }
 
-    void wheel(float delta) override { actScroll -= delta * S(40); invalidate(); }
+    void wheel(float delta) override {
+        if (mx >= 0 && mx < sidebar().right) sideScroll -= delta * S(40);
+        else actScroll -= delta * S(40);
+        invalidate();
+    }
 
     void addAction(const std::wstring& kind) {
         Shortcut* s = cur();

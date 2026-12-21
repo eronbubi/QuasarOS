@@ -401,17 +401,16 @@ bool SavePng(const std::wstring& path, const uint8_t* bgra, int w, int h, int pi
     if (FAILED(gfx.wic->CreateStream(&stream))) return false;
     if (FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) return false;
     if (FAILED(gfx.wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc))) return false;
-    enc->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+    // every step is checked: a full disk must not look like a saved picture
+    if (FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) return false;
     ComPtr<IWICBitmapFrameEncode> frame;
-    enc->CreateNewFrame(&frame, nullptr);
-    frame->Initialize(nullptr);
-    frame->SetSize(w, h);
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || !frame) return false;
+    if (FAILED(frame->Initialize(nullptr)) || FAILED(frame->SetSize(w, h))) return false;
     WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-    frame->SetPixelFormat(&fmt);
-    frame->WritePixels(h, pitch, pitch * h, (BYTE*)bgra);
-    frame->Commit();
-    enc->Commit();
-    return true;
+    if (FAILED(frame->SetPixelFormat(&fmt)) || fmt != GUID_WICPixelFormat32bppBGRA) return false;
+    if (FAILED(frame->WritePixels(h, pitch, pitch * h, (BYTE*)bgra))) return false;
+    if (FAILED(frame->Commit()) || FAILED(enc->Commit())) return false;
+    return SUCCEEDED(stream->Commit(STGC_DEFAULT));
 }
 
 } // namespace q
