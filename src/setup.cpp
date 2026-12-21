@@ -364,8 +364,8 @@ public:
                                     L"World clock, alarms, stopwatch and timer, the timer also in the Dynamic Island"));
         row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags, mit eigenen Namen; alles mit einer Farbe in der Seitenleiste",
                                                                     L"Right-click > Tags, with your own names; everything with one colour in the sidebar"));
-        DrawText(dc, T(L"Dazu: Termine per Maus verschieben, Notizen, Termine und Timer aus Spotlight, Umrechnen, sicherer synchronisieren.",
-                       L"Plus: drag events in Calendar, notes, events and timers from Spotlight, conversions, safer syncing."),
+        DrawText(dc, T(L"Dazu: Termine per Maus verschieben, Rechner für Programmierer, Aktionen in Spotlight, sicherer synchronisieren.",
+                       L"Plus: drag events in Calendar, a programmer Calculator, actions in Spotlight, safer syncing."),
                  Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
