@@ -164,14 +164,16 @@ bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, do
     int dayOff = -1, weekday = -1, dd = 0, mm = 0, yy = 0, hh = -1, mi = 0;
     static const wchar_t* wdDe[] = {L"sonntag", L"montag", L"dienstag", L"mittwoch", L"donnerstag", L"freitag", L"samstag"};
     static const wchar_t* wdEn[] = {L"sunday", L"monday", L"tuesday", L"wednesday", L"thursday", L"friday", L"saturday"};
+    const std::wstring uiToday = ToLower(T(L"Heute", L"Today")), uiTomorrow = ToLower(T(L"Morgen", L"Tomorrow"));   // the language can change
     auto num = [](const std::wstring& s) { return !s.empty() && s.size() <= 2 && std::all_of(s.begin(), s.end(), [](wchar_t c) { return iswdigit(c) != 0; }); };
     for (size_t i = 0; i < tok.size(); ++i) {
         std::wstring t = ToLower(tok[i]);
         while (!t.empty() && (t.back() == L',' || t.back() == L';')) t.pop_back();
         if (t.empty()) continue;
         if (dayOff < 0 && weekday < 0 && dd == 0) {
-            if (t == L"heute" || t == L"today") { dayOff = 0; kind[i] = kDay; continue; }
-            if (t == L"morgen" || t == L"tomorrow") { dayOff = 1; kind[i] = kDay; continue; }
+            // German and English, plus "today" and "tomorrow" in the UI language
+            if (t == L"heute" || t == L"today" || t == uiToday) { dayOff = 0; kind[i] = kDay; continue; }
+            if (t == L"morgen" || t == L"tomorrow" || t == uiTomorrow) { dayOff = 1; kind[i] = kDay; continue; }
             if (t == L"übermorgen") { dayOff = 2; kind[i] = kDay; continue; }
             bool found = false;
             for (int w = 0; w < 7 && !found; ++w)

@@ -6,6 +6,9 @@
 #include "appwin.h"
 #include "shortcuts.h"
 #include "clock.h"
+#include "notes.h"
+#include "reminders.h"
+#include "calendar.h"
 #include "qapps.h"
 #include "apps.h"
 #include "shell.h"
@@ -40,7 +43,7 @@ static std::vector<Shortcut> g_list;
 static bool g_loaded = false;
 static const uint32_t kColors[] = {0x0A84FF, 0xFF9F0A, 0x30D158, 0xBF5AF2, 0xFF375F, 0x5E5CE6};
 static const int kColorCount = 6;
-static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop", L"timer"};
+static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop", L"timer", L"note", L"reminder"};
 // i18n-table: {de, en} pairs below are translated with T()
 static const wchar_t* kKindNames[][2] = {
     {L"App öffnen", L"Open App"},
@@ -55,8 +58,10 @@ static const wchar_t* kKindNames[][2] = {
     {L"Bildschirmfoto", L"Take Screenshot"},
     {L"Schreibtisch zeigen", L"Show Desktop"},
     {L"Timer starten", L"Start Timer"},
+    {L"Notiz anlegen", L"Create Note"},
+    {L"Erinnerung anlegen", L"Add Reminder"},
 };
-static const int kKindCount = 12;
+static const int kKindCount = 14;
 // actions without a setting
 static bool NoArg(const std::wstring& k) { return k == L"standby" || k == L"lock" || k == L"screenshot" || k == L"desktop"; }
 static int KindIndex(const std::wstring& k) {
@@ -222,6 +227,16 @@ static void Exec(RunState& r, const Action& a) {
         fx::ToggleShowDesktop();
     } else if (k == L"notify") {
         Notify(r.name, a.arg);
+    } else if (k == L"note") {
+        if (!a.arg.empty()) notes::Add(a.arg);
+    } else if (k == L"reminder") {
+        if (!a.arg.empty()) {
+            std::wstring t;
+            double due = 0, end = 0;
+            bool dayOnly = false;
+            if (calendar::ParseQuick(a.arg, t, due, end, dayOnly)) reminders::Add(t, due, !dayOnly);   // "tomorrow 9am ..."
+            else reminders::Add(a.arg);
+        }
     } else if (k == L"timer") {
         double secs = 0;
         if (clock::ParseDuration(a.arg, secs)) clock::StartTimer(secs);
@@ -602,6 +617,8 @@ public:
                                     : a.kind == L"volume" ? T(L"0 bis 100", L"0 to 100")
                                     : a.kind == L"wait" ? T(L"Sekunden", L"Seconds")
                                     : a.kind == L"timer" ? T(L"Dauer, z. B. 10 min", L"Duration, e.g. 10 min")
+                                    : a.kind == L"note" ? T(L"Text der Notiz", L"Note text")
+                                    : a.kind == L"reminder" ? T(L"z. B. morgen 9 Uhr Zahnarzt anrufen", L"e.g. tomorrow 9am call the dentist")
                                     : T(L"Text der Mitteilung", L"Notification text");
                     DrawField(dc, field, *fArgs[i], ph, 13);
                     if (a.kind == L"app" && !fArgs[i]->text.empty() && !fArgs[i]->focus) {
