@@ -154,9 +154,10 @@ static bool BaseQuery(const std::wstring& text, std::wstring& shown, std::wstrin
     else if (target == L"dec" || target == L"dez" || target == L"dezimal" || target == L"decimal") to = 10;
     else return false;
     if (to == fromBase) return false;   // nothing to convert
-    shown = BaseText(v, to, true);
-    copy = BaseText(v, to, false);
-    from = BaseText(v, fromBase, true, neg);   // the input as typed (no "-1" for 18446744073709551615)
+    // decimals signed only when a negative number was typed ("0xFFFFFFFFFFFFFFFF" is 18446744073709551615)
+    shown = BaseText(v, to, true, neg);
+    copy = BaseText(v, to, false, neg);
+    from = neg ? L"-" + BaseText(0 - v, fromBase, true, false) : BaseText(v, fromBase, true, false);   // as typed
     return true;
 }
 

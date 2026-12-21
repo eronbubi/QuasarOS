@@ -1114,7 +1114,7 @@ public:
     double createA = 0, createB = 0;   // the pressed time and the time under the pointer (15-minute steps)
     double createDay = 0;               // the pressed column's day
     // what the first press of a possible double click hit
-    bool pressValid = false, pressOcc = false;
+    bool pressValid = false, pressOcc = false, doubleDone = false;
     double pressDay = 0;
     int pressHour = -1;
     float createX = 0, createY = 0;
@@ -1545,9 +1545,12 @@ public:
         // editor or switched the month, so the same pixel can now be another day.
         if (clicks >= 2 && button == 0 && pressValid) {
             pressValid = false;
+            doubleDone = true;
             if (!pressOcc) startNew(pressDay, pressHour);   // an event opened on the first click already
             return;
         }
+        if (clicks >= 3 && button == 0 && doubleDone) return;   // a triple click: the double click did it all
+        doubleDone = false;
         pressValid = false;
         if (quick) {   // a click outside the card closes it, like a popover
             if (PtIn(quickRc, px, py)) { focus(&fQuick); return; }
@@ -1637,12 +1640,7 @@ public:
                     createY = py;
                     if (!g.headless) SetCapture(hwnd);
                 }
-                if (clicks >= 2) {
-                    int hour = -1;
-                    if (h.key == L"#grid") hour = std::clamp((int)((py - gridY0) / gridHour), 0, 23);
-                    else if (view == 2) hour = 9;
-                    startNew(h.day, hour);
-                }
+                // (a double click is handled at the top of down(), on the day its first press hit)
                 if (view == 2 && clicks < 2 && button == 0 && (Lt(h.day).wMonth != Lt(shownDay).wMonth)) shownDay = h.day;
                 return;
             }
@@ -1847,7 +1845,10 @@ void TestCmd(const std::wstring& cmd) {
                 g_app->onMouseUp(x, y, 0);
                 g_app->onDoubleClick(x, y);
                 g_app->onMouseUp(x, y, 0);
-                Log(L"calendar dbltest: editing=%d date=%s", g_app->editing ? 1 : 0, g_app->fDate.text.c_str());
+                std::wstring after2 = g_app->fDate.text;
+                g_app->onMouseDown(x, y, 0);   // a third press on the same spot (a triple click) changes nothing
+                g_app->onMouseUp(x, y, 0);
+                Log(L"calendar dbltest: editing=%d date=%s, after a third press %s", g_app->editing ? 1 : 0, after2.c_str(), g_app->fDate.text.c_str());
                 return;
             }
         }

@@ -2564,7 +2564,7 @@ impl App {
             41 => {
                 // the folder is selected (not renamed at once: the items are still being moved in)
                 if let (Some(d), true) = (dir, matches!(self.loc, Loc::Dir(_)) && !paths.is_empty()) {
-                    let inside: Vec<String> = paths.iter().filter(|p| fsys::parent(p).map(|q| q.eq_ignore_ascii_case(&d)).unwrap_or(false)).cloned().collect();
+                    let inside = paths.clone();   // a folder view lists only that folder's items
                     if !inside.is_empty() {
                         if let Some(f) = ops::new_folder_named(&d, tr(T::NewFolderItemsName)) {
                             ops::run(self.hwnd, ops::Op::Move(inside, f.clone()));
@@ -2791,10 +2791,6 @@ impl App {
         let shift = down(VK_SHIFT);
         // global shortcuts
         if alt {
-            if vk == VK_N && down(VK_CONTROL) {   // Ctrl+Alt+N: new folder with the selection
-                self.on_menu(41);
-                return true;
-            }
             match vk {
                 VK_LEFT => self.go_back(),
                 VK_RIGHT => self.go_fwd(),
@@ -2805,8 +2801,16 @@ impl App {
             }
             return true;
         }
-        if ctrl {
+        // AltGr is Ctrl+Alt too: it types characters (Polish "ń"), it is no shortcut
+        if ctrl && !down(VK_RMENU) {
             match vk {
+                VK_N if down(VK_MENU) => {
+                    // Ctrl+Alt+N arrives as WM_KEYDOWN (not SYSKEYDOWN): new folder with the selection
+                    if self.focus == Focus::Content {
+                        self.on_menu(41);
+                    }
+                    return true;
+                }
                 VK_L => {
                     let p = self.path_rect();
                     self.press = None;

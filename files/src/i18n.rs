@@ -243,7 +243,7 @@ fn row(t: T) -> [&'static str; 6] {
         CopyPath => ["Copy as Pathname", "Pfad kopieren", "Скопировать путь", "拷贝路径", "पथ कॉपी करें", "نسخ المسار"],
         MoreOptions => ["More Options…", "Weitere Optionen …", "Другие параметры…", "更多选项…", "अधिक विकल्प…", "مزيد من الخيارات…"],
         NewFolder => ["New Folder", "Neuer Ordner", "Новая папка", "新建文件夹", "नया फ़ोल्डर", "مجلد جديد"],
-        NewFolderWithItems => ["New Folder with Selection ({0} Items)", "Neuer Ordner mit Auswahl ({0} Objekte)", "Новая папка с выбранным ({0})", "用所选项目新建文件夹（{0} 项）", "चयन के साथ नया फ़ोल्डर ({0} आइटम)", "مجلد جديد بالعناصر المحددة ({0})"],
+        NewFolderWithItems => ["New Folder with Selection ({0})", "Neuer Ordner mit Auswahl ({0})", "Новая папка с выбранным ({0})", "用所选项目新建文件夹（{0}）", "चयन के साथ नया फ़ोल्डर ({0})", "مجلد جديد بالعناصر المحددة ({0})"],
         NewFolderItemsName => ["New Folder With Items", "Neuer Ordner mit Objekten", "Новая папка с объектами", "包含项目的新建文件夹", "आइटम वाला नया फ़ोल्डर", "مجلد جديد يحتوي على عناصر"],
         NewTextDoc => ["New Text Document", "Neues Textdokument", "Новый текстовый документ", "新建文本文稿", "नया टेक्स्ट दस्तावेज़", "مستند نصي جديد"],
         Folder => ["Folder", "Ordner", "Папка", "文件夹", "फ़ोल्डर", "مجلد"],
