@@ -13,5 +13,10 @@ std::vector<Hit> Recent(int max = 4);
 std::wstring TitleOf(const std::wstring& text);
 void Open(const std::wstring& arg);   // arg: a note id or empty
 void Reload();                        // after the sync replaced notes.txt
+// tests (account sync test): open a note, type into it, the editor's text
+void TestOpenNote(const std::wstring& id);
+void TestType(const std::wstring& text);
+std::wstring TestEditorText();
+void TestCommit();
 
 } // namespace q::notes

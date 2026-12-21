@@ -31,6 +31,7 @@
 #include <array>
 #include <set>
 #include <map>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <functional>
@@ -111,23 +112,31 @@ static std::string HashText(const std::string& s) {
 }
 static void Random(uint8_t* p, size_t n) { BCryptGenRandom(nullptr, p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG); }
 
-static std::string ReadBytes(const std::wstring& path, bool* exists = nullptr) {
+// exists: the file is there. unreadable (optional): it is there but could not be read (locked).
+static std::string ReadBytes(const std::wstring& path, bool* exists = nullptr, bool* unreadable = nullptr) {
+    bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (exists) *exists = there;
+    if (unreadable) *unreadable = false;
+    if (!there) return {};
     std::ifstream f(path, std::ios::binary);
-    if (exists) *exists = (bool)f;
-    if (!f) return {};
+    if (!f) { if (unreadable) *unreadable = true; return {}; }
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
 }
+// A temporary file, flushed to the disk, then renamed over the old one: a power cut never leaves
+// an empty or half-written file behind (that would look like "everything deleted" to the sync).
 static bool WriteBytes(const std::wstring& path, const std::string& data) {
     std::wstring tmp = path + L".synctmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f.write(data.data(), (std::streamsize)data.size());
-        if (!f) return false;
-    }
-    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD done = 0;
+    bool ok = data.empty() || (WriteFile(h, data.data(), (DWORD)data.size(), &done, nullptr) && done == data.size());
+    ok = ok && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (ok) ok = MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
 }
 
 // ---- crypto (BCrypt) --------------------------------------------------------------------------
@@ -245,7 +254,7 @@ static std::atomic<bool> g_busy{false};
 static std::atomic<bool> g_stop{false};
 static bool g_started = false;
 static DWORD g_mainTid = 0;
-static HWND g_msgWnd = nullptr;
+static std::atomic<HWND> g_msgWnd{nullptr};
 static class AccountApp* g_app = nullptr;
 
 static std::wstring DatPath() { return g.dataDir + L"\\account.dat"; }
@@ -311,17 +320,20 @@ static void InitMain() {
 // Files of the apps are only read and written on the shell thread, between the apps' own saves.
 static bool OnMain(std::function<void()> fn) {
     if (g_stop) return false;
-    if (GetCurrentThreadId() == g_mainTid || !g_msgWnd) { fn(); return true; }
-    return SendMessageW(g_msgWnd, WM_APP + 1, 0, (LPARAM)&fn) == 1;
+    if (GetCurrentThreadId() == g_mainTid) { fn(); return true; }
+    HWND w = g_msgWnd;   // gone after Shutdown, or never made: the work is not done on a worker instead
+    return w && SendMessageW(w, WM_APP + 1, 0, (LPARAM)&fn) == 1;
 }
 static void Redraw();
 
 // ---- what is synced ---------------------------------------------------------------------------
-struct SyncFile { const wchar_t* name; int cat; bool ini; };
+// ini: key=value lines. whole: an ini file whose keys belong together (numbered lists such as the
+// Dock's pin.1, pin.2 ...), merged as one piece, never key by key.
+struct SyncFile { const wchar_t* name; int cat; bool ini; bool whole; };
 static const SyncFile kFiles[] = {
-    {L"settings.ini", 0, true}, {L"glass.ini", 0, true}, {L"dock.ini", 0, true},
-    {L"widgets.ini", 1, true}, {L"widgets-data.ini", 1, true},
-    {L"notes.txt", 2, false}, {L"reminders.txt", 3, false}, {L"calendar.txt", 4, false},
+    {L"settings.ini", 0, true, false}, {L"glass.ini", 0, true, false}, {L"dock.ini", 0, true, true},
+    {L"widgets.ini", 1, true, true}, {L"widgets-data.ini", 1, true, true},
+    {L"notes.txt", 2, false, false}, {L"reminders.txt", 3, false, false}, {L"calendar.txt", 4, false, false},
 };
 static const wchar_t* kCatKey[5] = {L"syncSettings", L"syncWidgets", L"syncNotes", L"syncReminders", L"syncCalendar"};
 static bool CatOn(int c) { return SettingI(kCatKey[c], 1) != 0; }
@@ -395,6 +407,27 @@ static Map Merge3(const Map& base, const Map& local, const Map& remote, bool hav
 
 // The text of a file as it is synced (device settings left out), canonical so that equal content
 // compares equal.
+// calendar.txt: a calendar record is "C\tid\tname\tcolor\turl\tmodified\tdeleted\tvisible\tfetched";
+// when this PC last fetched a subscription is its own business.
+static const size_t kCalFetched = 8;
+static std::wstring CalField(const std::wstring& line, size_t idx, const std::wstring* put) {
+    std::vector<std::wstring> f;
+    size_t a = 0;
+    for (;;) {
+        size_t b = line.find(L'\t', a);
+        f.push_back(line.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a));
+        if (b == std::wstring::npos) break;
+        a = b + 1;
+    }
+    if (idx >= f.size()) return put ? line : L"";
+    if (!put) return f[idx];
+    f[idx] = *put;
+    std::wstring out;
+    for (size_t i = 0; i < f.size(); ++i) out += (i ? L"\t" : L"") + f[i];
+    return out;
+}
+static bool IsCalFile(const SyncFile& f) { return std::wstring(f.name) == L"calendar.txt"; }
+
 static std::string SyncText(const SyncFile& f, const std::string& bytes) {
     if (f.ini) {
         Map m = ParseIni(bytes);
@@ -404,7 +437,12 @@ static std::string SyncText(const SyncFile& f, const std::string& bytes) {
     }
     Records r = ParseRecords(bytes);
     std::wstring t;
-    for (auto& k : r.order) t += r.lines[k] + L"\n";
+    static const std::wstring zero = L"0";
+    for (auto& k : r.order) {
+        std::wstring line = r.lines[k];
+        if (IsCalFile(f) && line.rfind(L"C\t", 0) == 0) line = CalField(line, kCalFetched, &zero);
+        t += line + L"\n";
+    }
     return WideToUtf8(t);
 }
 // Order does not count when comparing record files (each PC keeps its own order of new records),
@@ -420,6 +458,12 @@ static std::string Canon(const SyncFile& f, const std::string& text) {
     return out;
 }
 static std::string MergeText(const SyncFile& f, const std::string& base, const std::string& local, const std::string& remote, bool haveBase) {
+    if (f.whole) {
+        // one piece: the side that changed wins; both changed: this PC; first sync: the account
+        if (!haveBase) return remote.empty() ? local : remote;
+        if (Canon(f, local) == Canon(f, base)) return remote;
+        return local;
+    }
     if (f.ini) return IniText(Merge3(ParseIni(base), ParseIni(local), ParseIni(remote), haveBase));
     Records b = ParseRecords(base), l = ParseRecords(local), r = ParseRecords(remote);
     Map m = Merge3(b.lines, l.lines, r.lines, haveBase);
@@ -437,6 +481,21 @@ static std::string MergeText(const SyncFile& f, const std::string& base, const s
 
 // The local file with the synced text put in (settings keep this PC's own keys).
 static std::string LocalWith(const SyncFile& f, const std::string& oldLocal, const std::string& synced) {
+    if (IsCalFile(f)) {
+        // this PC's own fetch times go back into the calendar records
+        Records old = ParseRecords(oldLocal), now = ParseRecords(synced);
+        std::wstring t;
+        for (auto& k : now.order) {
+            std::wstring line = now.lines[k];
+            auto it = old.lines.find(k);
+            if (line.rfind(L"C\t", 0) == 0 && it != old.lines.end()) {
+                std::wstring v = CalField(it->second, kCalFetched, nullptr);
+                if (!v.empty()) line = CalField(line, kCalFetched, &v);
+            }
+            t += line + L"\n";
+        }
+        return WideToUtf8(t);
+    }
     if (std::wstring(f.name) != L"settings.ini") return synced;
     Map m = ParseIni(synced);
     for (auto& [k, v] : ParseIni(oldLocal)) if (DeviceKey(k)) m[k] = v;
@@ -473,7 +532,42 @@ static void Reload(const SyncFile& f, const std::string& oldLocal, const std::st
 
 // ---- talking to the server --------------------------------------------------------------------
 static std::wstring g_testHeader;     // headless tests only: one extra header (a preview deployment's access cookie)
+// ---- a server in memory, for the headless sync test only ----------------------------------------
+struct FakeItem { int version = 0; std::string blob; };
+static bool g_fakeOn = false;
+static std::map<std::string, FakeItem> g_fake;
+static std::function<void(const std::string&)> g_fakeBeforePut;   // another PC writing just before a PUT
+static net::Response FakeCall(const std::wstring& method, const std::wstring& path, const std::string& body) {
+    net::Response r;
+    r.status = 200;
+    if (method == L"GET" && path == L"/api/items") {
+        std::string items;
+        for (auto& [n, it] : g_fake) items += (items.empty() ? "" : ",") + std::string("{\"name\":\"") + n + "\",\"version\":" + std::to_string(it.version) + "}";
+        r.body = "{\"items\":[" + items + "]}";
+    } else if (method == L"GET" && path.rfind(L"/api/items?name=", 0) == 0) {
+        std::string n = WideToUtf8(path.substr(16));
+        auto it = g_fake.find(n);
+        if (it == g_fake.end()) { r.status = 404; r.body = "{\"error\":\"missing\"}"; }
+        else r.body = "{\"name\":\"" + n + "\",\"version\":" + std::to_string(it->second.version) + ",\"blob\":\"" + it->second.blob + "\"}";
+    } else if (method == L"PUT" && path == L"/api/items") {
+        std::string n = net::JsonGet(body, "name");
+        if (g_fakeBeforePut) { auto hook = g_fakeBeforePut; g_fakeBeforePut = nullptr; hook(n); }
+        int base = (int)net::JsonNum(body, "base", 0), cur = g_fake.count(n) ? g_fake[n].version : 0;
+        if (base != cur) {
+            r.status = 409;
+            r.body = "{\"error\":\"conflict\",\"version\":" + std::to_string(cur) + ",\"blob\":\"" + (cur ? g_fake[n].blob : "") + "\"}";
+        } else {
+            g_fake[n] = FakeItem{cur + 1, net::JsonGet(body, "blob")};
+            r.body = "{\"version\":" + std::to_string(cur + 1) + "}";
+        }
+    } else if (method == L"POST") {
+        r.body = "{\"ok\":true}";
+    } else r.status = 400;
+    return r;
+}
+
 static net::Response Call(const std::wstring& method, const std::wstring& path, const std::string& body, const std::string& token) {
+    if (g.headless && g_fakeOn) return FakeCall(method, path, body);
     std::wstring h = L"Content-Type: application/json\r\n";
     if (!token.empty()) h += L"Authorization: Bearer " + Utf8ToWide(token) + L"\r\n";
     if (g.headless && !g_testHeader.empty()) h += g_testHeader + L"\r\n";
@@ -501,6 +595,7 @@ static void SignedOutRemotely() {
         std::lock_guard<std::mutex> l(g_mx);
         if (g_acct.in) g_lastEmail = g_acct.email;
         g_acct.token.clear();
+        SecureZeroMemory(g_acct.mk.data(), g_acct.mk.size());
         g_acct.in = false;
     }
     SaveAcct();
@@ -518,78 +613,105 @@ static void WipeSyncState() {
     DeleteFileW((SyncDir() + L"\\state.ini").c_str());
 }
 
-// One file. Returns false when the sync has to stop (signed out, no connection).
-static bool SyncFileOnce(const SyncFile& f, int remoteVer, const Acct& a, KeyFile& st) {
+// One file. kStop: the sync has to stop (signed out, no connection, a file could not be written).
+// kSkip: this file is left for the next round (locked, cannot be decrypted, too many conflicts).
+enum class Res { kOk, kStop, kSkip };
+static Res SyncFileOnce(const SyncFile& f, int remoteVer, const Acct& a, KeyFile& st) {
     std::string name = WideToUtf8(f.name);
     std::wstring path = g.dataDir + L"\\" + f.name;
     int knownVer = st.geti(std::wstring(L"ver.") + f.name, 0);
     bool haveBase = false;
     std::string base = ReadBytes(BasePath(f), &haveBase);
     std::string local;
-    bool localExists = false;
-    if (!OnMain([&] { local = ReadBytes(path, &localExists); })) return false;
+    bool localExists = false, unreadable = false;
+    if (!OnMain([&] { local = ReadBytes(path, &localExists, &unreadable); })) return Res::kStop;
+    if (unreadable || local.find('\0') != std::string::npos) {
+        Log(L"account: %s cannot be read right now, left for the next sync", f.name);
+        return Res::kSkip;
+    }
     std::string localSync = SyncText(f, local);
     bool localChanged = !haveBase || Utf8ToWide(HashText(Canon(f, localSync))) != st.get(std::wstring(L"hash.") + f.name, L"");
     bool remoteChanged = remoteVer != knownVer;
-    if (!localChanged && !remoteChanged) return true;
-    if (remoteVer == 0 && !localExists) return true;   // nothing anywhere
+    if (!localChanged && !remoteChanged) return Res::kOk;
+    if (remoteVer == 0 && !localExists) return Res::kOk;   // nothing anywhere
 
     std::string remote = haveBase ? base : std::string();
     int ver = remoteVer;
     if (remoteVer > 0 && (remoteChanged || !haveBase)) {
         net::Response r = Call(L"GET", L"/api/items?name=" + std::wstring(f.name), "", a.token);
-        if (r.status == 401) { SignedOutRemotely(); return false; }
-        if (r.status != 200) { SetStatus(NetError(r), true); return false; }
+        if (r.status == 401) { SignedOutRemotely(); return Res::kStop; }
+        if (r.status != 200) { SetStatus(NetError(r), true); return Res::kStop; }
         if (!Open(a.mk.data(), net::JsonGet(r.body, "blob"), name, remote)) {
             Log(L"account: %s cannot be decrypted, left alone", f.name);
-            return true;
+            return Res::kSkip;
         }
         ver = (int)net::JsonNum(r.body, "version", remoteVer);
         remote = SyncText(f, remote);
     }
     bool remoteExists = ver > 0;
+    std::string baseSync = haveBase ? SyncText(f, base) : std::string();
 
     for (int attempt = 0; attempt < 4; ++attempt) {
         std::string merged;
-        bool wrote = false;
+        bool wrote = false, writeFailed = false;
         if (!OnMain([&] {
-                std::string now = ReadBytes(path);   // again: an app may have saved meanwhile
+                bool there = false, locked = false;
+                std::string now = ReadBytes(path, &there, &locked);   // again: an app may have saved meanwhile
+                if (locked || now.find('\0') != std::string::npos) { writeFailed = true; return; }
                 std::string nowSync = SyncText(f, now);
-                merged = remoteExists ? MergeText(f, haveBase ? SyncText(f, base) : std::string(), nowSync, remote, haveBase) : nowSync;
+                // A settings file without a single key next to a base that has some is not a choice
+                // anybody makes: it was lost. Then nothing counts as deleted; the account fills it again.
+                bool trustBase = haveBase && !(f.ini && Canon(f, nowSync).empty() && !Canon(f, baseSync).empty());
+                merged = remoteExists ? MergeText(f, trustBase ? baseSync : std::string(), nowSync, remote, trustBase) : nowSync;
                 if (Canon(f, merged) != Canon(f, nowSync)) {
                     std::string full = LocalWith(f, now, merged);
                     if (WriteBytes(path, full)) { Reload(f, now, full); wrote = true; }
+                    else writeFailed = true;
                 }
-            })) return false;
+            })) return Res::kStop;
+        if (writeFailed) {
+            // the base must not move ahead of the file, or the next sync takes the old file for deletions
+            Log(L"account: %s could not be read or written, left for the next sync", f.name);
+            return Res::kSkip;
+        }
         if (wrote) Log(L"account: %s updated from the account", f.name);
         if (remoteExists && Canon(f, merged) == Canon(f, remote)) {
             knownVer = ver;
         } else {
             std::string blob = Seal(a.mk.data(), merged, name);
-            if (blob.empty()) return false;
+            if (blob.empty()) return Res::kStop;
             std::string body = "{\"name\":\"" + name + "\",\"blob\":\"" + blob + "\",\"base\":" + std::to_string(remoteExists ? ver : 0) + "}";
             net::Response r = Call(L"PUT", L"/api/items", body, a.token);
-            if (r.status == 401) { SignedOutRemotely(); return false; }
+            if (r.status == 401) { SignedOutRemotely(); return Res::kStop; }
             if (r.status == 409) {
-                // another PC was faster: merge its version in and try again
+                // Another PC was faster. The file now holds merged = this PC + the account version we
+                // had, so that version is the common base for merging the newer one in.
+                if (remoteExists) { baseSync = remote; haveBase = true; }
                 std::string plain;
                 ver = (int)net::JsonNum(r.body, "version", 0);
                 remoteExists = ver > 0;
-                if (remoteExists && Open(a.mk.data(), net::JsonGet(r.body, "blob"), name, plain)) remote = SyncText(f, plain);
+                if (remoteExists) {
+                    if (!Open(a.mk.data(), net::JsonGet(r.body, "blob"), name, plain)) {
+                        Log(L"account: %s cannot be decrypted, left alone", f.name);
+                        return Res::kSkip;
+                    }
+                    remote = SyncText(f, plain);
+                }
                 continue;
             }
-            if (r.status != 200) { SetStatus(NetError(r), true); return false; }
+            if (r.status != 200) { SetStatus(NetError(r), true); return Res::kStop; }
             knownVer = (int)net::JsonNum(r.body, "version", ver + 1);
             Log(L"account: %s uploaded (version %d)", f.name, knownVer);
         }
         CreateDirectoryW(SyncDir().c_str(), nullptr);
-        WriteBytes(BasePath(f), merged);
+        if (!WriteBytes(BasePath(f), merged)) return Res::kSkip;
         st.seti(std::wstring(L"ver.") + f.name, knownVer);
         st.set(std::wstring(L"hash.") + f.name, Utf8ToWide(HashText(Canon(f, merged))));
         SaveState(st);
-        return true;
+        return Res::kOk;
     }
-    return true;
+    Log(L"account: %s kept changing on the server, left for the next sync", f.name);
+    return Res::kSkip;
 }
 
 static void SyncNow() {
@@ -610,17 +732,19 @@ static void SyncNow() {
         st.set(L"email", a.email);
         SaveState(st);
     }
-    bool ok = true;
+    bool ok = true, skipped = false;
     for (auto& f : kFiles) {
         if (g_stop) return;
         if (!CatOn(f.cat)) continue;
-        if (!SyncFileOnce(f, remote.count(f.name) ? remote[f.name] : 0, a, st)) { ok = false; break; }
+        Res res = SyncFileOnce(f, remote.count(f.name) ? remote[f.name] : 0, a, st);
+        if (res == Res::kStop) { ok = false; break; }
+        if (res == Res::kSkip) skipped = true;
     }
     if (ok) {
         std::lock_guard<std::mutex> l(g_mx);
         g_lastSync = store::Now();
-        g_status.clear();
-        g_statusError = false;
+        g_status = skipped ? T(L"Nicht alles ließ sich synchronisieren; der nächste Versuch folgt in einer Minute.", L"Not everything could be synced; the next try follows in a minute.") : L"";
+        g_statusError = skipped;
     }
     OnMain([] { Redraw(); });
 }
@@ -689,6 +813,8 @@ static bool DoRegister(const std::wstring& emailIn, const std::wstring& pw, std:
     }
     SecureZeroMemory(mk, 32);
     SecureZeroMemory(mks.data(), 32);
+    SecureZeroMemory(pk.kek, 32);
+    SecureZeroMemory(rk.kek, 32);
     return true;
 }
 
@@ -701,7 +827,8 @@ static void SignOut() {
         if (g.headless) go(); else std::thread(go).detach();
     }
     SaveAcct();
-    WipeSyncState();
+    // The last synced copies stay: signing in to the same account again merges with them, so what
+    // was changed here in between is kept. Another account starts fresh (SyncNow compares the address).
     Log(L"account: signed out");
 }
 
@@ -771,10 +898,15 @@ static bool DoChangePassword(const std::wstring& oldPw, const std::wstring& newP
     return true;
 }
 
+struct Overview;
+static bool FetchOverview(Overview& o, std::wstring& err);
+static double RecChanged();
+
 static bool DoNewRecoveryKey(const std::wstring& pw, std::wstring& code, std::wstring& err) {
     Acct a;
     { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
     if (!a.in) { err = T(L"Nicht angemeldet", L"Not signed in"); return false; }
+    double before = RecChanged();
     Keys pk, rk;
     std::array<uint8_t, 32> mk{};
     if (!Unlock(a, pw, pk, mk, err)) return false;
@@ -790,6 +922,17 @@ static bool DoNewRecoveryKey(const std::wstring& pw, std::wstring& code, std::ws
                                                     "\",\"wrappedRec\":\"" + wr + "\"}", a.token);
     if (WrongSignIn(r)) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
     if (r.status == 401) { err = T(L"Das Passwort stimmt nicht.", L"The password is wrong."); return false; }
+    if (r.status == 0 || r.status >= 500) {
+        // The answer got lost: the server may have the new key already, and then the old one is gone.
+        // The key is shown when the server says it changed; otherwise nothing happened.
+        double after = RecChanged();
+        if (after > 0 && after > before) {
+            Log(L"account: the answer to the new recovery key was lost, the server has it");
+            code = c;
+            SecureZeroMemory(c.data(), c.size() * sizeof(wchar_t));
+            return true;
+        }
+    }
     if (r.status != 200) { err = NetError(r); return false; }
     code = c;
     SecureZeroMemory(c.data(), c.size() * sizeof(wchar_t));
@@ -831,6 +974,13 @@ static bool FetchOverview(Overview& o, std::wstring& err) {
     return true;
 }
 
+// When the recovery key was last replaced (0: never, or the server cannot be asked).
+static double RecChanged() {
+    Overview o;
+    std::wstring e;
+    return FetchOverview(o, e) ? o.recChanged : 0;
+}
+
 static bool DoSignOutOthers(std::wstring& err) {
     Acct a;
     { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
@@ -860,6 +1010,30 @@ static void Wrapped(ID2D1DeviceContext* dc, const std::wstring& s, float px, D2D
     if (!lay) return;
     if (center) lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     dc->DrawTextLayout(D2D1::Point2F(r.left, r.top), lay.Get(), Brush(dc, c));
+}
+
+// The recovery key on the clipboard, marked so that Windows clipboard history, the cloud clipboard
+// and QuasarOS's own clipboard history leave it out.
+static void CopySecret(const std::wstring& s) {
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+    if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+        memcpy(GlobalLock(h), s.c_str(), bytes);
+        GlobalUnlock(h);
+        if (!SetClipboardData(CF_UNICODETEXT, h)) GlobalFree(h);
+    }
+    static UINT ex = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    static UINT hist = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    static UINT cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+    for (UINT f : {ex, hist, cloud}) {
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD))) {
+            *(DWORD*)GlobalLock(h) = 0;
+            GlobalUnlock(h);
+            if (!SetClipboardData(f, h)) GlobalFree(h);
+        }
+    }
+    CloseClipboard();
 }
 
 class AccountApp : public AppWindow {
@@ -1339,7 +1513,7 @@ public:
     void down(float px, float py, int button) override {
         if (button != 0) return;
         if (!recCode.empty()) {
-            if (PtIn(copyBtn, px, py)) CopyToClipboard(recCode);
+            if (PtIn(copyBtn, px, py)) CopySecret(recCode);
             else if (PtIn(confirmBox, px, py)) recConfirmed = !recConfirmed;
             else if (PtIn(doneBtn, px, py) && recConfirmed) { SecureZeroMemory(recCode.data(), recCode.size() * sizeof(wchar_t)); recCode.clear(); }
             return;
@@ -1473,7 +1647,7 @@ void Tick() {
 
 void Shutdown() {
     g_stop = true;
-    if (g_msgWnd) { DestroyWindow(g_msgWnd); g_msgWnd = nullptr; }
+    if (HWND w = g_msgWnd.exchange(nullptr)) DestroyWindow(w);
 }
 
 void Open(const std::wstring&) {
@@ -1484,6 +1658,190 @@ void Open(const std::wstring&) {
 bool IsOpen() { return g_app && g_app->isOpen(); }
 void Close() { if (g_app) g_app->closeApp(); }
 HWND Window() { return g_app ? g_app->hwnd : nullptr; }
+
+// ---- sync self-test: two PCs in two folders against the server in memory (headless only) --------
+static void SyncSelfTest(const std::wstring& outFile) {
+    std::string report;
+    int pass = 0, fail = 0;
+    auto ok = [&](bool c, const char* name) { report += std::string(c ? "  ok  " : "FAIL  ") + name + "\n"; c ? ++pass : ++fail; };
+    std::wstring realDir = g.dataDir, root = realDir + L"\\synctest";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    CreateDirectoryW(root.c_str(), nullptr);
+    CreateDirectoryW((root + L"\\A").c_str(), nullptr);
+    CreateDirectoryW((root + L"\\B").c_str(), nullptr);
+    Acct test;
+    test.email = L"sync@test.invalid";
+    test.token = "fake";
+    for (int i = 0; i < 32; ++i) test.mk[i] = (uint8_t)(i * 7 + 3);
+    test.in = true;
+    auto pc = [&](wchar_t which) {
+        g.dataDir = root + L"\\" + std::wstring(1, which);
+        std::lock_guard<std::mutex> l(g_mx);
+        g_acct = test;
+    };
+    auto put = [&](const wchar_t* name, const std::string& text) { WriteBytes(g.dataDir + L"\\" + name, text); };
+    auto get = [&](const wchar_t* name) { return ReadBytes(g.dataDir + L"\\" + name); };
+    auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    auto server = [&](const std::string& name) {
+        std::string plain;
+        if (!g_fake.count(name) || !Open(test.mk.data(), g_fake[name].blob, name, plain)) return std::string();
+        return plain;
+    };
+    auto serverSet = [&](const std::string& name, const std::string& text) {
+        g_fake[name] = FakeItem{(g_fake.count(name) ? g_fake[name].version : 0) + 1, Seal(test.mk.data(), text, name)};
+    };
+    auto pinsContiguous = [](const std::string& dock) {
+        Map m = ParseIni(dock);
+        int n = 0;
+        for (auto& kv : m) if (kv.first.rfind(L"pin.", 0) == 0) ++n;
+        for (int i = 1; i <= n; ++i) if (!m.count(L"pin." + std::to_wstring(i))) return false;
+        return n > 0;
+    };
+    g_fake.clear();
+    g_fakeOn = true;
+
+    // 1. the first PC uploads, the second gets everything; device settings stay where they are
+    pc(L'A');
+    put(L"notes.txt", "N\tn1\tdefault\t0\t100\t100\t0\tEins\n");
+    put(L"settings.ini", "accent=1\naiModel=pc-a\nx=1\n");
+    put(L"dock.ini", "pin.1=a\npin.2=b\n");
+    SyncNow();
+    ok(has(server("notes.txt"), "Eins") && !has(server("settings.ini"), "aiModel"), "first PC uploads, without its device settings");
+    pc(L'B');
+    put(L"settings.ini", "aiModel=pc-b\n");
+    SyncNow();
+    ok(has(get(L"notes.txt"), "\tEins\n") && has(get(L"settings.ini"), "accent=1") && has(get(L"settings.ini"), "aiModel=pc-b"),
+       "second PC gets notes and settings, keeps its own device settings");
+
+    // 2. both PCs change different records
+    pc(L'A');
+    put(L"notes.txt", "N\tn1\tdefault\t0\t100\t200\t0\tEins geaendert\n");
+    pc(L'B');
+    put(L"notes.txt", get(L"notes.txt") + "N\tn2\tdefault\t0\t150\t150\t0\tZwei\n");
+    pc(L'A'); SyncNow();
+    pc(L'B'); SyncNow();
+    pc(L'A'); SyncNow();
+    std::string na = get(L"notes.txt");
+    pc(L'B');
+    std::string nb = get(L"notes.txt");
+    ok(has(na, "Eins geaendert") && has(na, "Zwei") && Canon(kFiles[5], SyncText(kFiles[5], na)) == Canon(kFiles[5], SyncText(kFiles[5], nb)),
+       "changes to different notes on two PCs both arrive");
+
+    // 3. a conflict on upload (409) merges against the version this PC already had
+    pc(L'B');
+    put(L"settings.ini", "accent=2\naiModel=pc-b\nx=1\n");
+    SyncNow();                                                   // the account has accent=2
+    pc(L'A');
+    put(L"settings.ini", "accent=1\naiModel=pc-a\nx=1\ny=1\n");  // A adds y, still accent=1
+    g_fakeBeforePut = [&](const std::string& n) {                // B changes accent again meanwhile
+        if (n != "settings.ini") return;
+        std::string t = server("settings.ini");
+        size_t at = t.find("accent=2");
+        if (at != std::string::npos) t.replace(at, 8, "accent=3");
+        serverSet("settings.ini", t);
+    };
+    SyncNow();
+    g_fakeBeforePut = nullptr;
+    std::string sa = get(L"settings.ini");
+    ok(has(sa, "accent=3") && has(sa, "y=1") && has(server("settings.ini"), "accent=3") && has(server("settings.ini"), "y=1"),
+       "a newer change that arrives during the upload wins over the older one");
+
+    // 4. the Dock's numbered pins are merged as a whole: no gaps, no mix
+    pc(L'A');
+    put(L"dock.ini", "pin.1=a\npin.2=b\npin.3=c\n");
+    SyncNow();
+    pc(L'B');
+    SyncNow();                                                   // both: a b c
+    put(L"dock.ini", "pin.1=a\npin.2=c\n");                      // B removes b (the Dock numbers again)
+    pc(L'A');
+    put(L"dock.ini", "pin.1=a\npin.2=b\npin.3=c\npin.4=e\n");    // A adds e
+    pc(L'B'); SyncNow();
+    pc(L'A'); SyncNow();
+    std::string da = get(L"dock.ini");
+    pc(L'B'); SyncNow();
+    std::string db = get(L"dock.ini");
+    ok(pinsContiguous(da) && pinsContiguous(db) && ParseIni(da) == ParseIni(db), "Dock pins stay a complete list on both PCs");
+
+    // 5. a settings file that lost every key is filled again, not taken for "delete everything"
+    pc(L'A');
+    put(L"settings.ini", "");
+    SyncNow();
+    ok(has(get(L"settings.ini"), "accent=") && has(server("settings.ini"), "accent="), "an emptied settings file is refilled from the account");
+
+    // 6. calendar: when a subscription was fetched stays on each PC
+    pc(L'A');
+    put(L"calendar.txt", "C\tc1\tWork\t0A84FF\t\t100\t0\t1\t111\n");
+    SyncNow();
+    ok(has(server("calendar.txt"), "\t1\t0\n") && has(get(L"calendar.txt"), "\t111\n"), "the fetch time is not uploaded");
+    pc(L'B');
+    SyncNow();
+    put(L"calendar.txt", "C\tc1\tWork\t0A84FF\t\t100\t0\t1\t222\n");
+    int v0 = g_fake["calendar.txt"].version;
+    SyncNow();
+    pc(L'A');
+    SyncNow();
+    ok(g_fake["calendar.txt"].version == v0 && has(get(L"calendar.txt"), "\t111\n"), "another PC's fetch changes nothing here");
+
+    // 7. signing out and in again keeps what was changed in between
+    pc(L'A');
+    SyncNow();
+    SignOut();
+    put(L"notes.txt", "N\tn1\tdefault\t0\t100\t300\t0\tEins offline\nN\tn2\tdefault\t0\t150\t150\t0\tZwei\n");
+    pc(L'A');                                                    // signed in again
+    SyncNow();
+    ok(has(get(L"notes.txt"), "Eins offline") && has(server("notes.txt"), "Eins offline"), "changes made while signed out are kept");
+
+    // 8. a file that cannot be replaced right now: nothing moves ahead, nothing gets lost
+    pc(L'A');
+    put(L"notes.txt", get(L"notes.txt") + "N\tn3\tdefault\t0\t160\t160\t0\tDrei\n");
+    SyncNow();
+    pc(L'B');
+    int verB = LoadState().geti(L"ver.notes.txt", 0);
+    HANDLE lock = CreateFileW((g.dataDir + L"\\notes.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    SyncNow();
+    ok(LoadState().geti(L"ver.notes.txt", 0) == verB && !has(get(L"notes.txt"), "Drei"), "a locked file leaves the sync state alone");
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    SyncNow();
+    std::string after = get(L"notes.txt");
+    ok(has(after, "Drei") && has(after, "Eins offline") && has(after, "Zwei") && has(server("notes.txt"), "Zwei"), "after the lock everything arrives, nothing is deleted");
+
+    // 9. an open note follows the sync and is not saved back with its old text
+    pc(L'B');
+    SyncNow();
+    notes::TestOpenNote(L"n1");
+    pc(L'A');
+    std::string t = get(L"notes.txt");
+    size_t at = t.find("Eins offline");
+    if (at != std::string::npos) t.replace(at, 12, "Eins von A");
+    at = t.find("\t300\t");
+    if (at != std::string::npos) t.replace(at, 5, "\t400\t");
+    put(L"notes.txt", t);
+    SyncNow();
+    pc(L'B');
+    SyncNow();
+    std::wstring ed = notes::TestEditorText();
+    notes::TestCommit();
+    ok(ed.find(L"Eins von A") != std::wstring::npos && has(get(L"notes.txt"), "Eins von A"), "an open note shows the synced text and does not save the old one");
+    notes::TestType(L"!");
+    notes::TestCommit();
+    ok(has(get(L"notes.txt"), "Eins von A!"), "typing in the open note is still saved");
+    qapps::Close(qapps::KeyFor(L"notes"));
+
+    // back to the real data
+    g_fakeOn = false;
+    g_fake.clear();
+    { std::lock_guard<std::mutex> l(g_mx); g_acct = Acct(); g_status.clear(); g_statusError = false; }
+    g.dataDir = realDir;
+    notes::Reload();
+    reminders::Reload();
+    calendar::Reload();
+    LoadAcct();
+    std::filesystem::remove_all(root, ec);
+    report += std::to_string(pass) + " passed, " + std::to_string(fail) + " failed\n";
+    WriteBytes(outFile, report);
+    Log(L"account: sync self-test %d passed, %d failed", pass, fail);
+}
 
 // headless: "demo-out", "demo-create", "demo-in", "demo-key", "demo-sec", "demo-dev", "demo-pw", "demo-rec", "demo-newkey",
 // "crypto <file>", "register <email> <pw>", "signin <email> <pw>", "sync", "signout", "status", "server <url>",
@@ -1539,6 +1897,8 @@ void TestCmd(const std::wstring& cmd) {
         // the key itself is written only to the file named as the second argument (tests read it from there)
         if (ok && !a2.empty()) WriteBytes(a2, WideToUtf8(code));
         Log(L"account: rekey %s%s", ok ? L"ok" : L"failed: ", ok ? L"" : e.c_str());
+    } else if (op == L"synctest") {
+        SyncSelfTest(a1);
     } else if (op == L"others") {
         std::wstring e;
         bool ok = DoSignOutOthers(e);
