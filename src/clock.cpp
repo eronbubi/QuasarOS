@@ -774,6 +774,15 @@ public:
         }
         bool ctrl = GetKeyState(VK_CONTROL) < 0;
         if (ctrl && vk >= '1' && vk <= '4') { setTab(vk - '1'); return true; }
+        if (ctrl && vk == 'N' && tab == 1) { addAlarm(); return true; }   // as Cmd+N in the Clock app on the Mac
+        if (!focused && tab == 1 && vk == VK_DELETE && cur()) {
+            std::wstring gone = sel;
+            sel.clear();
+            g_alarms.erase(std::remove_if(g_alarms.begin(), g_alarms.end(), [&](const Alarm& x) { return x.id == gone; }), g_alarms.end());
+            Save();
+            invalidate();
+            return true;
+        }
         return false;
     }
 };
