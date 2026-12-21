@@ -692,6 +692,10 @@ public:
     bool editing = false;
     std::wstring editId;          // local event id
     TextEdit fTitle, fLoc, fDate, fStart, fEnd, fNotes;
+    // 3.1: "+" opens a quick event field like the Mac ("Freitag 14 Uhr Team"); Ctrl+N the full editor
+    bool quick = false;
+    TextEdit fQuick;
+    D2D1_RECT_F quickRc{};
     bool fAllDay = false;
     int fAlert = 10;
     std::wstring fCal, fRepeat;
@@ -824,6 +828,45 @@ public:
     }
 
     void drawBody(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) override {
+        drawBodyMain(dc, b);
+        quickRc = {};
+        if (!quick) return;
+        // the quick event card under the "+" button
+        AppPal p = Pal();
+        quickRc = D2D1::RectF(b.right - S(372), b.top + S(8), b.right - S(12), b.top + S(96));
+        D2D1_RECT_F sh = quickRc;
+        sh.top += S(3); sh.bottom += S(3);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(sh, S(12), S(12)), Brush(dc, Rgba(0, 0, 0, 0.12f)));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(quickRc, S(12), S(12)), Brush(dc, p.bg));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(quickRc, S(12), S(12)), Brush(dc, p.border), S(1));
+        DrawText(dc, T(L"Schneller Termin", L"Quick Event"), Font(S(12), Weight::Semibold), D2D1::RectF(quickRc.left + S(14), quickRc.top + S(10), quickRc.right - S(14), quickRc.top + S(28)), p.sub, true);
+        DrawField(dc, D2D1::RectF(quickRc.left + S(12), quickRc.top + S(32), quickRc.right - S(12), quickRc.top + S(62)), fQuick,
+                  T(L"z. B. Freitag 14 Uhr Team-Meeting", L"e.g. Friday 2pm Team Meeting"), 13);
+        std::wstring t, hint;
+        double s = 0, e = 0;
+        bool ad = false;
+        if (ParseQuick(fQuick.text, t, s, e, ad)) hint = t + L" \u00B7 " + WhenText(s, e, ad);
+        else hint = fQuick.text.empty() ? std::wstring(T(L"Tag und Uhrzeit wie im Satz, Eingabetaste legt an", L"Day and time as you would say them, Return adds it"))
+                                        : std::wstring(T(L"Ohne Tag oder Uhrzeit: Eingabetaste öffnet den Editor", L"No day or time: Return opens the editor"));
+        DrawText(dc, hint, Font(S(11.5f)), D2D1::RectF(quickRc.left + S(14), quickRc.top + S(68), quickRc.right - S(14), quickRc.top + S(86)), p.sub, true);
+    }
+    void commitQuick() {
+        std::wstring text = fQuick.text, t;
+        double s = 0, e = 0;
+        bool ad = false;
+        quick = false;
+        focus(nullptr);
+        if (ParseQuick(text, t, s, e, ad)) {
+            AddEvent(t, s, e, ad);
+            cursor = selDay = DayStart(s);
+            weekScroll = -1;
+        } else if (text.find_first_not_of(L" \t") != std::wstring::npos) {
+            startNew(selDay, (int)Lt(store::Now()).wHour + 1 > 23 ? 9 : (int)Lt(store::Now()).wHour + 1);
+            fTitle.set(text);
+        }
+        invalidate();
+    }
+    void drawBodyMain(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
         occHits.clear();
         dayHits.clear();
         D2D1_RECT_F area = b;
@@ -1307,6 +1350,13 @@ public:
     }
 
     void down(float px, float py, int button) override {
+        if (quick) {   // a click outside the card closes it, like a popover
+            if (PtIn(quickRc, px, py)) { focus(&fQuick); return; }
+            quick = false;
+            focus(nullptr);
+            invalidate();
+            if (PtIn(addBtn, px, py)) return;
+        }
         if (subscribing) {
             D2D1_RECT_F b = body();
             float W = S(460);
@@ -1323,7 +1373,7 @@ public:
         if (PtIn(todayBtn, px, py)) { cursor = selDay = DayStart(store::Now()); weekScroll = -1; return; }
         if (PtIn(prevBtn, px, py)) { step(-1); return; }
         if (PtIn(nextBtn, px, py)) { step(1); return; }
-        if (PtIn(addBtn, px, py)) { startNew(selDay, (int)Lt(store::Now()).wHour + 1 > 23 ? 9 : (int)Lt(store::Now()).wHour + 1); return; }
+        if (PtIn(addBtn, px, py)) { editing = false; quick = true; fQuick.set(L""); focus(&fQuick); invalidate(); return; }
         if (PtIn(subBtn, px, py)) { subscribing = true; editing = false; sUrl.set(L""); sName.set(L""); focus(&sUrl); return; }
         if (PtIn(newCalBtn, px, py)) { newCalendar(); return; }
         for (auto& h : miniHits) if (PtIn(h.r, px, py)) { selDay = h.day; cursor = h.day; return; }
@@ -1447,6 +1497,11 @@ public:
 
     bool keyDown(UINT vk) override {
         bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (quick) {
+            if (vk == VK_ESCAPE) { quick = false; focus(nullptr); invalidate(); return true; }
+            if (vk == VK_RETURN) { commitQuick(); return true; }
+            return false;
+        }
         if (subscribing) {
             if (vk == VK_ESCAPE) { subscribing = false; focus(nullptr); return true; }
             if (vk == VK_RETURN) { subscribe(); return true; }
@@ -1514,6 +1569,15 @@ void TestCmd(const std::wstring& cmd) {
     std::wstring rest;
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"quickshow" || op == L"quickadd") {   // the quick event card with a text; quickadd also presses Return
+        Open(L"");
+        g_app->quick = true;
+        g_app->fQuick.set(rest);
+        g_app->focus(&g_app->fQuick);
+        if (op == L"quickadd") g_app->commitQuick();
+        g_app->invalidate();
+        return;
+    }
     if (op == L"quicktest") {   // the Spotlight parser, against a fixed "now": Monday 21 Dec 2026, 05:00
         double now = Mk(2026, 12, 21, 5, 0);
         struct C { const wchar_t* in; const wchar_t* title; int y, m, d, h, mi; };   // h = -1: all day; y = 0: refused

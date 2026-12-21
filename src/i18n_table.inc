@@ -1337,3 +1337,7 @@
 {L"Alarm %s", L"Сигнал %s", L"闹铃 %s", L"अलार्म %s", L"منبّه %s"},
 {L"Click to snooze 9 min", L"Нажмите, чтобы отложить на 9 мин", L"点按以稍后提醒 9 分钟", L"9 मिनट स्नूज़ के लिए क्लिक करें", L"انقر للغفوة 9 دقائق"},
 {L"Snoozing until %s", L"Отложено до %s", L"稍后提醒至 %s", L"%s तक स्नूज़", L"غفوة حتى %s"},
+{L"Day and time as you would say them, Return adds it", L"День и время, как в обычной речи; Return добавляет", L"按平常说法写日期和时间，按 Return 添加", L"दिन और समय जैसे आप बोलते हैं, Return जोड़ता है", L"اليوم والوقت كما تقولهما، ويضيف Return الحدث"},
+{L"No day or time: Return opens the editor", L"Без дня и времени: Return открывает редактор", L"没有日期或时间：按 Return 打开编辑器", L"दिन या समय नहीं: Return संपादक खोलता है", L"بلا يوم أو وقت: يفتح Return المحرر"},
+{L"Quick Event", L"Быстрое событие", L"快速日程", L"त्वरित इवेंट", L"حدث سريع"},
+{L"e.g. Friday 2pm Team Meeting", L"напр. Friday 2pm встреча команды", L"例如 Friday 2pm 团队会议", L"जैसे Friday 2pm टीम मीटिंग", L"مثل Friday 2pm اجتماع الفريق"},
