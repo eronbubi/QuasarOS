@@ -8,6 +8,7 @@
 // Nothing is ever written to that database.
 #include "islandint.h"
 #include "shell.h"
+#include "markup.h"
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.ApplicationModel.h>
@@ -623,7 +624,8 @@ public:
     void onMouseUp(float mx, float my, int button) override {
         if (button != 0 || !PtIn(imgRect(), mx, my)) return;
         slide.target = 0;
-        if (!demo) ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        // QuasarOS 3.1: the thumbnail opens Markup, as on a Mac
+        if (!demo && !markup::Open(path, true)) ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
         if (msg == WM_TIMER && wp == 1) {

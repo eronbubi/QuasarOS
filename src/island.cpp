@@ -7,6 +7,7 @@
 #include "shell.h"
 #include "menubar.h"
 #include "snapshot.h"
+#include "markup.h"
 #include "system.h"
 #include <mmsystem.h>
 #include <deque>
@@ -927,7 +928,7 @@ public:
         if (button != 0) return;
         if (!inShape(mx, my)) { collapse(); return; }
         if (!expanded) {
-            if (cur.kind == K_HUD && cur.hud == H_SHOT && !st.text.empty()) { OpenFile(st.text); return; }
+            if (cur.kind == K_HUD && cur.hud == H_SHOT && !st.text.empty()) { if (!markup::Open(st.text, true)) OpenFile(st.text); return; }
             if (cur.kind == K_NOTIFY) { activateNotif(-1); return; }
             expand();
             return;
