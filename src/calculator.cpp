@@ -866,11 +866,11 @@ public:
                     const std::wstring& r = history[h.second].result;
                     if (button == 1) { CopyToClipboard(r); return; }
                     // the entry's value as the current number (0x.., 0o.. or a decimal one)
-                    std::wstring dgt;
-                    for (wchar_t c : r) if (c != Group() && c != L'\u00A0' && c != L' ') dgt += c;
-                    if (dgt.size() > 2 && dgt[0] == L'0' && (dgt[1] == L'x' || dgt[1] == L'o')) pCur = wcstoull(dgt.c_str() + 2, nullptr, dgt[1] == L'x' ? 16 : 8);
-                    else if (!dgt.empty() && dgt.find_first_not_of(L"-0123456789") == std::wstring::npos) pCur = (uint64_t)_wcstoi64(dgt.c_str(), nullptr, 10);
-                    else return;   // a basic result with a fraction
+                    // only what reads the same in every language: 0x/0o values and plain integers
+                    // (a basic "1,5" or "1.234" depends on the language it was saved in)
+                    if (r.size() > 2 && r[0] == L'0' && (r[1] == L'x' || r[1] == L'o')) pCur = wcstoull(r.c_str() + 2, nullptr, r[1] == L'x' ? 16 : 8);
+                    else if (!r.empty() && r.find_first_not_of(L"-0123456789") == std::wstring::npos) pCur = (uint64_t)_wcstoi64(r.c_str(), nullptr, 10);
+                    else return;
                     pShowCur = true;
                     pEntering = false;
                     pError = false;

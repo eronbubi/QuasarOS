@@ -1113,6 +1113,10 @@ public:
     bool createArmed = false, creating = false;
     double createA = 0, createB = 0;   // the pressed time and the time under the pointer (15-minute steps)
     double createDay = 0;               // the pressed column's day
+    // what the first press of a possible double click hit
+    bool pressValid = false, pressOcc = false;
+    double pressDay = 0;
+    int pressHour = -1;
     float createX = 0, createY = 0;
     void createRange(double& s, double& e) const {
         s = std::min(createA, createB);
@@ -1537,6 +1541,14 @@ public:
     void down(float px, float py, int button) override {
         if (!dragKey.empty()) endDrag(false);   // a second button during a drag cancels it
         if (createArmed) { createArmed = creating = false; }
+        // A double click acts on what the first press hit: that press may have opened or closed the
+        // editor or switched the month, so the same pixel can now be another day.
+        if (clicks >= 2 && button == 0 && pressValid) {
+            pressValid = false;
+            if (!pressOcc) startNew(pressDay, pressHour);   // an event opened on the first click already
+            return;
+        }
+        pressValid = false;
         if (quick) {   // a click outside the card closes it, like a popover
             if (PtIn(quickRc, px, py)) { focus(&fQuick); return; }
             quick = false;
@@ -1578,6 +1590,7 @@ public:
             if (PtIn(h.r, px, py)) {
                 selKey = h.key;
                 selDay = DayStart(h.day);
+                if (button == 0 && clicks < 2) { pressValid = true; pressOcc = true; }
                 if (button == 0 && clicks < 2) {
                     double t = 0;
                     if (Ev* e = draggable(h.key); e && (view == 2 || pointerTime(px, py, t))) {   // opened on release, moved on drag
@@ -1607,6 +1620,12 @@ public:
             if (PtIn(h.r, px, py)) {
                 selDay = h.day;
                 selKey.clear();
+                if (button == 0 && clicks < 2) {
+                    pressValid = true;
+                    pressOcc = false;
+                    pressDay = h.day;
+                    pressHour = h.key == L"#grid" ? std::clamp((int)((py - gridY0) / gridHour), 0, 23) : view == 2 ? 9 : -1;
+                }
                 if (editing && clicks < 2) { editing = false; focus(nullptr); }
                 double t;
                 if (h.key == L"#grid" && button == 0 && clicks < 2 && pointerTime(px, py, t)) {

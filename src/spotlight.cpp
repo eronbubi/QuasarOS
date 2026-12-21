@@ -107,9 +107,9 @@ static const wchar_t* kTagNames[7][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"
                                          {L"Blau", L"Blue"}, {L"Lila", L"Purple"}, {L"Grau", L"Grey"}};
 
 // ---- Number bases (3.1): "255 in hex", "0xFF in dec", "42 in bin", or "0x1F" alone ----------------
-static bool ParseBaseNumber(const std::wstring& t, uint64_t& v, int& base) {
+static bool ParseBaseNumber(const std::wstring& t, uint64_t& v, int& base, bool& neg) {
     std::wstring s = t;
-    bool neg = !s.empty() && s[0] == L'-';
+    neg = !s.empty() && s[0] == L'-';
     if (neg) s.erase(0, 1);
     base = 10;
     if (s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'b' || s[1] == L'o')) { base = s[1] == L'x' ? 16 : s[1] == L'b' ? 2 : 8; s.erase(0, 2); }
@@ -121,11 +121,12 @@ static bool ParseBaseNumber(const std::wstring& t, uint64_t& v, int& base) {
         if (r > (~0ULL - (uint64_t)d) / (uint64_t)base) return false;   // does not fit 64 bits
         r = r * (uint64_t)base + (uint64_t)d;
     }
+    if (neg && r > (1ULL << 63)) return false;   // below the smallest 64-bit number
     v = neg ? 0 - r : r;
     return true;
 }
-static std::wstring BaseText(uint64_t v, int base, bool group) {
-    if (base == 10) return std::to_wstring((long long)v);
+static std::wstring BaseText(uint64_t v, int base, bool group, bool signedDec = true) {
+    if (base == 10) return signedDec ? std::to_wstring((long long)v) : std::to_wstring(v);
     std::wstring d;
     do { int k = (int)(v % (uint64_t)base); d.insert(d.begin(), (wchar_t)(k < 10 ? L'0' + k : L'A' + k - 10)); v /= (uint64_t)base; } while (v);
     if (group && base == 2)
@@ -143,7 +144,8 @@ static bool BaseQuery(const std::wstring& text, std::wstring& shown, std::wstrin
     }
     uint64_t v;
     int fromBase;
-    if (!ParseBaseNumber(num, v, fromBase)) return false;
+    bool neg = false;
+    if (!ParseBaseNumber(num, v, fromBase, neg)) return false;
     int to = 0;
     if (target.empty()) { if (fromBase == 10) return false; to = 10; }   // "0x1F" alone: its decimal value
     else if (target == L"hex" || target == L"hexadezimal" || target == L"hexadecimal") to = 16;
@@ -154,7 +156,7 @@ static bool BaseQuery(const std::wstring& text, std::wstring& shown, std::wstrin
     if (to == fromBase) return false;   // nothing to convert
     shown = BaseText(v, to, true);
     copy = BaseText(v, to, false);
-    from = BaseText(v, fromBase, true);
+    from = BaseText(v, fromBase, true, neg);   // the input as typed (no "-1" for 18446744073709551615)
     return true;
 }
 
@@ -428,7 +430,8 @@ public:
         }
         if (!q.empty()) {
             std::wstring calc;
-            if (TryCalc(field.text, calc)) {
+            std::wstring bS0, bC0, bF0;
+            if (!BaseQuery(field.text, bS0, bC0, bF0) && TryCalc(field.text, calc)) {   // "0x10" is a number base, not 0 times 10
                 Result r;
                 r.section = T(L"Rechner", L"Calculator");
                 r.title = L"= " + calc;
