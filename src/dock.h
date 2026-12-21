@@ -16,6 +16,7 @@ public:
     bool sampleClamp(RECT& screen) const override;
     D2D1_RECT_F barRect() const;          // layer-local
     bool iconScreenRect(const std::wstring& key, D2D1_RECT_F& out) const;   // where an app's icon is
+    int selfTest();                       // headless: remove from Dock and the recent-app rules, returns failures
 
     void update(float dt) override;
     bool animating() const override;
@@ -54,6 +55,7 @@ private:
     float iconSize() const { return S(50); }
     float tileW() const { return S(58); }
     void contextMenu(int i);
+    void removeFromDock(const std::wstring& key);   // unpin and drop from the recent apps
     void updateRegion();
     float bounceOffset(const Item& it) const;
 

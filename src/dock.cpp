@@ -179,7 +179,8 @@ void Dock::loadPins() {
             a.name = parts[0]; a.launch = parts[1]; a.iconPath = parts[2]; a.key = parts[3]; a.parsing = a.launch;
             pins_.push_back(a);
         }
-        if (!pins_.empty()) return;
+        // "pins" marks a Dock the user emptied on purpose: do not import the taskbar pins again.
+        if (!pins_.empty() || !k.get(L"pins").empty()) return;
     }
     // First start: File Explorer, then whatever the user pinned to the Windows taskbar.
     if (const AppEntry* known = apps::ByKey(L"microsoft.windows.explorer")) pins_.push_back(*known);
@@ -205,7 +206,90 @@ void Dock::savePins() {
         auto& a = pins_[i];
         k.set(L"pin." + std::to_wstring(i), a.name + L"|" + a.launch + L"|" + a.iconPath + L"|" + a.key);
     }
+    k.set(L"pins", std::to_wstring(pins_.size()));
     k.save(g.dataDir + L"\\dock.ini");
+}
+
+// A recent app that was uninstalled since must not stay in the Dock.
+static bool StillInstalled(const AppEntry& a) {
+    if (apps::Loading() || apps::ByKey(a.key)) return true;
+    const std::wstring& l = a.launch;
+    if (l.size() > 2 && l[1] == L':') return GetFileAttributesW(l.c_str()) != INVALID_FILE_ATTRIBUTES;
+    // An app from the Start menu list that is no longer in it is gone.
+    return _wcsnicmp(l.c_str(), L"shell:AppsFolder\\", 17) != 0;
+}
+
+void Dock::removeFromDock(const std::wstring& key) {
+    std::wstring k = key == kFilesKey ? std::wstring(L"microsoft.windows.explorer") : key;
+    size_t n = pins_.size();
+    pins_.erase(std::remove_if(pins_.begin(), pins_.end(), [&](const AppEntry& p) { return p.key == k; }), pins_.end());
+    if (pins_.size() != n) savePins();
+    recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const AppEntry& a) { return a.key == key; }), recent_.end());
+    refresh();
+}
+
+// Headless check of "Remove from Dock" and the recent-app rules. Pins and recent apps are put back afterwards.
+int Dock::selfTest() {
+    int fails = 0;
+    auto check = [&](bool ok, const wchar_t* what) { Log(L"dock test: %s %s", what, ok ? L"ok" : L"FAILED"); if (!ok) ++fails; };
+    auto shown = [&](const std::wstring& key) {
+        for (auto& it : items_) if (it.type == tApp && !it.dying && it.app.key == key) return true;
+        return false;
+    };
+    auto entry = [](const std::wstring& name, const std::wstring& key, const std::wstring& launch) {
+        AppEntry a; a.name = name; a.key = key; a.launch = launch; a.parsing = launch; a.iconPath = launch; return a;
+    };
+    std::vector<AppEntry> pinsBefore = pins_, recentBefore = recent_;
+    bool recentsBefore = recents_;
+    recents_ = true;
+    wchar_t win[MAX_PATH] = {};
+    GetWindowsDirectoryW(win, MAX_PATH);
+    std::wstring real = std::wstring(win) + L"\\notepad.exe";
+    for (int i = 0; i < 200 && apps::Loading(); ++i) Sleep(50);
+    apps::All();
+
+    // 1. The same app closed under two identities (AUMID window and helper exe) is one recent app.
+    recent_.clear();
+    for (const AppEntry& a : { entry(L"Testapp", L"test.testapp", real), entry(L"Testapp", L"c:\\test\\testapp.exe", real) }) {
+        Item it; it.type = tApp; it.app = a; it.running = true; items_.push_back(it);
+    }
+    refresh();
+    int n = 0;
+    for (auto& a : recent_) n += a.name == L"Testapp";
+    check(n == 1, L"same app listed once");
+
+    // 2. A recent app whose program is gone is not shown, an installed one is.
+    recent_.clear();
+    recent_.push_back(entry(L"Gone", L"c:\\quasar-test-missing\\gone.exe", L"C:\\quasar-test-missing\\gone.exe"));
+    recent_.push_back(entry(L"Gone2", L"quasar.test.missing", L"shell:AppsFolder\\Quasar.Test.Missing"));
+    recent_.push_back(entry(L"Here", L"test.here", real));
+    refresh();
+    check(!shown(L"c:\\quasar-test-missing\\gone.exe"), L"deleted program hidden");
+    if (apps::Loading()) Log(L"dock test: app list still loading, Start menu check skipped");
+    else check(!shown(L"quasar.test.missing"), L"uninstalled Start menu app hidden");
+    check(shown(L"test.here"), L"installed recent app shown");
+
+    // 3. "Remove from Dock" takes a recent app out.
+    removeFromDock(L"test.here");
+    check(!shown(L"test.here") && recent_.size() == 2, L"remove recent app");
+
+    // 4. "Remove from Dock" unpins; a Dock emptied on purpose stays empty after a reload.
+    pins_.push_back(entry(L"Pinned", L"test.pinned", real));
+    refresh();
+    check(shown(L"test.pinned"), L"pinned app shown");
+    removeFromDock(L"test.pinned");
+    check(!shown(L"test.pinned"), L"remove pinned app");
+    pins_.clear();
+    savePins();
+    loadPins();
+    check(pins_.empty(), L"emptied Dock stays empty");
+
+    pins_ = pinsBefore;
+    savePins();
+    recent_ = recentBefore;
+    recents_ = recentsBefore;
+    refresh();
+    return fails;
 }
 
 void Dock::refresh() {
@@ -229,7 +313,11 @@ void Dock::refresh() {
     for (auto& b : items_) {
         if (b.type != tApp || b.pinned || !b.running || b.dying || openNow.count(b.app.key)) continue;
         if (b.app.key == kSettingsKey || b.app.key == kAppyKey || b.app.key.empty()) continue;
-        recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const AppEntry& a) { return a.key == b.app.key; }), recent_.end());
+        // One app can show windows under two identities (its own AUMID and a helper exe):
+        // the same name counts as the same app here, so it is listed once.
+        recent_.erase(std::remove_if(recent_.begin(), recent_.end(), [&](const AppEntry& a) {
+            return a.key == b.app.key || (!a.name.empty() && _wcsicmp(a.name.c_str(), b.app.name.c_str()) == 0);
+        }), recent_.end());
         recent_.insert(recent_.begin(), b.app);
         if (recent_.size() > 3) recent_.resize(3);
     }
@@ -312,7 +400,7 @@ void Dock::refresh() {
         for (auto& a : recent_) {
             bool there = false;
             for (auto& n : next) there |= n.type == tApp && n.app.key == a.key;
-            if (!there && !openNow.count(a.key)) show.push_back(a);
+            if (!there && !openNow.count(a.key) && StillInstalled(a)) show.push_back(a);
         }
         if (!show.empty()) {
             Item rs; rs.type = tSep; next.push_back(rs);
@@ -880,6 +968,15 @@ void Dock::contextMenu(int i) {
             opts.sub.push_back(show);
         }
         m.push_back(opts);
+        // Pinned and recent apps can be taken out directly (File Explorer stays, like the Finder).
+        bool recent = !it.pinned && std::any_of(recent_.begin(), recent_.end(), [&](const AppEntry& a) { return a.key == app.key; });
+        bool explorer = app.key == kFilesKey || app.key == L"microsoft.windows.explorer";
+        if ((it.pinned || (recent && !it.running)) && !explorer) {
+            MenuItem rm;
+            rm.text = T(L"Aus dem Dock entfernen", L"Remove from Dock");
+            rm.action = [this, key = app.key] { removeFromDock(key); };
+            m.push_back(rm);
+        }
         m.push_back(MenuItem::Sep());
         if (it.running) {
             MenuItem all;

@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-3.1.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-3.1.1-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -39,6 +39,15 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 3.1.1
+
+* **Aus dem Dock entfernen**: Rechtsklick auf eine angeheftete oder zuletzt benutzte App → „Aus dem Dock entfernen“.
+  Bisher ließen sich nur angeheftete Apps über Optionen → „Im Dock behalten“ lösen, zuletzt benutzte gar nicht.
+* Zuletzt benutzte Apps, die inzwischen deinstalliert sind, verschwinden aus dem Dock.
+* Eine App, die Fenster unter zwei Kennungen öffnet (zum Beispiel ein Editor mit eigenem Hilfsprogramm), steht nur noch
+  einmal unter den zuletzt benutzten Apps.
+* Ein absichtlich geleertes Dock bleibt leer und holt beim nächsten Start nicht wieder die Apps der Windows-Taskleiste.
 
 ## Neu in 3.1
 
