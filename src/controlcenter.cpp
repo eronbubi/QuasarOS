@@ -650,9 +650,9 @@ public:
             return;
         }
         if (editing) {
+            int from = lifted ? dragMod : -1, to = dropAt;   // read first: losing the capture ends the drag
             ReleaseCapture();
-            if (lifted && dragMod >= 0) {
-                int from = dragMod, to = dropAt;
+            if (from >= 0) {
                 if (to >= 0 && from != to) {
                     // move the control to where it was let go
                     int id = mods[from].id, target = mods[to].id;
