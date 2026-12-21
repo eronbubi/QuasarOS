@@ -4,6 +4,7 @@
 #include "qapps.h"
 #include "reminders.h"
 #include "island.h"
+#include "calendar.h"
 #include <sstream>
 #include <set>
 
@@ -286,6 +287,23 @@ public:
     }
 
     std::wstring loadedTitle, loadedNotes;   // what the fields showed before the user typed
+    // Return in the title of a reminder without a date: "Zahnarzt morgen 10 Uhr" becomes
+    // "Zahnarzt", due tomorrow at 10:00, like the Mac's Reminders
+    void applyQuickDate() {
+        Rem* r = FindRem(remSel);
+        // a new reminder (its title was empty) may carry the list's default day, which the typed date replaces
+        if (!r || title.text == loadedTitle || (r->due > 0 && !loadedTitle.empty())) return;
+        std::wstring t;
+        double s = 0, e = 0;
+        bool allDay = false;
+        if (!calendar::ParseQuick(title.text, t, s, e, allDay) || t.empty()) return;
+        r->due = s;
+        r->hasTime = !allDay;
+        r->notified = false;
+        r->modified = store::Now();
+        title.set(t);
+        Save();
+    }
     void commit() {
         Rem* r = FindRem(remSel);
         if (!r) return;
@@ -751,6 +769,7 @@ public:
             if (vk == VK_RETURN) {
                 // Return makes the next reminder, like on the Mac (an empty one ends the input)
                 if (focused == &title && title.text.empty()) { selectRem(L"", false); return true; }
+                if (focused == &title) applyQuickDate();
                 commit();
                 if (focused == &notes) { selectRem(L"", false); return true; }
                 newRem();
@@ -818,6 +837,14 @@ void TestCmd(const std::wstring& cmd) {
         d->done = now - 3600;
         g_app->openApp();
         g_app->sel = L"*today";
+    } else if (op == L"quicktitle") {   // a new reminder typed with Return, as in the app
+        g_app->openApp();
+        g_app->newRem();
+        g_app->title.set(rest);
+        g_app->keyDown(VK_RETURN);
+        for (auto& r : g_rems)
+            if (r.id == g_app->remSel || (!r.deleted && r.due > 0 && r.title.size() && rest.find(r.title) == 0 && store::Now() - r.created < 5))
+                Log(L"reminders quicktitle: \"%s\" due %s", r.title.c_str(), DueText(r).c_str());
     } else if (op == L"list") {
         g_app->openApp();
         g_app->sel = rest;
