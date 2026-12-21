@@ -11,7 +11,7 @@
 #include "textfield.h"
 #include "ai.h"
 #include "clock.h"
-#include "calendar.h"
+#include "widgetkit.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -197,7 +197,8 @@ static void StartIndex() {
 // ---- Results --------------------------------------------------------------
 struct Result {
     std::wstring section, title, subtitle, icon;
-    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings, 4 Quasar, 5 clipboard text, 6 clipboard picture
+    int glyph = 0;                    // 0 icon, 1 calculator, 2 web, 3 settings, 4 Quasar, 5 clipboard text, 6 clipboard picture, 7 weather
+    int weatherCode = 0;              // glyph 7: the WMO code of the sky to draw
     std::vector<uint32_t> thumb;      // clipboard picture preview (premultiplied BGRA)
     int tw = 0, th = 0;
     std::function<void()> open;
@@ -233,6 +234,7 @@ public:
     TextField field;
     std::vector<Result> results;
     int sel = 0;
+    bool weatherWaiting = false;      // "Wetter" was typed while the forecast was still loading
     Spring appear, panelH;
     bool open = false;
     double openedAt = 0, closedAt = 0;
@@ -467,6 +469,49 @@ public:
                         IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), remTitle + (remWhen.empty() ? L"" : L", " + remWhen), L"");
                     };
                     (remColon ? results : lateActions).push_back(r);
+                }
+            }
+            // "Wetter" / "Weather": the weather of the widgets' place (no place set: nothing to show)
+            {
+                std::wstring lq = ToLower(field.text);
+                while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
+                while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
+                if (lq == L"wetter" || lq == L"weather" || lq == ToLower(T(L"Wetter", L"Weather"))) {
+                    const wk::Weather& w = wk::WeatherNow();
+                    weatherWaiting = !w.ok && w.busy;   // the caret timer searches again once it is there
+                    if (weatherWaiting) {
+                        Result r;
+                        r.section = T(L"Wetter", L"Weather");
+                        r.title = T(L"Wetter wird geladen …", L"Loading the weather …");
+                        r.glyph = 7;
+                        r.open = [] {};
+                        r.keepOpen = true;
+                        results.push_back(r);
+                    }
+                    if (w.ok) {
+                        Result r;
+                        r.section = T(L"Wetter", L"Weather");
+                        wchar_t t[64];
+                        swprintf_s(t, L"%s: %d\u00B0, ", w.city.c_str(), (int)std::lround(w.temp));
+                        r.title = t + wk::WeatherText(w.code);
+                        wchar_t hl[64];   // as the weather widget writes it
+                        swprintf_s(hl, g.lang == Lang::en ? L"H:%d\u00B0  L:%d\u00B0" : L"H:%d\u00B0  T:%d\u00B0", (int)std::lround(w.hi), (int)std::lround(w.lo));
+                        r.subtitle = hl;
+                        r.glyph = 7;
+                        r.weatherCode = w.code;
+                        std::wstring city = w.city;
+                        r.open = [city] {   // the forecast on the web, as the widgets have no window of their own
+                            std::string utf8 = WideToUtf8(std::wstring(T(L"Wetter", L"Weather")) + L" " + city);
+                            std::wstring u = L"https://www.google.com/search?q=";
+                            for (unsigned char c : utf8) {
+                                if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') u += (wchar_t)c;
+                                else if (c == ' ') u += L'+';
+                                else { wchar_t h[4]; swprintf_s(h, L"%%%02X", c); u += h; }
+                            }
+                            apps::Open(u);
+                        };
+                        results.push_back(r);
+                    }
                 }
             }
             std::wstring conv, from;
@@ -759,6 +804,11 @@ public:
                     float cx = ir.left + S(16), cy = ir.top + S(16);
                     dc->DrawBitmap(bmp.Get(), D2D1::RectF(cx - iw / 2, cy - ih / 2, cx + iw / 2, cy + ih / 2), a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                 }
+            } else if (r.glyph == 7) {
+                // the sky now on a blue square
+                FillSquircle(dc, ir, S(8), Hex(0x3A8DDE, a));
+                wk::Pal wp{Hex(0x3A8DDE), Rgba(1, 1, 1, a), Rgba(1, 1, 1, 0.7f * a), Hex(0xFFCC00), Rgba(1, 1, 1, 0.3f), false};
+                wk::DrawWeatherGlyph(dc, ir.left + S(16), ir.top + S(16), S(20), r.weatherCode, wp);
             } else if (r.glyph == 5) {
                 // a text page
                 FillSquircle(dc, ir, S(8), g.dark ? Rgba(1, 1, 1, 0.16f * a) : Rgba(0, 0, 0, 0.08f * a));
@@ -842,6 +892,7 @@ public:
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
         if (msg == WM_TIMER && wp == 1) {
+            if (weatherWaiting && !wk::WeatherNow().busy) { weatherWaiting = false; search(); }
             field.caretOn = !field.caretOn;
             invalidate();
             handled = true;
