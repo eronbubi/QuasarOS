@@ -20,6 +20,7 @@ class Assistant : public Layer {
 public:
     int step = 0;
     bool whatsNewOnly = false;
+    bool only31 = false;              // saw 3.0 already: the page shows what 3.1 adds
     Spring appear, slide;
     double t0 = 0;
     float mx = -1, my = -1;
@@ -37,6 +38,7 @@ public:
     }
     void open(bool full) {
         whatsNewOnly = !full;
+        only31 = whatsNewOnly && SettingI(L"seen30", 0) && !SettingI(L"seen31", 0);
         step = full ? sHello : sNew;
         t0 = NowSeconds();
         appear.snap(0);
@@ -49,6 +51,7 @@ public:
     void finish() {
         SetSettingI(L"setupDone", 1);
         SetSettingI(L"seen30", 1);
+        SetSettingI(L"seen31", 1);
         appear.target = 0;
         if (!g.headless) KillTimer(hwnd, 1);
     }
@@ -282,6 +285,7 @@ public:
             break;
         }
         case sNew: {
+            if (only31) { drawNew31(dc, c, cx); break; }
             title(dc, c, T(L"Neu in QuasarOS 3.0", L"New in QuasarOS 3.0"), L"");
             struct N { const wchar_t* icon; std::wstring title, sub; };
             const N items[] = {
@@ -303,6 +307,42 @@ public:
             break;
         }
         }
+    }
+
+    // What 3.1 adds, for those who already saw the 3.0 page.
+    void drawNew31(ID2D1DeviceContext* dc, const D2D1_RECT_F& c, float cx) {
+        AppPal p = Pal();
+        title(dc, c, T(L"Neu in QuasarOS 3.1", L"New in QuasarOS 3.1"), L"");
+        float y = c.top + S(108), x = cx - S(290);
+        auto row = [&](int kind, const std::wstring& t1, const std::wstring& t2) {
+            D2D1_RECT_F ir = RectF(x, y, S(50), S(50));
+            if (kind == 0) qapps::DrawIcon(dc, L"shortcuts", ir);
+            else {
+                FillSquircle(dc, D2D1::RectF(ir.left + S(3.5f), ir.top + S(3.5f), ir.right - S(3.5f), ir.bottom - S(3.5f)), S(10), kind == 1 ? Hex(0xFF9500) : Hex(0x2C2C2E));
+                float mx = (ir.left + ir.right) / 2, my = (ir.top + ir.bottom) / 2;
+                if (kind == 1) {   // Markup: a white arrow on orange
+                    auto* b = Brush(dc, Hex(0xFFFFFF));
+                    dc->DrawLine(D2D1::Point2F(mx - S(11), my + S(11)), D2D1::Point2F(mx + S(9), my - S(9)), b, S(3));
+                    dc->DrawLine(D2D1::Point2F(mx + S(11), my - S(11)), D2D1::Point2F(mx + S(1), my - S(10)), b, S(3));
+                    dc->DrawLine(D2D1::Point2F(mx + S(11), my - S(11)), D2D1::Point2F(mx + S(10), my - S(1)), b, S(3));
+                } else {           // tags: three coloured dots
+                    const uint32_t col[3] = {0xFF3B30, 0xFFCC00, 0x0A84FF};
+                    for (int i = 0; i < 3; ++i) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mx - S(11) + i * S(11), my), S(6), S(6)), Brush(dc, Hex(col[i])));
+                }
+            }
+            DrawText(dc, t1, Font(S(15), Weight::Semibold), D2D1::RectF(x + S(66), y + S(4), x + S(600), y + S(26)), p.text, true);
+            DrawText(dc, t2, Font(S(12.5f)), D2D1::RectF(x + S(66), y + S(27), x + S(600), y + S(48)), p.sub, true);
+            y += S(72);
+        };
+        row(1, T(L"Markieren", L"Markup"), T(L"Klick auf das Vorschaubild nach einem Bildschirmfoto: Pfeile, Text, Verpixeln, Zuschneiden",
+                                          L"Click the thumbnail after a screenshot: arrows, text, pixelate, crop"));
+        row(0, T(L"Kurzbefehle", L"Shortcuts"), T(L"Mehrere Schritte auf einmal, von Hand, beim Start oder jeden Tag zur gleichen Zeit",
+                                               L"Several steps at once, by hand, at start or every day at the same time"));
+        row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags; alles mit einer Farbe in der Seitenleiste",
+                                                                    L"Right-click > Tags; everything with one colour in the sidebar"));
+        DrawText(dc, T(L"Dazu: Passwort und Wiederherstellungsschlüssel des Accounts ändern, sicherer synchronisieren.",
+                       L"Plus: change the account's password and recovery key, safer syncing."),
+                 Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
     void set(const wchar_t* k, int v) { SetSettingI(k, v); ApplySettingChange(k); }
@@ -370,7 +410,7 @@ void MaybeShowAtStart() {
     bool newUser = g_newUser;
     if (g.testMode || g.headless) return;
     if (newUser && !SettingI(L"setupDone", 0)) { Show(true); return; }
-    if (!newUser && !SettingI(L"seen30", 0)) { SetSettingI(L"setupDone", 1); Show(false); }
+    if (!newUser && (!SettingI(L"seen30", 0) || !SettingI(L"seen31", 0))) { SetSettingI(L"setupDone", 1); Show(false); }
 }
 
 void TestCmd(const std::wstring& cmd) {
@@ -380,6 +420,8 @@ void TestCmd(const std::wstring& cmd) {
     if (!g_as) { g_as = new Assistant(); g_as->init(); }
     g_as->open(true);
     g_as->step = std::clamp(st, 0, (int)sCount - 1);
+    g_as->only31 = st == 99;   // "setup 99": the 3.1 page
+    if (st == 99) { g_as->step = sNew; g_as->whatsNewOnly = true; }
     g_as->appear.snap(1);
     g_as->slide.snap(0);
     g_as->invalidate();

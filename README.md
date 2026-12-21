@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-3.0.1-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-3.1.0-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -22,7 +22,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <a href="#mit-claude-einrichten"><img alt="Mit Claude einrichten" src="https://img.shields.io/badge/Mit_Claude-einrichten-D97757?style=for-the-badge&logo=claude&logoColor=white" height="40"></a>
 </p>
 
-<a href="#neu-in-30">Neu in 3.0</a> ·
+<a href="#neu-in-31">Neu in 3.1</a> ·
 <a href="#installieren">Installieren</a> ·
 <a href="#highlights">Highlights</a> ·
 <a href="#so-sieht-es-aus">Screenshots</a> ·
@@ -39,6 +39,14 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 3.1
+
+| | |
+|---|---|
+| **Markieren** | Klick auf das Vorschaubild nach einem Bildschirmfoto (oder auf die Dynamic Island) öffnet „Markieren“: Stift, Textmarker, Pfeil, Rahmen, Ellipse, Text, Verpixeln für private Stellen und Zuschneiden, mit Rückgängig, Kopieren und Sichern. Auch in Quick Look für jedes Bild („Markieren“); andere Bilder bleiben unverändert, das Ergebnis landet als „… (markiert).png“ daneben. Tasten 1 bis 8 wählen das Werkzeug. |
+| **Kurzbefehle** | Eigene Abläufe ohne Code: App, Website oder Datei öffnen, hell oder dunkel, Lautstärke, StandBy, PC sperren, Mitteilung, Warten. Ein Kurzbefehl läuft von Hand (App, Spotlight, Widget „Kurzbefehle“), beim Start von QuasarOS oder jeden Tag zu einer Uhrzeit an gewählten Wochentagen. Vorlagen „Arbeitsbeginn“ und „Gute Nacht“. Die Kurzbefehle bleiben auf dem PC und werden nicht synchronisiert. |
+| **Farb-Tags in Dateien** | Rechtsklick → Tags: sieben Farben wie im Finder, als Punkte in Liste und Symbolansicht. Die Seitenleiste zeigt unter „Tags“ alles mit einer Farbe. Die Tags liegen in `file-tags.txt` neben `settings.ini`, die Dateien selbst bleiben unverändert; Umbenennen und Verschieben in Dateien nimmt die Tags mit. |
 
 ## Neu in 3.0.1
 
