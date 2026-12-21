@@ -344,6 +344,14 @@ unverändert übernommen) und wird vorgelesen.</sub></p>
 <td align="center"><b>QuasarOS-Einstellungen</b><br><sub>Im Stil der macOS-Systemeinstellungen, jede Änderung gilt sofort</sub></td>
 <td align="center"><b>Dateien</b><br><sub>Eigener Dateimanager in Rust mit Mac-Symbolen</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/markup.jpg" alt="Markieren: Pfeil, Rahmen, Ellipse und Text auf einem Bildschirmfoto"></td>
+<td width="50%"><img src="docs/shortcuts.jpg" alt="Kurzbefehle: Arbeitsbeginn mit vier Aktionen"></td>
+</tr>
+<tr>
+<td align="center"><b>Markieren</b><br><sub>Neu in 3.1: Bildschirmfotos und Bilder beschriften, verpixeln, zuschneiden</sub></td>
+<td align="center"><b>Kurzbefehle</b><br><sub>Neu in 3.1: mehrere Schritte auf einmal, auch jeden Tag zur gleichen Zeit</sub></td>
+</tr>
 </table>
 
 <img src="docs/boot-screen.jpg" alt="Startbildschirm mit gezeichneter Stadt" width="100%">
