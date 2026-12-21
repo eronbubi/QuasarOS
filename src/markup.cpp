@@ -8,6 +8,7 @@
 #include "textfield.h"
 #include "shell.h"
 #include "island.h"
+#include "livetext.h"
 #include <shlobj.h>
 #include <wincodec.h>
 #include <sstream>
@@ -207,8 +208,10 @@ public:
     bool dragging = false, dirty = false, discard = false;
     int editing = -1;                  // index of the text being typed
     std::wstring status;
+    int ocrGen = 0;          // Live Text: answers for an older picture are ignored
+    bool ocrBusy = false;
     // layout of the last frame
-    D2D1_RECT_F view{}, toolRc[kTools]{}, undoRc{}, redoRc{}, doneRc{}, copyRc{}, dropRc{}, colorRc[kColorCount]{}, widthRc[3]{};
+    D2D1_RECT_F view{}, toolRc[kTools]{}, undoRc{}, redoRc{}, doneRc{}, copyRc{}, dropRc{}, textRc{}, colorRc[kColorCount]{}, widthRc[3]{};
     float sc = 1;
 
     MarkupWin() {
@@ -226,6 +229,8 @@ public:
         if (!LoadPixels(p, v, w, h)) return false;
         path = p;
         fromShot = shot;
+        ++ocrGen;
+        ocrBusy = false;
         px = std::move(v);
         W = w;
         H = h;
@@ -354,12 +359,15 @@ public:
         }
         // right side: Done, Copy, Discard, then undo and redo
         std::wstring tDone = T(L"Fertig", L"Done"), tCopy = T(L"Kopieren", L"Copy"), tDrop = T(L"Verwerfen", L"Discard");
+        std::wstring tText = ocrBusy ? T(L"Erkenne …", L"Reading …") : T(L"Text kopieren", L"Copy Text");
         auto bw = [&](const std::wstring& s) { return MeasureText(s, Font(S(12.5f), Weight::Medium, true)).width + S(26); };
         float rx = r.right - S(14);
         doneRc = D2D1::RectF(rx - bw(tDone), cy - S(13), rx, cy + S(13));
         rx = doneRc.left - S(8);
         copyRc = D2D1::RectF(rx - bw(tCopy), cy - S(13), rx, cy + S(13));
         rx = copyRc.left - S(8);
+        textRc = D2D1::RectF(rx - bw(tText), cy - S(13), rx, cy + S(13));   // Live Text
+        rx = textRc.left - S(8);
         dropRc = D2D1::RectF(rx - bw(tDrop), cy - S(13), rx, cy + S(13));
         rx = dropRc.left - S(12);
         redoRc = D2D1::RectF(rx - bs, cy - bs / 2, rx, cy + bs / 2);
@@ -367,6 +375,7 @@ public:
         if (undoRc.left < x + S(8)) undoRc = redoRc = {};   // a very narrow window: keyboard only
         DrawPushButton(dc, doneRc, tDone, true, hot(doneRc));
         DrawPushButton(dc, copyRc, tCopy, false, hot(copyRc));
+        DrawPushButton(dc, textRc, tText, false, hot(textRc) && !ocrBusy);
         DrawPushButton(dc, dropRc, tDrop, false, hot(dropRc), dirty);
         if (undoRc.right > undoRc.left) {
             drawUndoIcon(dc, undoRc, false, !shapes.empty());
@@ -473,7 +482,7 @@ public:
         case tText: return T(L"Klicken und schreiben. Enter beendet, Shift+Enter macht eine neue Zeile.", L"Click and type. Enter finishes, Shift+Enter starts a new line.");
         case tPixel: return T(L"Einen Bereich ziehen, der unkenntlich werden soll.", L"Drag over an area that should become unreadable.");
         case tCrop: return T(L"Den Bereich ziehen, der bleiben soll. Rückgängig hebt es auf.", L"Drag the area that should stay. Undo removes it.");
-        default: return T(L"Strg+Z macht rückgängig, Strg+C kopiert das Bild.", L"Ctrl+Z undoes, Ctrl+C copies the picture.");
+        default: return T(L"Strg+Z macht rückgängig, Strg+C kopiert das Bild, Strg+Umschalt+C den Text.", L"Ctrl+Z undoes, Ctrl+C copies the picture, Ctrl+Shift+C its text.");
         }
     }
 
@@ -494,6 +503,7 @@ public:
         if (PtIn(redoRc, x, y)) { redoOne(); return; }
         if (PtIn(doneRc, x, y)) { done(); return; }
         if (PtIn(copyRc, x, y)) { finishText(); copy(); return; }
+        if (PtIn(textRc, x, y)) { finishText(); copyText(); return; }
         if (PtIn(dropRc, x, y) && dirty) { discard = true; closeApp(); return; }
         for (int i = 0; i < kColorCount; ++i)
             if (PtIn(colorRc[i], x, y)) {
@@ -586,6 +596,7 @@ public:
         }
         if (ctrl && vk == 'Z' && !shift) { undo(); return true; }
         if (ctrl && (vk == 'Y' || (vk == 'Z' && shift))) { redoOne(); return true; }
+        if (ctrl && shift && vk == 'C') { copyText(); return true; }
         if (ctrl && vk == 'C') { copy(); return true; }
         if (ctrl && vk == 'S') { save(); return true; }
         if (!ctrl && vk >= '1' && vk < '1' + kTools) { tool = (Tool)(vk - '1'); status.clear(); return true; }
@@ -678,6 +689,24 @@ public:
         return true;
     }
 
+    // Live Text: the text in the picture (as it looks now, cropped) to the clipboard.
+    void copyText() {
+        if (ocrBusy) return;
+        std::vector<uint8_t> out;
+        UINT ow = 0, oh = 0;
+        if (!render(out, ow, oh)) return;
+        ocrBusy = true;
+        status = T(L"Text wird erkannt …", L"Reading the text …");
+        invalidate();
+        int gen = ocrGen;
+        livetext::Recognize(std::move(out), ow, oh, [this, gen](const std::wstring& text, int lines, bool ok) {
+            if (gen != ocrGen) return;   // another picture by now
+            ocrBusy = false;
+            status = livetext::CopyResult(text, lines, ok);
+            if (isOpen()) invalidate();
+        });
+    }
+
     // Done: close only once the picture is saved; on failure the window stays open with the message.
     void done() {
         finishText();
@@ -728,6 +757,7 @@ public:
         for (UINT y = 0; y < oh; ++y) memcpy(dst + (size_t)(oh - 1 - y) * ow * 4, out.data() + (size_t)y * ow * 4, (size_t)ow * 4);
         GlobalUnlock(h);
         bool ok = false;
+        if (g.headless) { GlobalFree(h); status = T(L"Das Bild ist kopiert.", L"The picture is copied."); invalidate(); return; }   // tests leave the clipboard alone
         if (OpenClipboard(hwnd)) {
             EmptyClipboard();
             ok = SetClipboardData(CF_DIB, h) != nullptr;
@@ -739,6 +769,8 @@ public:
     }
 
     void closed() override {
+        ++ocrGen;
+        ocrBusy = false;
         finishText();
         dragging = false;
         if (dirty && !discard) saveOrKeep();   // closing keeps the work, Discard throws it away
@@ -865,6 +897,7 @@ void TestCmd(const std::wstring& cmd) {
     else if (op == L"redo") w.redoOne();
     else if (op == L"save") Log(L"markup: save %s", w.save() ? L"ok" : L"failed");
     else if (op == L"copy") w.copy();
+    else if (op == L"copytext") w.copyText();
     else if (op == L"done") w.done();
     else if (op == L"discard") { w.discard = true; w.closeApp(); }
     w.invalidate();

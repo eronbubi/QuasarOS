@@ -46,6 +46,7 @@
 #include "stage.h"
 #include "setup.h"
 #include "markup.h"
+#include "livetext.h"
 namespace q::standby { void TestShow(int page); void TestCmd(const std::wstring& cmd); }
 namespace q { void ControlCenterTestEdit(); void HeadlessUpdateInfo(int which); }
 namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); void WidgetsTestEdit(int, int, int, int, int); void WidgetsTestStack(int, int, int); void WidgetsTestArrange(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
@@ -216,7 +217,8 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"sb") standby::TestCmd(rest());
         else if (op == L"app") qapps::TestCmd(rest());
         else if (op == L"ql") quicklook::TestCmd(rest());
-        else if (op == L"markup") markup::TestCmd(rest());   // markup open <png> | draw ... | save   // ql show <path|path...> | next | close
+        else if (op == L"markup") markup::TestCmd(rest());
+        else if (op == L"livetext") livetext::TestCmd(rest());   // livetext <picture>: OCR, the result goes to the log   // markup open <png> | draw ... | save   // ql show <path|path...> | next | close
         else if (op == L"emoji") emoji::TestCmd(rest());
         else if (op == L"stage") stage::TestCmd(rest());
         else if (op == L"setup") setup::TestCmd(rest());
