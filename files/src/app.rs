@@ -615,11 +615,14 @@ impl App {
                     unsafe {
                         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
                     }
-                    let items = fsys::recent_files(150);
+                    // the newest come first, in batches, so the list fills while older links resolve
+                    fsys::recent_files_each(150, |items| {
+                        let _ = tx.send(Data::Found { gen, items, done: false });
+                        post(hw, WM_DATA);
+                    });
                     unsafe {
                         windows::Win32::System::Com::CoUninitialize();
                     }
-                    let _ = tx.send(Data::Found { gen, items, done: false });
                     let _ = tx.send(Data::Found { gen, items: Vec::new(), done: true });
                     post(hw, WM_DATA);
                 });

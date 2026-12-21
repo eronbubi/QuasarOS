@@ -89,12 +89,20 @@ fn visible(d: &WIN32_FIND_DATAW, show_hidden: bool) -> bool {
 }
 
 /// Recently opened files: the shortcuts in Windows' Recent folder, resolved, newest first. Only
-/// files that still exist; folders are left out (as in Finder's Recents). Needs COM on the
-/// calling thread. QUASAR_RECENT_DIR replaces the folder (tests never show the real list).
+/// files that still exist; folders are left out (as in Finder's Recents), and so are network
+/// paths (a slow server must not hold the list up). Needs COM on the calling thread.
+/// QUASAR_RECENT_DIR replaces the folder (tests never show the real list).
 pub fn recent_files(max: usize) -> Vec<Item> {
+    let mut all = Vec::new();
+    recent_files_each(max, |batch| all.extend(batch));
+    all
+}
+
+/// The same, handed out in small batches as they are found (the newest come first).
+pub fn recent_files_each(max: usize, mut out_batch: impl FnMut(Vec<Item>)) {
     use windows::Win32::System::Com::*;
     let dir = std::env::var("QUASAR_RECENT_DIR").ok().or_else(|| known_folder(&FOLDERID_Recent));
-    let Some(dir) = dir else { return Vec::new() };
+    let Some(dir) = dir else { return };
     let mut links: Vec<(u64, String)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -107,10 +115,11 @@ pub fn recent_files(max: usize) -> Vec<Item> {
         }
     }
     links.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut out: Vec<Item> = Vec::new();
+    let mut found = 0usize;
+    let mut batch: Vec<Item> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (opened, lnk) in links.iter().take(max * 3) {
-        if out.len() >= max {
+        if found >= max {
             break;
         }
         let target = unsafe {
@@ -126,18 +135,28 @@ pub fn recent_files(max: usize) -> Vec<Item> {
             let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
             String::from_utf16_lossy(&buf[..n])
         };
-        if target.is_empty() || !seen.insert(target.to_lowercase()) {
+        if target.is_empty() || target.starts_with("\\\\") || !seen.insert(target.to_lowercase()) {
+            continue;
+        }
+        let root: String = target.chars().take(3).collect();
+        if unsafe { GetDriveTypeW(&HSTRING::from(root.as_str())) } == 4 {   // DRIVE_REMOTE
             continue;
         }
         if let Some(mut it) = item_for(&target) {
             if !it.dir {
                 // "Date Added" of this view is the time it was last opened (FILETIME units)
                 it.ctime = (opened + 11_644_473_600) * 10_000_000;
-                out.push(it);
+                batch.push(it);
+                found += 1;
+                if batch.len() >= 20 {
+                    out_batch(std::mem::take(&mut batch));
+                }
             }
         }
     }
-    out
+    if !batch.is_empty() {
+        out_batch(batch);
+    }
 }
 
 /// One file or folder by its full path (for the tag lists); None when it is gone.
@@ -456,5 +475,24 @@ mod tests {
         assert_eq!(parent("\\\\srv\\share\\dir"), Some("\\\\srv\\share".into()));
         assert_eq!(parent("\\\\srv\\share"), None);
         assert_eq!(leaf("C:\\a\\b.txt"), "b.txt");
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    /// Against the real Recent folder: only counts and timing are printed, never names.
+    #[test]
+    #[ignore]
+    fn real_recent_folder_counts_only() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let t = std::time::Instant::now();
+        let items = super::recent_files(150);
+        let ms = t.elapsed().as_millis();
+        let sorted = items.windows(2).all(|w| w[0].ctime >= w[1].ctime);
+        let dirs = items.iter().filter(|i| i.dir).count();
+        eprintln!("recent files: {} items in {} ms, newest first: {}, folders: {}", items.len(), ms, sorted, dirs);
+        assert!(sorted && dirs == 0);
     }
 }
