@@ -507,6 +507,12 @@ void Dock::glassShapes(std::vector<GlassShape>& out) {
     }
 }
 
+void Dock::logItems() {
+    for (auto& it : items_)
+        if (it.type == tApp && it.app.iconPath.rfind(L"quasaros:", 0) == 0)
+            Log(L"dock: %s running=%d badge=%d", it.app.iconPath.c_str(), it.running ? 1 : 0, qapps::Badge(it.app.iconPath));
+}
+
 void Dock::draw(ID2D1DeviceContext* dc) {
     D2D1_RECT_F b = barRect();
     D2D1_COLOR_F dotC = g.dark ? Rgba(1, 1, 1, 0.7f) : Rgba(0, 0, 0, 0.55f);
@@ -548,6 +554,16 @@ void Dock::draw(ID2D1DeviceContext* dc) {
         // Pressed icons darken a little (drawn with less opacity over the glass).
         float alpha = std::clamp(it.life.x, 0.0f, 1.0f) * (1.0f - 0.35f * std::clamp(it.press.x, 0.0f, 1.0f));
         drawIcon(it, ir, alpha);
+        if (it.type == tApp && !it.dying) {   // a red badge with a number, as on the Mac
+            int badge = qapps::Badge(it.app.iconPath);
+            if (badge > 0) {
+                std::wstring t = badge > 99 ? L"99+" : std::to_wstring(badge);
+                float bh = sz * 0.36f, bw = std::max(bh, MeasureText(t, Font(bh * 0.62f, Weight::Semibold)).width + bh * 0.5f);
+                D2D1_RECT_F br = D2D1::RectF(ir.right - bw * 0.78f, ir.top - bh * 0.12f, ir.right - bw * 0.78f + bw, ir.top - bh * 0.12f + bh);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(br, bh / 2, bh / 2), Brush(dc, Rgba(1.0f, 0.23f, 0.19f, alpha)));
+                DrawText(dc, t, Font(bh * 0.62f, Weight::Semibold, true), D2D1::RectF(br.left, br.top + bh * 0.14f, br.right, br.bottom), Rgba(1, 1, 1, alpha));
+            }
+        }
         if (it.running && dots_ && !it.dying)
             dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, b.bottom - S(4.5f)), S(2), S(2)), Brush(dc, dotC));
     }

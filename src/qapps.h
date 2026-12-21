@@ -19,6 +19,7 @@ std::vector<AppEntry> Running();             // open built-in apps (Dock)
 void DrawIcon(ID2D1DeviceContext* dc, const std::wstring& id, const D2D1_RECT_F& r, float opacity = 1.0f);
 void TestCmd(const std::wstring& cmd);       // headless.cpp: "app <id> [args]"
 void Tick();                                 // every second (shell clock): alerts, Screen Time, sync
+int Badge(const std::wstring& iconPath);     // the number on an app's Dock icon (0: none); "quasaros:reminders" ...
 void Shutdown();                             // the shell stops: save what is pending
 
 } // namespace q::qapps

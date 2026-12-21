@@ -169,6 +169,13 @@ int OpenCount() {
     return n;
 }
 
+int DueCount() {
+    Load();
+    int n = 0;
+    for (auto& r : g_rems) if (!r.deleted && !r.done && IsToday(r)) ++n;
+    return n;
+}
+
 static class RemindersApp* g_app = nullptr;
 
 void Complete(const std::wstring& id) {

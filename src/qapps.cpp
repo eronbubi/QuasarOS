@@ -124,6 +124,11 @@ void TestCmd(const std::wstring& cmd) {
     else d->test(rest);
 }
 
+int Badge(const std::wstring& iconPath) {
+    if (iconPath == L"quasaros:reminders" && SettingI(L"dockBadges", 1)) return reminders::DueCount();
+    return 0;
+}
+
 void Tick() {
     static int n = 0;
     ++n;
@@ -131,14 +136,17 @@ void Tick() {
     account::Tick();
     shortcuts::Tick();
     clock::Tick();
-    // the Clock icon shows the time: redraw the Dock when the minute changes
+    // the Clock icon shows the time and the Reminders icon a badge: redraw the Dock when the minute
+    // or the number of due reminders changes
     {
-        static int lastMinute = -1;
+        static int lastMinute = -1, lastDue = -1;
         SYSTEMTIME now;
         GetLocalTime(&now);
-        if (now.wMinute != lastMinute) {
+        int due = n % 5 == 1 ? reminders::DueCount() : lastDue;   // counted every 5 s
+        if (now.wMinute != lastMinute || due != lastDue) {
             lastMinute = now.wMinute;
-            if (dock) dock->invalidate();   // once a minute; Clock may also be pinned while closed
+            lastDue = due;
+            if (dock) dock->invalidate();   // Clock may also be pinned while closed
         }
     }
     if (n % 5 == 0) screentime::Sample();

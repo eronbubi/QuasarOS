@@ -8,7 +8,8 @@ namespace q {
 class Dock : public Layer {
 public:
     bool init();
-    void refresh();                       // rebuild from pins + running windows
+    void refresh();
+    void logItems();   // headless: the built-in apps in the Dock with their badges (other apps are not named)                       // rebuild from pins + running windows
     int reservedHeight() const;           // space kept free at the bottom of the screen
     void applySettings();                 // re-reads the Dock options from settings.ini
     void reloadPins() { loadPins(); refresh(); }   // 3.0: dock.ini came from the QuasarOS Account

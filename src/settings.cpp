@@ -616,6 +616,8 @@ public:
             k.rows.push_back(toggle(T(L"Anzeige für geöffnete Apps einblenden", L"Show indicators for open applications"), L"dockDots", 1));
             k.rows.push_back(toggle(T(L"Zuletzt benutzte Apps im Dock zeigen", L"Show recent apps in Dock"), L"dockRecents", 1,
                                     T(L"Bis zu drei zuletzt geschlossene Apps erscheinen hinter einer Trennlinie.", L"Up to three recently closed apps appear behind a divider.")));
+            k.rows.push_back(toggle(T(L"Kennzeichen an App-Symbolen", L"Badges on app icons"), L"dockBadges", 1,
+                                    T(L"Erinnerungen zeigt die Zahl der heute fälligen.", L"Reminders shows how many are due today.")));
             k.rows.push_back(toggle(T(L"Downloads als Stapel", L"Show Downloads as a stack"), L"downloadsStack", 1,
                                     T(L"Ein Klick auf Downloads zeigt die neuesten Dateien über dem Symbol.", L"A click on Downloads shows the newest files above the icon.")));
             p.sections.push_back(k);
