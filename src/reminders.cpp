@@ -65,7 +65,9 @@ static void Save() {
     store::Touched(L"reminders");
 }
 
-void Reload() { g_loaded = false; Load(); }
+static void AppReloaded();
+// The account sync wrote reminders.txt: read it again; the open reminder follows unless it is being typed in.
+void Reload() { g_loaded = false; Load(); AppReloaded(); }
 
 static List* FindList(const std::wstring& id) { for (auto& l : g_lists) if (l.id == id) return &l; return nullptr; }
 static Rem* FindRem(const std::wstring& id) { for (auto& r : g_rems) if (r.id == id) return &r; return nullptr; }
@@ -274,13 +276,32 @@ public:
         return v;
     }
 
+    std::wstring loadedTitle, loadedNotes;   // what the fields showed before the user typed
     void commit() {
         Rem* r = FindRem(remSel);
         if (!r) return;
         bool ch = false;
-        if (r->title != title.text) { r->title = title.text; ch = true; }
-        if (r->notes != notes.text) { r->notes = notes.text; ch = true; }
+        // only what the user typed is saved: after a sync the reminder may be newer than the fields
+        if (title.text != loadedTitle && r->title != title.text) { r->title = title.text; ch = true; }
+        if (notes.text != loadedNotes && r->notes != notes.text) { r->notes = notes.text; ch = true; }
+        loadedTitle = title.text;
+        loadedNotes = notes.text;
         if (ch) { r->modified = store::Now(); Save(); }
+    }
+    void reloaded() {
+        Rem* r = FindRem(remSel);
+        if (!r) {
+            remSel.clear();
+            title.set(L"");
+            notes.set(L"");
+            loadedTitle.clear();
+            loadedNotes.clear();
+            focus(nullptr);
+        } else {
+            if (title.text == loadedTitle && r->title != title.text) { size_t c = title.caret; title.set(r->title); title.caret = title.anchor = std::min(c, title.text.size()); loadedTitle = title.text; }
+            if (notes.text == loadedNotes && r->notes != notes.text) { size_t c = notes.caret; notes.set(r->notes); notes.caret = notes.anchor = std::min(c, notes.text.size()); loadedNotes = notes.text; }
+        }
+        invalidate();
     }
     void selectRem(const std::wstring& id, bool edit) {
         commit();
@@ -296,6 +317,8 @@ public:
         Rem* r = FindRem(id);
         title.set(r ? r->title : L"");
         notes.set(r ? r->notes : L"");
+        loadedTitle = title.text;
+        loadedNotes = notes.text;
         focus(r && edit ? &title : nullptr);
     }
     void newRem() {
@@ -340,7 +363,7 @@ public:
         if (ch) invalidate();
         if (focused == &title || focused == &notes) {
             Rem* r = FindRem(remSel);
-            if (r && (r->title != title.text || r->notes != notes.text)) { commit(); }
+            if (r && (title.text != loadedTitle || notes.text != loadedNotes)) { commit(); }
         }
     }
     bool toolbarControl(float px, float py) const override { return PtIn(searchBox, px, py); }
@@ -738,6 +761,7 @@ public:
 };
 
 static void RefreshApp() { if (g_app) g_app->invalidate(); }
+static void AppReloaded() { if (g_app && g_app->isOpen()) g_app->reloaded(); }
 
 void Open(const std::wstring& arg) {
     if (!g_app) g_app = new RemindersApp();

@@ -146,7 +146,9 @@ std::vector<Hit> Recent(int max) {
     return out;
 }
 
-void Reload() { g_loaded = false; Load(); }
+static void AppReloaded();
+// The account sync wrote notes.txt: read it again; an open note follows unless it has unsaved typing.
+void Reload() { g_loaded = false; Load(); AppReloaded(); }
 
 // ---- the window ----
 
@@ -155,6 +157,7 @@ public:
     std::wstring folderSel = L"*all";
     std::wstring noteSel;
     TextEdit editor, search, folderName;
+    std::wstring loadedText;          // what the editor showed before the user typed (sync: is there unsaved typing?)
     bool namingFolder = false;
     std::wstring renameId;
     float listScroll = 0;
@@ -225,12 +228,33 @@ public:
     void commitEditor() {
         Note* n = FindNote(noteSel);
         if (!n) return;
-        if (n->text != editor.text) {
+        // only what the user typed is saved: after a sync the note may be newer than the editor
+        if (editor.text != loadedText && n->text != editor.text) {
             n->text = editor.text;
             n->modified = store::Now();
             Save();
         }
+        loadedText = editor.text;
         dirtyAt = 0;
+    }
+
+    // After notes.txt came from the account: the list follows, and so does the open note unless
+    // the user is typing in it (then their text wins when it is saved).
+    void reloaded() {
+        collect();
+        Note* n = FindNote(noteSel);
+        if (!n) {
+            noteSel.clear();
+            editor.set(L"");
+            loadedText.clear();
+            focus(nullptr);
+        } else if (editor.text == loadedText && dirtyAt == 0 && n->text != editor.text) {
+            size_t c = editor.caret;
+            editor.set(n->text);
+            editor.caret = editor.anchor = std::min(c, editor.text.size());
+            loadedText = editor.text;
+        }
+        invalidate();
     }
 
     void select(const std::wstring& id) {
@@ -247,6 +271,7 @@ public:
         noteSel = id;
         Note* n = FindNote(id);
         editor.set(n ? n->text : L"");
+        loadedText = editor.text;
         editor.caret = editor.anchor = editor.text.size();
         if (n && !n->deleted) focus(&editor); else focus(nullptr);
         invalidate();
@@ -730,6 +755,7 @@ public:
 };
 
 static NotesApp* g_app = nullptr;
+static void AppReloaded() { if (g_app && g_app->isOpen()) g_app->reloaded(); }
 
 void Open(const std::wstring& arg) {
     if (!g_app) g_app = new NotesApp();
@@ -747,6 +773,17 @@ void Close() { if (g_app) g_app->closeApp(); }
 HWND Window() { return g_app ? g_app->hwnd : nullptr; }
 
 // headless: "demo" fills sample notes in a temporary list (not saved), "search <text>", "new"
+void TestOpenNote(const std::wstring& id) {
+    if (!g_app) g_app = new NotesApp();
+    g_app->openApp();
+    g_app->folderSel = L"*all";
+    g_app->collect();
+    g_app->select(id);
+}
+void TestType(const std::wstring& text) { if (g_app) { for (wchar_t c : text) g_app->editor.chr(c); g_app->dirtyAt = NowSeconds(); } }
+std::wstring TestEditorText() { return g_app ? g_app->editor.text : L""; }
+void TestCommit() { if (g_app) g_app->commitEditor(); }
+
 void TestCmd(const std::wstring& cmd) {
     if (!g_app) g_app = new NotesApp();
     std::wistringstream ws(cmd);

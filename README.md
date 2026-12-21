@@ -50,6 +50,10 @@ Mehr Kontrolle über den QuasarOS-Account, in der App und auf der Website:
   wo er nicht hingehört. Wird einmal angezeigt.
 * **Geräte**: Die App zeigt alle angemeldeten PCs und Browser und kann alle anderen abmelden.
 * Auf der Website lassen sich die Notizen nach dem Neuladen mit dem Passwort wieder entsperren.
+* **Sicherer synchronisieren**: Eine offene Notiz oder Erinnerung speichert nach dem Sync nicht mehr ihren alten
+  Text über den neuen. Dock-Pins und Widgets werden als Ganzes zusammengeführt (keine Lücken mehr), eine Datei,
+  die gerade gesperrt ist, kommt beim nächsten Mal dran, statt als „gelöscht“ zu gelten, und Abmelden und wieder
+  Anmelden behält, was dazwischen geändert wurde.
 
 ## Neu in 3.0
 
