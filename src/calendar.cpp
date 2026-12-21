@@ -723,7 +723,7 @@ public:
     std::wstring windowTitle() const override { return T(L"Kalender", L"Calendar"); }
 
     void opened() override { Load(); for (auto& c : g_cals) if (!c.url.empty() && !c.deleted && store::Now() - c.fetched > 10 * 60) Fetch(c.id); }
-    void closed() override { editing = false; subscribing = false; quick = false; if (!dragKey.empty()) endDrag(false); }
+    void closed() override { editing = false; subscribing = false; quick = false; createArmed = creating = false; if (!dragKey.empty()) endDrag(false); }
 
     double rangeStart() const { return view == 0 ? shownDay : view == 1 ? WeekStart(shownDay) : WeekStart(MonthStart(shownDay)); }
     double rangeEnd() const { return view == 0 ? AddDays(shownDay, 1) : view == 1 ? AddDays(WeekStart(shownDay), 7) : AddDays(WeekStart(MonthStart(shownDay)), 42); }
@@ -1059,6 +1059,20 @@ public:
             }
             dayHits.push_back({D2D1::RectF(x, grid.top, x + cw, grid.bottom), L"#grid", d});
         }
+        // a new event being drawn with the mouse
+        if (creating) {
+            double s, e;
+            createRange(s, e);
+            for (auto& h : dayHits) {
+                if (h.key != L"#grid" || !SameDay(h.day, s)) continue;
+                float ys = y0 + (float)((s - h.day) / 3600.0) * hourH, ye = y0 + (float)((e - h.day) / 3600.0) * hourH;
+                D2D1_RECT_F gr = D2D1::RectF(h.r.left + S(2), ys + 1, h.r.right - S(4), std::max(ye, ys + S(20)) - 1);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(gr, S(5), S(5)), Brush(dc, Accent(0.85f)));
+                DrawText(dc, T(L"Neuer Termin", L"New Event"), Font(S(11.5f), Weight::Semibold), D2D1::RectF(gr.left + S(8), gr.top + S(2), gr.right - S(4), gr.top + S(18)), Hex(0xFFFFFF), true);
+                DrawText(dc, store::TimeText(s) + L"\u2013" + store::TimeText(e), Font(S(10.5f)), D2D1::RectF(gr.left + S(8), gr.top + S(18), gr.right - S(4), gr.top + S(33)), Hex(0xFFFFFF, 0.9f), true);
+                break;
+            }
+        }
         // the dragged event at its new place
         if (dragMoving && !dragKey.empty())
             if (Ev* e = FindEv(dragId))
@@ -1094,6 +1108,28 @@ public:
     std::wstring dragKey, dragId;
     double dragGrab = 0, dragDur = 0, dragNew = 0, dragOrig = 0;   // grab: seconds from the event's start to the pointer
     double dragGrabDay = 0;                                         // month: the day of the chip that was grabbed
+    // dragging on an empty part of the week/day grid: a new event over that time, like the Mac
+    bool createArmed = false, creating = false;
+    double createA = 0, createB = 0;   // the pressed time and the time under the pointer (15-minute steps)
+    float createX = 0, createY = 0;
+    void createRange(double& s, double& e) const {
+        s = std::min(createA, createB);
+        e = std::max(createA, createB);
+        if (e - s < 900) e = s + 900;
+    }
+    void duplicateSelected() {   // Ctrl+D: a copy at the same time, selected (then drag it where it belongs)
+        if (selKey.empty()) return;
+        Ev* e = FindEv(selKey.substr(0, selKey.find(L'@')));
+        if (!e || e->deleted) return;
+        if (Cal* c = FindCal(e->cal); c && !c->url.empty()) return;
+        Ev n = *e;
+        n.id = store::NewId();
+        n.modified = store::Now();
+        g_events.push_back(n);
+        Save();
+        selKey = n.id + L"@" + std::to_wstring((long long)n.start);
+        invalidate();
+    }
     float dragX = 0, dragY = 0;
     bool dragMoving = false, dragResize = false;   // resize: the bottom edge sets the end
     bool onBottomEdge(const D2D1_RECT_F& r, float px, float py) const {
@@ -1151,6 +1187,16 @@ public:
         invalidate();
     }
     void move(float px, float py) override {
+        if (createArmed) {
+            if (!g.headless && GetCapture() != hwnd) { createArmed = creating = false; invalidate(); return; }
+            if (!creating && std::hypot(px - createX, py - createY) < S(4)) return;
+            creating = true;
+            double d = DayStart(createA);
+            double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
+            createB = std::clamp(d + std::round(hours * 4) * 900.0, d, AddDays(d, 1));   // on the pressed day
+            invalidate();
+            return;
+        }
         if (dragKey.empty()) return;
         if (!g.headless && GetCapture() != hwnd) { endDrag(false); return; }   // Alt+Tab, lock screen: the drag is over
         if (!dragMoving && std::hypot(px - dragX, py - dragY) < S(4)) return;
@@ -1177,6 +1223,19 @@ public:
         invalidate();
     }
     void up(float px, float py, int button) override {
+        if (createArmed && button == 0) {
+            bool made = creating;
+            createArmed = creating = false;
+            if (made) {   // the editor with that time; the title is typed next
+                double s, e;
+                createRange(s, e);
+                startNew(DayStart(s), 9);
+                fStart.set(store::TimeText(s));
+                fEnd.set(e >= AddDays(DayStart(s), 1) ? std::wstring(L"23:59") : store::TimeText(e));
+            }
+            invalidate();
+            return;
+        }
         if (!dragKey.empty() && button == 0) endDrag(true);
     }
 
@@ -1474,6 +1533,7 @@ public:
 
     void down(float px, float py, int button) override {
         if (!dragKey.empty()) endDrag(false);   // a second button during a drag cancels it
+        if (createArmed) { createArmed = creating = false; }
         if (quick) {   // a click outside the card closes it, like a popover
             if (PtIn(quickRc, px, py)) { focus(&fQuick); return; }
             quick = false;
@@ -1544,6 +1604,15 @@ public:
                 selDay = h.day;
                 selKey.clear();
                 if (editing && clicks < 2) { editing = false; focus(nullptr); }
+                double t;
+                if (h.key == L"#grid" && button == 0 && clicks < 2 && pointerTime(px, py, t)) {
+                    createArmed = true;
+                    creating = false;
+                    createA = createB = Snap15(t);
+                    createX = px;
+                    createY = py;
+                    if (!g.headless) SetCapture(hwnd);
+                }
                 if (clicks >= 2) {
                     int hour = -1;
                     if (h.key == L"#grid") hour = std::clamp((int)((py - gridY0) / gridHour), 0, 23);
@@ -1642,6 +1711,7 @@ public:
     bool keyDown(UINT vk) override {
         bool ctrl = GetKeyState(VK_CONTROL) < 0;
         if (!dragKey.empty() && vk == VK_ESCAPE) { endDrag(false); return true; }
+        if (createArmed && vk == VK_ESCAPE) { createArmed = creating = false; invalidate(); return true; }
         if (quick) {
             if (vk == VK_ESCAPE) { quick = false; focus(nullptr); invalidate(); return true; }
             if (vk == VK_RETURN) { commitQuick(); return true; }
@@ -1673,6 +1743,7 @@ public:
             return false;
         }
         if (ctrl && vk == 'N') { startNew(selDay, 9); return true; }
+        if (ctrl && vk == 'D') { duplicateSelected(); return true; }
         if (ctrl && vk == 'T') { shownDay = selDay = DayStart(store::Now()); return true; }
         if (ctrl && (vk == '1' || vk == '2' || vk == '3')) { view = (int)(vk - '1'); weekScroll = -1; return true; }
         if (vk == VK_LEFT) { step(-1); return true; }
@@ -1740,6 +1811,31 @@ void TestCmd(const std::wstring& cmd) {
             return;
         }
         Log(L"calendar monthdragtest: no draggable event");
+        return;
+    }
+    if (op == L"duptest") {   // select the first event on screen, Ctrl+D, count events with its title
+        g_app->openApp();
+        if (g_app->occHits.empty()) { Log(L"calendar duptest: nothing on screen"); return; }
+        g_app->selKey = g_app->occHits[0].key;
+        g_app->duplicateSelected();
+        Ev* e = FindEv(g_app->selKey.substr(0, g_app->selKey.find(L'@')));
+        int n = 0;
+        for (auto& x : g_events) if (!x.deleted && e && x.title == e->title && x.start == e->start) ++n;
+        Log(L"calendar duptest: %d at the same time", n);
+        return;
+    }
+    if (op == L"createtest") {   // week view: drag on the empty grid from 14:00 to 15:30 on the second day; the editor opens with that time
+        g_app->openApp();
+        const CalendarApp::Hit* col = nullptr;
+        int n = 0;
+        for (auto& d : g_app->dayHits) if (d.key == L"#grid" && n++ == 1) col = &d;
+        if (!col) { Log(L"calendar createtest: no grid"); return; }
+        float x = (col->r.left + col->r.right) / 2, y1 = g_app->gridY0 + 14 * g_app->gridHour, y2 = g_app->gridY0 + 15.5f * g_app->gridHour;
+        g_app->down(x, y1 + 1, 0);
+        g_app->move(x, (y1 + y2) / 2);
+        g_app->move(x, y2);
+        g_app->up(x, y2, 0);
+        Log(L"calendar createtest: editing=%d date=%s %s-%s", g_app->editing ? 1 : 0, g_app->fDate.text.c_str(), g_app->fStart.text.c_str(), g_app->fEnd.text.c_str());
         return;
     }
     if (op == L"resizetest") {   // drag the first own event's bottom edge 1.5 hours down
