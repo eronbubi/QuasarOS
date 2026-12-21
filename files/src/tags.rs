@@ -136,6 +136,16 @@ fn save(s: &Store) {
     }
 }
 
+/// The path as kept in the file: without a trailing backslash, except for a drive root ("C:\").
+fn shown(p: &str) -> String {
+    let t = p.trim_end_matches('\\');
+    if t.len() == 2 && t.ends_with(':') {
+        format!("{t}\\")
+    } else {
+        t.to_string()
+    }
+}
+
 fn key(p: &str) -> String {
     p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
@@ -157,7 +167,7 @@ pub fn set(paths: &[String], color: usize, on: bool) {
             if nb == 0 {
                 s.map.remove(&k);
             } else {
-                s.map.insert(k, (p.trim_end_matches('\\').to_string(), nb));
+                s.map.insert(k, (shown(p), nb));
             }
         }
         true

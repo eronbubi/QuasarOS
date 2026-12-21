@@ -9,6 +9,7 @@
 #include "shell.h"
 #include "island.h"
 #include "livetext.h"
+#include "apps.h"
 #include <shlobj.h>
 #include <wincodec.h>
 #include <sstream>
@@ -699,10 +700,10 @@ public:
         status = T(L"Text wird erkannt …", L"Reading the text …");
         invalidate();
         int gen = ocrGen;
-        livetext::Recognize(std::move(out), ow, oh, [this, gen](const std::wstring& text, int lines, bool ok) {
+        livetext::Recognize(std::move(out), ow, oh, [this, gen](const std::wstring& text, int lines, int st) {
             if (gen != ocrGen) return;   // another picture by now
             ocrBusy = false;
-            status = livetext::CopyResult(text, lines, ok);
+            status = livetext::CopyResult(text, lines, st);
             if (isOpen()) invalidate();
         });
     }
@@ -786,11 +787,31 @@ public:
 
 static MarkupWin* g_win = nullptr;
 
-bool HandleCopyData(LPARAM lp) {
+// Only QuasarOS's own Files app may ask (its window comes in wParam), and only for a local
+// picture: no network or device paths, which could block the shell or reach out to a server.
+static bool FromFiles(WPARAM wp) {
+    if (g.headless) return true;   // the test sends it itself
+    HWND from = (HWND)wp;
+    if (!from || !IsWindow(from)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(from, &pid);
+    HANDLE h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!h) return false;
+    wchar_t buf[MAX_PATH * 2];
+    DWORD n = (DWORD)(sizeof(buf) / sizeof(buf[0]));
+    bool ok = QueryFullProcessImageNameW(h, 0, buf, &n) && _wcsicmp(buf, apps::FilesExe().c_str()) == 0;
+    CloseHandle(h);
+    return ok;
+}
+
+bool HandleCopyData(WPARAM wp, LPARAM lp) {
     auto* cds = (COPYDATASTRUCT*)lp;
     if (!cds || cds->dwData != 0x51464D4B || !cds->lpData || cds->cbData >= 4096) return false;
     std::wstring p((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
     while (!p.empty() && p.back() == 0) p.pop_back();
+    if (p.size() < 4 || p[1] != L':' || (p[2] != L'\\' && p[2] != L'/')) { Log(L"markup: refused a path that is not local"); return false; }
+    if (GetDriveTypeW(p.substr(0, 3).c_str()) == DRIVE_REMOTE) { Log(L"markup: refused a network drive path"); return false; }
+    if (!FromFiles(wp)) { Log(L"markup: refused a request that did not come from Dateien"); return false; }
     if (!CanOpen(p)) return false;
     PostToMain([p] { Open(p, false); });   // not inside SendMessage: the sender waits
     return true;
@@ -823,7 +844,7 @@ void TestCmd(const std::wstring& cmd) {
         std::getline(ws, p);
         if (!p.empty() && p[0] == L' ') p.erase(0, 1);
         COPYDATASTRUCT cds{0x51464D4B, (DWORD)(p.size() * sizeof(wchar_t)), (PVOID)p.data()};
-        Log(L"markup: copydata answered %d", HandleCopyData((LPARAM)&cds) ? 1 : 0);
+        Log(L"markup: copydata answered %d", HandleCopyData(0, (LPARAM)&cds) ? 1 : 0);
         return;
     }
     if (!g_win || !g_win->isOpen()) { Log(L"markup: not open"); return; }

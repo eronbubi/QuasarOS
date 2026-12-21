@@ -49,6 +49,14 @@ public:
     }
     void apps_ForceFront() { SetForegroundWindow(hwnd); SetFocus(hwnd); }
     void finish() {
+        // coming from 2.x: the 3.0 page was shown, the 3.1 page follows
+        if (whatsNewOnly && !only31 && !SettingI(L"seen31", 0)) {
+            SetSettingI(L"seen30", 1);
+            only31 = true;
+            slide.snap(0);
+            invalidate();
+            return;
+        }
         SetSettingI(L"setupDone", 1);
         SetSettingI(L"seen30", 1);
         SetSettingI(L"seen31", 1);

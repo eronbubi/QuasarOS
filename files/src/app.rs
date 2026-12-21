@@ -2559,7 +2559,7 @@ impl App {
             24 => self.ql_open(),
             40 => {
                 if let Some(p) = paths.first() {
-                    ops::open_markup(p);
+                    ops::open_markup(self.hwnd, p);
                 }
             }
             26 => self.refresh(),

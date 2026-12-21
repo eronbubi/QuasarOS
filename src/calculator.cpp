@@ -3,6 +3,8 @@
 #include "appwin.h"
 #include "qapps.h"
 #include "textfield.h"
+#include "units.h"
+#include "popup.h"
 #include <cmath>
 #include <random>
 #include <sstream>
@@ -211,7 +213,11 @@ public:
     std::vector<Hist> history;
     std::vector<std::pair<D2D1_RECT_F, std::wstring>> keyHits;
     std::vector<std::pair<D2D1_RECT_F, int>> histHits;
-    D2D1_RECT_F modeSeg{}, histBtn{}, clearHistBtn{};
+    D2D1_RECT_F modeSeg{}, histBtn{}, clearHistBtn{}, convBtn{};
+    // Convert mode (3.1): the shown value in another unit (units.cpp)
+    bool conv = false;
+    int convCat = 0, convFrom = -1, convTo = -1;
+    D2D1_RECT_F catRc{}, fromRc{}, toRc{}, swapRc{};
     std::wstring pressed;
     double pressedAt = 0;
 
@@ -225,7 +231,7 @@ public:
 
     void applySize() {
         contentW = (sci ? 620.0f : 264.0f) + (showHistory ? 230.0f : 0.0f);
-        contentH = 470;
+        contentH = 470 + (conv ? 52.0f : 0.0f);
         sidebarW = showHistory ? 230.0f : 0.0f;
     }
     void resizeKeep() {
@@ -248,8 +254,59 @@ public:
         }
         deg = SettingI(L"calcDeg", 1) != 0;
         sci = SettingI(L"calcSci", 0) != 0;
+        conv = SettingI(L"calcConv", 0) != 0;
+        convCat = std::clamp(SettingI(L"calcConvCat", 0), 0, units::kCategories - 1);
+        convFrom = units::IndexOf(SettingS(L"calcConvFrom", L""));
+        convTo = units::IndexOf(SettingS(L"calcConvTo", L""));
+        fixUnits();
         applySize();
     }
+    // From and to belong to the category; defaults are the first two units of it (km -> mi for length).
+    void fixUnits() {
+        auto list = units::UnitsOf(convCat);
+        if (list.size() < 2) return;
+        auto in = [&](int i) { return std::find(list.begin(), list.end(), i) != list.end(); };
+        static const wchar_t* defFrom[units::kCategories] = {L"km", L"kg", L"l", L"km/h", L"m²", L"GB", L"h", L"°C", L"kcal", L"bar"};
+        static const wchar_t* defTo[units::kCategories] = {L"mi", L"lb", L"gal", L"mph", L"ft²", L"MB", L"min", L"°F", L"kJ", L"psi"};
+        if (!in(convFrom)) convFrom = units::IndexOf(defFrom[convCat]);
+        if (!in(convTo) || convTo == convFrom) convTo = units::IndexOf(defTo[convCat]);
+        if (!in(convFrom)) convFrom = list[0];
+        if (!in(convTo) || convTo == convFrom) convTo = list[convFrom == list[0] ? 1 : 0];
+    }
+    void saveConv() {
+        SetSettingI(L"calcConv", conv ? 1 : 0);
+        SetSettingI(L"calcConvCat", convCat);
+        SetSettingS(L"calcConvFrom", units::Get(convFrom).symbol);
+        SetSettingS(L"calcConvTo", units::Get(convTo).symbol);
+    }
+    void unitMenu(bool from, float px, float py) {
+        std::vector<MenuItem> items;
+        for (int i : units::UnitsOf(convCat)) {
+            MenuItem m;
+            m.text = units::Get(i).symbol;
+            m.checked = i == (from ? convFrom : convTo);
+            m.action = [this, i, from] {
+                if (from) { if (i == convTo) convTo = convFrom; convFrom = i; }
+                else { if (i == convFrom) convFrom = convTo; convTo = i; }
+                saveConv();
+                invalidate();
+            };
+            items.push_back(m);
+        }
+        popup(items, px, py);
+    }
+    void catMenu(float px, float py) {
+        std::vector<MenuItem> items;
+        for (int c = 0; c < units::kCategories; ++c) {
+            MenuItem m;
+            m.text = units::CategoryName(c);
+            m.checked = c == convCat;
+            m.action = [this, c] { convCat = c; convFrom = convTo = -1; fixUnits(); saveConv(); invalidate(); };
+            items.push_back(m);
+        }
+        popup(items, px, py);
+    }
+
     void saveHistory() {
         std::vector<std::wstring> lines;
         size_t from = history.size() > 100 ? history.size() - 100 : 0;
@@ -407,8 +464,19 @@ public:
         dc->DrawEllipse(D2D1::Ellipse(c, S(7), S(7)), Brush(dc, p.sub), S(1.4f));
         dc->DrawLine(c, D2D1::Point2F(c.x, c.y - S(4)), Brush(dc, p.sub), S(1.4f));
         dc->DrawLine(c, D2D1::Point2F(c.x + S(3), c.y + S(1.5f)), Brush(dc, p.sub), S(1.4f));
+        // Convert mode: two arrows
+        convBtn = D2D1::RectF(histBtn.left - S(36), cy - S(13), histBtn.left - S(6), cy + S(13));
+        if (hot(convBtn) || conv) dc->FillRoundedRectangle(D2D1::RoundedRect(convBtn, S(6), S(6)), Brush(dc, conv ? p.sel : p.hover));
+        {
+            D2D1_POINT_2F m = D2D1::Point2F((convBtn.left + convBtn.right) / 2, cy);
+            auto* br = Brush(dc, p.sub);
+            dc->DrawLine(D2D1::Point2F(m.x - S(7), m.y - S(3)), D2D1::Point2F(m.x + S(7), m.y - S(3)), br, S(1.4f));
+            dc->DrawLine(D2D1::Point2F(m.x + S(7), m.y - S(3)), D2D1::Point2F(m.x + S(4), m.y - S(6)), br, S(1.4f));
+            dc->DrawLine(D2D1::Point2F(m.x + S(7), m.y + S(3)), D2D1::Point2F(m.x - S(7), m.y + S(3)), br, S(1.4f));
+            dc->DrawLine(D2D1::Point2F(m.x - S(7), m.y + S(3)), D2D1::Point2F(m.x - S(4), m.y + S(6)), br, S(1.4f));
+        }
         float segW = sci ? S(220) : S(150);
-        float right = histBtn.left - S(8);
+        float right = convBtn.left - S(6);
         float left = std::max(r.left + (sidebarW > 0 ? S(14) : S(72)), right - segW);
         modeSeg = D2D1::RectF(left, cy - S(12), right, cy + S(12));
         DrawSegments(dc, modeSeg, {T(L"Standard", L"Basic"), sci ? T(L"Wissenschaftlich", L"Scientific") : T(L"Wiss.", L"Sci.")}, sci ? 1 : 0);
@@ -438,8 +506,8 @@ public:
         AppPal p = Pal();
         keyHits.clear();
         // display
-        float dispH = S(110);
-        D2D1_RECT_F disp = D2D1::RectF(b.left + S(16), b.top + S(6), b.right - S(18), b.top + dispH);
+        float dispH = S(110) + (conv ? S(52) : 0);
+        D2D1_RECT_F disp = D2D1::RectF(b.left + S(16), b.top + S(6), b.right - S(18), b.top + dispH - (conv ? S(52) : 0));
         std::wstring shownExpr = Pretty(ex);
         double v = 0;
         bool live = Eval(closed(), deg, v);
@@ -454,6 +522,30 @@ public:
         float fs = 52;
         while (fs > 20 && MeasureText(big, Font(S(fs), Weight::Regular)).width > disp.right - disp.left) fs -= 2;
         DrawTextRight(dc, big, Font(S(fs), Weight::Regular), D2D1::RectF(disp.left, disp.bottom - S(70), disp.right, disp.bottom - S(4)), p.text, true);
+        // Convert mode: the category, the unit of the value above and the value in the other unit
+        catRc = fromRc = toRc = swapRc = {};
+        if (conv && convFrom >= 0 && convTo >= 0) {
+            double shownV = (error || ex.empty() || (!justEvaluated && !live)) ? 0 : v;
+            auto pill = [&](const std::wstring& t, float x0, float y0, float h) {
+                float w2 = MeasureText(t + L"  \u2304", Font(S(12), Weight::Medium)).width + S(14);
+                D2D1_RECT_F r2 = D2D1::RectF(x0, y0, x0 + w2, y0 + h);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(r2, h / 2, h / 2), Brush(dc, hot(r2) ? p.hover : Rgba(p.text.r, p.text.g, p.text.b, 0.07f)));
+                DrawText(dc, t + L"  \u2304", Font(S(12), Weight::Medium), D2D1::RectF(r2.left + S(7), r2.top, r2.right, r2.bottom), p.text, true);
+                return r2;
+            };
+            // the unit of the big number, left of it
+            fromRc = pill(units::Get(convFrom).symbol, disp.left, disp.bottom - S(44), S(24));
+            catRc = pill(units::CategoryName(convCat), disp.left + S(62), disp.top + S(4), S(22));
+            float y2 = disp.bottom + S(6);
+            dc->FillRectangle(D2D1::RectF(disp.left, y2 - S(4), disp.right, y2 - S(3)), Brush(dc, Rgba(p.text.r, p.text.g, p.text.b, 0.1f)));
+            toRc = pill(units::Get(convTo).symbol, disp.left, y2 + S(10), S(24));
+            double out = 0;
+            std::wstring conv2 = units::Convert(shownV, convFrom, convTo, out) ? Format(out) : L"–";
+            float fs2 = 30;
+            float avail = disp.right - toRc.right - S(10);
+            while (fs2 > 14 && MeasureText(conv2, Font(S(fs2), Weight::Regular)).width > avail) fs2 -= 2;
+            DrawTextRight(dc, conv2, Font(S(fs2), Weight::Regular), D2D1::RectF(toRc.right + S(6), y2, disp.right, y2 + S(44)), p.sub, true);
+        }
         // indicators
         std::wstring ind;
         if (sci) ind = deg ? L"Deg" : L"Rad";
@@ -511,6 +603,10 @@ public:
 
     void down(float px, float py, int button) override {
         if (PtIn(histBtn, px, py)) { showHistory = !showHistory; resizeKeep(); return; }
+        if (PtIn(convBtn, px, py)) { conv = !conv; fixUnits(); saveConv(); resizeKeep(); return; }
+        if (conv && PtIn(catRc, px, py)) { catMenu(catRc.left, catRc.bottom + S(4)); return; }
+        if (conv && PtIn(fromRc, px, py)) { unitMenu(true, fromRc.left, fromRc.bottom + S(4)); return; }
+        if (conv && PtIn(toRc, px, py)) { unitMenu(false, toRc.left, toRc.bottom + S(4)); return; }
         int seg = SegmentAt(modeSeg, 2, px, py);
         if (seg >= 0) { if ((seg == 1) != sci) { sci = seg == 1; SetSettingI(L"calcSci", sci ? 1 : 0); resizeKeep(); } return; }
         if (PtIn(clearHistBtn, px, py)) { history.clear(); saveHistory(); return; }
@@ -605,6 +701,19 @@ void TestCmd(const std::wstring& cmd) {
     else if (op == L"press") g_app->press(rest);
     else if (op == L"sci") { g_app->sci = rest == L"1"; g_app->resizeKeep(); }
     else if (op == L"history") { g_app->showHistory = rest == L"1"; g_app->resizeKeep(); }
+    else if (op == L"conv") {   // conv <0|1> [category] [from] [to]
+        std::wistringstream a(rest);
+        int on = 0, cat = -1;
+        std::wstring f, t;
+        a >> on >> cat >> f >> t;
+        g_app->conv = on != 0;
+        if (cat >= 0) { g_app->convCat = std::clamp(cat, 0, units::kCategories - 1); g_app->convFrom = units::IndexOf(f); g_app->convTo = units::IndexOf(t); }
+        g_app->fixUnits();
+        g_app->resizeKeep();
+        double out = 0;
+        units::Convert(1, g_app->convFrom, g_app->convTo, out);
+        Log(L"calc conv: 1 %s = %s %s", units::Get(g_app->convFrom).symbol, Format(out).c_str(), units::Get(g_app->convTo).symbol);
+    }
     else if (op == L"selftest") {
         struct C { const wchar_t* e; double v; };
         const C cases[] = {{L"1+2*3", 7}, {L"(1+2)*3", 9}, {L"2^10", 1024}, {L"2^3^2", 512}, {L"-3^2", -9}, {L"50%", 0.5}, {L"5!", 120},

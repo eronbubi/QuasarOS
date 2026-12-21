@@ -99,7 +99,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_Q_OPENSETTINGS: OpenSettings(); return 0;
     case WM_COPYDATA:   // copy progress from Dateien -> Dynamic Island
         if (IslandHandleCopyData(wp, lp)) return TRUE;
-        if (markup::HandleCopyData(lp)) return TRUE;   // Dateien: right-click > Markup
+        if (markup::HandleCopyData(wp, lp)) return TRUE;   // Dateien: right-click > Markup
         break;
     case WM_TIMER:
         if (wp == kSnapTimer) {

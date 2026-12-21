@@ -527,10 +527,10 @@ public:
         ocrBusy = true;
         invalidate();
         std::wstring pth = items[index];
-        livetext::RecognizeFile(pth, [this](const std::wstring& text, int lines, bool ok) {
+        livetext::RecognizeFile(pth, [this](const std::wstring& text, int lines, int st) {
             ocrBusy = false;
-            std::wstring msg = livetext::CopyResult(text, lines, ok);
-            IslandNotify(T(L"Live Text", L"Live Text"), msg, ok && !text.empty() ? text.substr(0, 160) : L"", L"");
+            std::wstring msg = livetext::CopyResult(text, lines, st);
+            IslandNotify(T(L"Live Text", L"Live Text"), msg, st == livetext::kOk && !text.empty() ? text.substr(0, 160) : L"", L"");
             invalidate();
         });
     }

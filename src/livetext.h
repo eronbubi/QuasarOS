@@ -7,17 +7,19 @@
 
 namespace q::livetext {
 
-// ok = false: no OCR engine for the user's languages (or the picture could not be read).
-using Done = std::function<void(const std::wstring& text, int lines, bool ok)>;
+// status: kOk, kNoEngine (no OCR for the user's languages) or kFailed (the picture could not be
+// read or recognised).
+enum Status { kOk = 0, kNoEngine = 1, kFailed = 2 };
+using Done = std::function<void(const std::wstring& text, int lines, int status)>;
 
-// Pixels as BGRA (straight or premultiplied, opaque pictures); runs in the background,
-// done() runs on the main thread.
+// Pixels as straight BGRA; transparent parts count as white. Runs in the background, done()
+// runs on the main thread.
 void Recognize(std::vector<uint8_t> bgra, UINT w, UINT h, Done done);
-// The same for a picture file (decoded in the background).
+// The same for a picture file (decoded in the background, camera pictures turned upright).
 void RecognizeFile(const std::wstring& path, Done done);
 
 // The usual reaction: copies the text and says how it went (status text for the window).
-std::wstring CopyResult(const std::wstring& text, int lines, bool ok);
+std::wstring CopyResult(const std::wstring& text, int lines, int status);
 
 void TestCmd(const std::wstring& cmd);   // headless: livetext <png>
 

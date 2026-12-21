@@ -255,8 +255,6 @@ unsafe fn execute(h: SendHwnd, op: Op, silent: bool) -> &'static str {
 pub const COPYDATA_PROGRESS: usize = 0x51464F50;
 static OP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// Sends `op=<id>;state=<s>;pct=<n>;name=<text>` (UTF-16, no terminating zero) to the window of
-/// class QuasarOSMain, if QuasarOS runs. Never waits long for a hung shell.
 /// A picture QuasarOS's Markup can open, while QuasarOS runs.
 pub fn markup_possible(path: &str) -> bool {
     const EXT: [&str; 10] = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "heic", "jfif"];
@@ -267,8 +265,9 @@ pub fn markup_possible(path: &str) -> bool {
     unsafe { FindWindowW(w!("QuasarOSMain"), None).map(|h| !h.is_invalid()).unwrap_or(false) }
 }
 
-/// Asks QuasarOS to open the picture in Markup ("QFMK"); the copy keeps the original.
-pub fn open_markup(path: &str) {
+/// Asks QuasarOS to open the picture in Markup ("QFMK"); the copy keeps the original. `from` is
+/// our window: QuasarOS checks that the request comes from QuasarFiles.exe.
+pub fn open_markup(from: HWND, path: &str) {
     unsafe {
         let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };
         if target.is_invalid() {
@@ -281,10 +280,12 @@ pub fn open_markup(path: &str) {
         }
         let w: Vec<u16> = path.encode_utf16().collect();
         let cds = COPYDATASTRUCT { dwData: 0x51464D4B, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
-        let _ = SendMessageTimeoutW(target, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, None);
+        let _ = SendMessageTimeoutW(target, WM_COPYDATA, WPARAM(from.0 as usize), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, None);
     }
 }
 
+/// Sends `op=<id>;state=<s>;pct=<n>;name=<text>` (UTF-16, no terminating zero) to the window of
+/// class QuasarOSMain, if QuasarOS runs. Never waits long for a hung shell.
 fn send_progress(from: SendHwnd, text: &str) {
     unsafe {
         let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };
