@@ -149,6 +149,8 @@ public:
         if (!open && t.settled()) finish();
     }
 
+    bool adaptiveInk() const override { return false; }
+    bool pointerFx() const override { return false; }
     void glassShapes(std::vector<GlassShape>& out) override {
         float a = std::clamp(t.x, 0.0f, 1.0f);
         GlassShape bg;

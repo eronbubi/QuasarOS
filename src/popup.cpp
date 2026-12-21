@@ -88,8 +88,19 @@ void PopupMenu::open(std::vector<MenuItem> items, int sx, int sy, std::function<
     if (ly + m + menuH_ > mon.bottom - S(4)) ly = (int)(mon.bottom - S(4) - menuH_ - m);
     if (ly + m < mon.top + S(4)) ly = (int)(mon.top + S(4) - m);
     setBounds(lx, ly, (int)(menuW_ + 2 * m), (int)(menuH_ + 2 * m));
-    std::vector<RegionRect> rr{{RectF(m, m, menuW_, menuH_), S(12)}};
-    setHitRegion(rr);
+    D2D1_RECT_F full = menuRect();
+    float drop = S(26);
+    float dx = std::clamp((float)(sx - lx) - (alignRight ? drop : 0), full.left, full.right - drop);
+    float dy = std::clamp((float)(sy - ly), full.top, std::max(full.top, full.bottom - drop));
+    seed_ = RectF(dx, dy, drop, drop);
+    if (hasFrom_) {
+        hasFrom_ = false;
+        D2D1_RECT_F f = D2D1::RectF(std::max((float)(from_.left - x), S(2)), std::max((float)(from_.top - y), S(2)),
+                                    std::min((float)(from_.right - x), (float)w - S(2)), std::min((float)(from_.bottom - y), (float)h - S(2)));
+        if (f.right - f.left > S(8) && f.bottom - f.top > S(6)) seed_ = f;
+    }
+    growing_ = true;
+    setHitRegion({});
     appear_.stiffness = 620; appear_.damping = 34;   // a little overshoot, like macOS menus
     appear_.snap(0.0f);
     appear_.target = 1.0f;
@@ -110,17 +121,34 @@ void PopupMenu::close() {
     if (cb) cb();
 }
 
-void PopupMenu::update(float dt) { appear_.step(dt); }
+void PopupMenu::update(float dt) {
+    appear_.step(dt);
+    if (growing_ && appear_.settled()) {
+        growing_ = false;
+        setHitRegion({{menuRect(), S(12)}});
+    }
+}
+
+D2D1_RECT_F PopupMenu::menuRect() const {
+    float m = Margin();
+    return RectF(m, m, menuW_, menuH_);
+}
+
+// Out of the button: the width leads, the height follows, both swing out a little.
+D2D1_RECT_F PopupMenu::glassRect() const {
+    float t = appear_.x, v = t < 1 ? 0.5f * t + 0.5f * t * t * (3 - 2 * t) : t;
+    D2D1_RECT_F a = MixRect(seed_, menuRect(), t), b = MixRect(seed_, menuRect(), v);
+    return D2D1::RectF(a.left, b.top, a.right, b.bottom);
+}
 
 void PopupMenu::glassShapes(std::vector<GlassShape>& out) {
-    float m = Margin();
     GlassShape s;
-    s.rect = RectF(m, m, menuW_, menuH_);
-    s.radius = S(12);
-    s.opacity = std::clamp(appear_.x, 0.0f, 1.0f);
+    s.rect = glassRect();
+    float round = std::min(seed_.right - seed_.left, seed_.bottom - seed_.top) / 2;
+    s.radius = round + (S(12) - round) * std::clamp(appear_.x, 0.0f, 1.0f);
+    s.opacity = std::clamp(appear_.x * 5, 0.0f, 1.0f);
     s.regular = true;
-    s.tintBoost = 0.42f;
-    s.blurPx = 6;
+    s.tintBoost = 0.26f;
     out.push_back(s);
 }
 
@@ -133,7 +161,13 @@ int PopupMenu::rowAt(float py) const {
 
 void PopupMenu::draw(ID2D1DeviceContext* dc) {
     float m = Margin();
-    float a = std::clamp(appear_.x, 0.0f, 1.0f);
+    float a = std::clamp((appear_.x - 0.35f) / 0.5f, 0.0f, 1.0f);   // the rows appear once there is room for them
+    if (a <= 0) return;
+    struct Clip {
+        ID2D1DeviceContext* dc;
+        ~Clip() { dc->PopAxisAlignedClip(); }
+    } clip{dc};
+    dc->PushAxisAlignedClip(glassRect(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     D2D1_COLOR_F label = g.dark ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.86f * a);
     D2D1_COLOR_F dim = g.dark ? Rgba(1, 1, 1, 0.32f * a) : Rgba(0, 0, 0, 0.28f * a);
     D2D1_COLOR_F sub = g.dark ? Rgba(1, 1, 1, 0.50f * a) : Rgba(0, 0, 0, 0.45f * a);
@@ -197,6 +231,8 @@ void PopupMenu::openSub(int index) {
     float m = Margin();
     float rowY = 0;
     for (auto& r : rows_) if (r.index == index) rowY = r.y;
+    LONG rowTop = y + (LONG)(m + rowY), edge = x + (LONG)(IsRtl() ? m : m + menuW_);
+    child_->growFrom(IsRtl() ? RECT{edge, rowTop, edge + Si(40), rowTop + (LONG)ItemH()} : RECT{edge - Si(40), rowTop, edge, rowTop + (LONG)ItemH()});
     if (IsRtl()) child_->open(items_[index].sub, x + (int)(m + S(4)), y + (int)(m + rowY - S(5)), nullptr, true);   // opens to the left
     else child_->open(items_[index].sub, x + (int)(m + menuW_ - S(4)), y + (int)(m + rowY - S(5)));
 }
@@ -221,7 +257,10 @@ void PopupMenu::onMouseLeave() {
 
 void PopupMenu::onMouseUp(float mx, float my, int) {
     float m = Margin();
-    if (!(mx >= m && mx < m + menuW_ && my >= m && my < m + menuH_)) { CloseAllPopups(); return; }
+    if (!(mx >= m && mx < m + menuW_ && my >= m && my < m + menuH_)) {
+        if (!growing_) CloseAllPopups();   // the button that opened the menu is let go while it grows
+        return;
+    }
     int r = rowAt(my);
     if (r < 0) return;
     auto& it = items_[r];

@@ -21,6 +21,8 @@ public:
     void update(float dt) override;
     bool animating() const override;
     void glassShapes(std::vector<GlassShape>& out) override;
+    bool clearInk() const override { return true; }     // dots and lines follow the wallpaper
+    bool inkTheme() const override { return false; }    // the icons keep the system's look
     void draw(ID2D1DeviceContext* dc) override;
     void onMouseMove(float x, float y) override;
     void onMouseDown(float x, float y, int button) override;

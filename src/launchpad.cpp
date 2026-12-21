@@ -73,6 +73,8 @@ public:
         if (!open && appear.x < 0.02f && visible()) show(false);
     }
 
+    bool adaptiveInk() const override { return false; }
+    bool pointerFx() const override { return false; }
     void glassShapes(std::vector<GlassShape>& out) override {
         float a = std::clamp(appear.x, 0.0f, 1.0f);
         GlassShape bg;

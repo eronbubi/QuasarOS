@@ -202,8 +202,8 @@ public:
         s.radius = S(20);
         s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.45f;
-        s.blurPx = 8;
+        s.tintBoost = 0.30f;
+        s.frostScale = 1.3f;
         out.push_back(s);
     }
     void draw(ID2D1DeviceContext* dc) override {

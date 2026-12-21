@@ -72,7 +72,7 @@ public:
         s.radius = S(28);
         s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.35f;
+        s.tintBoost = 0.24f;
         out.push_back(s);
     }
 

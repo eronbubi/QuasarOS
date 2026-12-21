@@ -886,6 +886,8 @@ public:
         else startListening(false);
     }
 
+    bool adaptiveInk() const override { return false; }
+    bool pointerFx() const override { return false; }
     // The edge of the bubble is real Liquid Glass (the shader of the Dock); the black inside is
     // drawn over it and leaves only the rim.
     void glassShapes(std::vector<GlassShape>& out) override {

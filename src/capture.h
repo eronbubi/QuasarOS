@@ -36,6 +36,10 @@ public:
     RECT desktopRect() const { return desk_; }
     // Average luminance (0..1) of a screen rect, from a small mip level. -1 if unknown.
     float luma(const RECT& screenRect) const;
+    // The map behind luma() is older than the picture; refreshLuma (under GpuLock) updates it, at
+    // most ten times a second (false: too early).
+    bool lumaBehind() const { return lumaBehind_; }
+    bool refreshLuma();
     // Full-resolution readback (UI thread). Returns BGRA rows.
     bool readback(std::vector<uint8_t>& out, int& w, int& h);
     // Colour (0xRRGGBB) of one screen pixel from the latest frame (UI thread).
@@ -84,6 +88,7 @@ private:
     std::vector<float> lumaMap_;
     int lumaW_ = 0, lumaH_ = 0, lumaMip_ = 4;
     double lastLuma_ = 0;
+    bool lumaBehind_ = false;
     int w_ = 0, h_ = 0, mips_ = 1;
     DXGI_FORMAT fmt_ = DXGI_FORMAT_B8G8R8A8_UNORM;
     RECT desk_{};

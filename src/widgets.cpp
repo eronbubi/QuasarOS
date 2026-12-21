@@ -678,7 +678,7 @@ public:
         s.radius = S(26);
         s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.45f;
+        s.tintBoost = 0.30f;
         out.push_back(s);
     }
     void draw(ID2D1DeviceContext* dc) override {
@@ -703,7 +703,10 @@ public:
             D2D1_MATRIX_3X2_F old;
             dc->GetTransform(&old);
             dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(t.r.left, t.r.top) * old);
-            DrawWidget(dc, wd, -1, D2D1::RectF(0, 0, WW(wd), WS()), false);
+            {
+                ThemeScope real(SystemDark());   // the preview shows the widget as it will be on the desktop
+                DrawWidget(dc, wd, -1, D2D1::RectF(0, 0, WW(wd), WS()), false);
+            }
             dc->SetTransform(old);
             for (auto& in : wk::Catalog())
                 if (in.type == t.type)

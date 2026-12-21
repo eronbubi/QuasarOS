@@ -967,9 +967,8 @@ public:
         f.radius = fieldH() / 2;
         f.opacity = a;
         f.regular = true;
-        f.tintBoost = 0.40f;
-        f.blurPx = 7;
-        f.group = 0;
+        f.tintBoost = 0.26f;
+        f.frostScale = 1.15f;
         out.push_back(f);
         if (panelH.x > 2) {
             GlassShape p;
@@ -977,9 +976,9 @@ public:
             p.radius = S(24);
             p.opacity = a;
             p.regular = true;
-            p.tintBoost = 0.52f;
-            p.blurPx = 9;
-            p.group = 1;
+            p.tintBoost = 0.34f;
+            p.frostScale = 1.5f;
+            p.melt = std::clamp(std::fabs(panelH.x - panelH.target) / S(60), 0.0f, 1.0f) * 1.3f;   // the results drip out of the field
             out.push_back(p);
         }
     }

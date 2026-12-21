@@ -368,7 +368,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         bool more = shell.frame();
         nextFrame = NowSeconds() + 1.0 / 30.0;
         if (more) { if (!g.powerSave) DwmFlush(); }
-        else MsgWaitForMultipleObjectsEx(0, nullptr, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        else MsgWaitForMultipleObjectsEx(0, nullptr, shell.waitMs, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
     if (!args.lab) StopShell();
     capture.stop();

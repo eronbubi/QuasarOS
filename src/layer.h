@@ -25,6 +25,23 @@ struct Spring {
 
 struct RegionRect { D2D1_RECT_F r; float radius; };
 
+// Between two rects, t 0..1 (a little more when a spring overshoots).
+inline D2D1_RECT_F MixRect(const D2D1_RECT_F& a, const D2D1_RECT_F& b, float t) {
+    return D2D1::RectF(a.left + (b.left - a.left) * t, a.top + (b.top - a.top) * t,
+                       a.right + (b.right - a.right) * t, a.bottom + (b.bottom - a.bottom) * t);
+}
+
+// While a layer draws, g.dark says whether its glass is dark (that depends on what is behind it).
+// SystemDark() is the real setting, for the few places that show or need that.
+bool SystemDark();
+class ThemeScope {
+public:
+    explicit ThemeScope(bool dark);
+    ~ThemeScope();
+private:
+    bool was_, outer_;
+};
+
 class Layer {
 public:
     virtual ~Layer();
@@ -76,6 +93,29 @@ public:
     virtual bool darkContent() const { return false; }
     // Screen area the glass may take its picture from (false: anywhere).
     virtual bool sampleClamp(RECT& screen) const { return false; }
+    // Light mode: the glass turns dark (with light text) over a dark background, and back.
+    virtual bool adaptiveInk() const { return true; }
+    // Clear glass has no tint that keeps text readable: its ink follows the background in dark mode too.
+    virtual bool clearInk() const { return false; }
+    // draw() runs with g.dark = inkDark() (off: the layer asks inkDark() itself).
+    virtual bool inkTheme() const { return true; }
+    // Where the text will be (layer-local), for layers whose glass is still growing. Empty: the shapes.
+    virtual D2D1_RECT_F inkRect() const { return D2D1::RectF(0, 0, 0, 0); }
+    // The light that follows the pointer and the bulge under a press.
+    virtual bool pointerFx() const { return true; }
+
+    bool inkDark() const { return tone_.x > 0.5f; }
+    // Something still moves: the layer's own animations or the glass itself.
+    bool moving() const { return animating() || !tone_.settled() || !fxLight_.settled() || !fxPress_.settled(); }
+    void stepGlass(float dt);
+    // Looks at the brightness behind the glass again (after a new picture of the screen).
+    void checkInk();
+    void pointer(float mx, float my, bool press, bool release);
+    void pointerGone();
+    // Do these changed screen rects matter for the glass of this layer?
+    bool glassTouched(const std::vector<RECT>& changed);
+    // The glass alone (without the content) into a target of the layer's size.
+    void renderGlass(ID3D11RenderTargetView* rtv);
 
     HWND hwnd = nullptr;
     int x = 0, y = 0, w = 0, h = 0;
@@ -99,6 +139,11 @@ protected:
     bool inMouseUp_ = false;
     bool tracking_ = false;
     std::vector<RegionRect> region_;
+    void checkInk(const std::vector<GlassShape>& shapes);
+    Spring tone_{0, 0, 0, 300, 36};                 // 0 light glass, 1 dark glass
+    bool toneKnown_ = false;                        // false: the next check sets it without a transition
+    Spring fxLight_{0, 0, 0, 240, 32}, fxPress_{0, 0, 0, 480, 24};
+    float fxX_ = 0, fxY_ = 0;
 };
 
 // Frame loop: renders dirty/animating layers, paced to the compositor.
@@ -111,6 +156,7 @@ public:
     std::vector<Layer*> layers;
     double lastFrame = 0;
     float dt = 1.0f / 60.0f;
+    DWORD waitMs = 1000;        // without messages: when the next frame should run
 private:
     bool capChanged_ = true;
     bool mipsStale_ = true;

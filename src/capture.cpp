@@ -450,25 +450,29 @@ bool Capture::takeDirty(std::vector<RECT>& rects, bool& all) {
 void Capture::generateMips() {
     if (!srv_) return;
     gfx.ctx->GenerateMips(srv_.Get());
+    lumaBehind_ = lumaStage_ != nullptr;
+    refreshLuma();
+}
+
+bool Capture::refreshLuma() {
     double now = NowSeconds();
-    if (lumaStage_ && now - lastLuma_ > 0.1) {
-        lastLuma_ = now;
-        gfx.ctx->CopySubresourceRegion(lumaStage_.Get(), 0, 0, 0, 0, tex_.Get(), (UINT)lumaMip_, nullptr);
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if (SUCCEEDED(gfx.ctx->Map(lumaStage_.Get(), 0, D3D11_MAP_READ, 0, &m))) {
-            lumaMap_.resize((size_t)lumaW_ * lumaH_);
-            for (int y = 0; y < lumaH_; ++y) {
-                const uint8_t* row = (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
-                for (int x = 0; x < lumaW_; ++x) {
-                    const uint8_t* p = row + x * 4;
-                    // BGRA
-                    float l = (0.0722f * p[0] + 0.7152f * p[1] + 0.2126f * p[2]) / 255.0f;
-                    lumaMap_[(size_t)y * lumaW_ + x] = l;
-                }
-            }
-            gfx.ctx->Unmap(lumaStage_.Get(), 0);
+    if (!lumaStage_ || now - lastLuma_ <= 0.1) return false;
+    lastLuma_ = now;
+    lumaBehind_ = false;
+    gfx.ctx->CopySubresourceRegion(lumaStage_.Get(), 0, 0, 0, 0, tex_.Get(), (UINT)lumaMip_, nullptr);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(gfx.ctx->Map(lumaStage_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+    lumaMap_.resize((size_t)lumaW_ * lumaH_);
+    for (int y = 0; y < lumaH_; ++y) {
+        const uint8_t* row = (const uint8_t*)m.pData + (size_t)y * m.RowPitch;
+        for (int x = 0; x < lumaW_; ++x) {
+            const uint8_t* p = row + x * 4;
+            // BGRA
+            lumaMap_[(size_t)y * lumaW_ + x] = (0.0722f * p[0] + 0.7152f * p[1] + 0.2126f * p[2]) / 255.0f;
         }
     }
+    gfx.ctx->Unmap(lumaStage_.Get(), 0);
+    return true;
 }
 
 float Capture::luma(const RECT& r) const {

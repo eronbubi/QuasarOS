@@ -223,6 +223,7 @@ public:
     bool animating() const override { return !appear.settled() || (open && !haveSample && NowSeconds() - openedAt < 5); }
     float appearScale() const override { return 0.94f + 0.06f * std::clamp(appear.x, 0.0f, 1.0f); }
     D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w / 2, (float)h); }
+    bool adaptiveInk() const override { return false; }   // the panel shows and sets the theme itself
     void glassShapes(std::vector<GlassShape>& out) override {
         GlassShape s;
         s.rect = D2D1::RectF(m, m, (float)w - m, (float)h - m);

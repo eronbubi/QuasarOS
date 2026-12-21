@@ -23,6 +23,17 @@ static void RegisterLayerClass() {
     done = true;
 }
 
+static bool g_inTheme = false, g_themeOuter = false;
+bool SystemDark() { return g_inTheme ? g_themeOuter : g.dark; }
+ThemeScope::ThemeScope(bool dark) : was_(g_inTheme), outer_(g.dark) {
+    if (!g_inTheme) { g_inTheme = true; g_themeOuter = g.dark; }
+    g.dark = dark;
+}
+ThemeScope::~ThemeScope() {
+    g.dark = outer_;
+    g_inTheme = was_;
+}
+
 Layer::~Layer() {
     releaseViews();
     if (hwnd && IsWindow(hwnd)) {
@@ -107,6 +118,7 @@ void Layer::setBounds(int nx, int ny, int nw, int nh) {
 }
 
 void Layer::show(bool on, bool activate) {
+    if (on != visible_) { toneKnown_ = false; fxLight_.snap(0); fxPress_.snap(0); }
     if (g.headless) { visible_ = on; dirty_ = true; return; }   // offscreen tests: no window ever appears
     if (on == visible_) {
         if (on && activate) SetForegroundWindow(hwnd);
@@ -162,16 +174,94 @@ void Layer::setHitRegion(const std::vector<RegionRect>& rr) {
 
 void Layer::render(bool captureChanged) {
     if (!visible_ || !swap_ || !rtv_ || !hwnd) return;
-    if (!dirty_ && !animating() && !(captureChanged && usesGlass())) return;
+    if (!dirty_ && !moving() && !(captureChanged && usesGlass())) return;
     dirty_ = false;
     renderInto(rtv_.Get(), d2dTarget_.Get());
     HRESULT hr = swap_->Present(0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) RequestRestart(L"graphics device lost (Present)");
 }
 
-void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
+void Layer::stepGlass(float dt) {
+    tone_.step(dt);
+    fxLight_.step(dt);
+    fxPress_.step(dt);
+}
+
+void Layer::pointer(float mx, float my, bool press, bool release) {
+    if (!usesGlass() || !pointerFx() || g.powerSave) return;
+    fxX_ = mx; fxY_ = my;
+    fxLight_.target = 1;
+    if (press) fxPress_.target = 1;
+    if (release) fxPress_.target = 0;
+    dirty_ = true;
+}
+
+void Layer::pointerGone() {
+    if (fxLight_.target == 0 && fxPress_.target == 0) return;
+    fxLight_.target = fxPress_.target = 0;
+    dirty_ = true;
+}
+
+void Layer::checkInk() {
+    if (!usesGlass()) return;
     std::vector<GlassShape> shapes;
     glassShapes(shapes);
+    if (!shapes.empty()) checkInk(shapes);
+}
+
+void Layer::checkInk(const std::vector<GlassShape>& shapes) {
+    bool system = darkContent() || g.dark, dark = system;
+    if (adaptiveInk() && (!system || clearInk())) {
+        // Average brightness behind the glass, in the part of the screen it takes its picture from.
+        RECT clampRc{}, desk = capture.desktopRect();
+        bool clamped = sampleClamp(clampRc);
+        double sum = 0, area = 0;
+        auto add = [&](const D2D1_RECT_F& r, bool useClamp) {
+            RECT s{x + (LONG)r.left, y + (LONG)r.top, x + (LONG)r.right, y + (LONG)r.bottom};
+            if (!IntersectRect(&s, &s, &desk) || (useClamp && !IntersectRect(&s, &s, &clampRc))) return;
+            float l = capture.luma(s);
+            if (l < 0) return;
+            double a = (double)(s.right - s.left) * (s.bottom - s.top);
+            sum += l * a; area += a;
+        };
+        D2D1_RECT_F ir = inkRect();
+        if (ir.right > ir.left) add(ir, clamped);
+        else for (auto& s : shapes) add(s.rect, clamped && !s.noClamp);
+        if (area > 0) {
+            float l = (float)(sum / area), mid = clearInk() ? 0.55f : 0.41f;
+            dark = l < mid + (toneKnown_ ? (tone_.target > 0.5f ? 0.05f : -0.05f) : 0.0f);
+        }
+    }
+    float t = dark ? 1.0f : 0.0f;
+    if (!toneKnown_) { tone_.snap(t); toneKnown_ = true; }
+    else if (t != tone_.target) { tone_.target = t; dirty_ = true; }
+}
+
+bool Layer::glassTouched(const std::vector<RECT>& changed) {
+    std::vector<GlassShape> shapes;
+    glassShapes(shapes);
+    if (shapes.empty()) return false;
+    const GlassParams& gp = glassParams;
+    RECT clampRc{};
+    bool clamped = sampleClamp(clampRc);
+    for (auto& s : shapes) {
+        // How far outside its edge the glass looks: the bent rim, the mirrored surroundings, the blur.
+        float blur = s.blurPx > 0 ? s.blurPx : s.regular ? gp.frost * s.frostScale : gp.blur;
+        int m = (int)std::ceil(S(gp.bezel) * std::max(std::fabs(gp.refraction) * 1.15f, 0.9f) + S(26 + 24) + S(blur));
+        RECT r{x + (LONG)s.rect.left - m, y + (LONG)s.rect.top - m, x + (LONG)s.rect.right + m, y + (LONG)s.rect.bottom + m};
+        if (clamped && !s.noClamp && !IntersectRect(&r, &r, &clampRc)) continue;
+        for (auto& c : changed) {
+            RECT o;
+            if (IntersectRect(&o, &r, &c)) return true;
+        }
+    }
+    return false;
+}
+
+void Layer::renderGlass(ID3D11RenderTargetView* rtv) {
+    std::vector<GlassShape> shapes;
+    glassShapes(shapes);
+    checkInk(shapes);
     float sc = appearScale();
     D2D1_POINT_2F pv = appearPivot();
     if (std::fabs(sc - 1.0f) > 0.001f) {
@@ -181,15 +271,29 @@ void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
             s.radius *= sc;
         }
     }
-    GpuLock l;
+    GlassFx fx{fxX_, fxY_, std::clamp(fxLight_.x, 0.0f, 1.0f), fxPress_.x};
+    if (std::fabs(fx.press) > 0.002f)
+        for (auto& s : shapes)
+            if (fx.x >= s.rect.left && fx.x < s.rect.right && fx.y >= s.rect.top && fx.y < s.rect.bottom) { s.press = fx.press; break; }
     RECT clampRc{};
     bool clamped = sampleClamp(clampRc);
-    glass.render(rtv, w, h, POINT{x, y}, shapes, darkContent(), clamped ? &clampRc : nullptr);
+    glass.render(rtv, w, h, POINT{x, y}, shapes, tone_.x, clamped ? &clampRc : nullptr, fx);
+}
+
+void Layer::renderInto(ID3D11RenderTargetView* rtv, ID2D1Bitmap1* bmp) {
+    GpuLock l;
+    renderGlass(rtv);
+    float sc = appearScale();
+    D2D1_POINT_2F pv = appearPivot();
     auto* dc = gfx.dc.Get();
     dc->SetTarget(bmp);
     dc->BeginDraw();
     dc->SetTransform(std::fabs(sc - 1.0f) > 0.001f ? D2D1::Matrix3x2F::Scale(sc, sc, pv) : D2D1::Matrix3x2F::Identity());
-    draw(dc);
+    {
+        bool adapt = usesGlass() && inkTheme() && adaptiveInk() && toneKnown_;
+        ThemeScope theme(adapt ? inkDark() : g.dark);
+        draw(dc);
+    }
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     HRESULT hr = dc->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) RequestRestart(L"graphics device lost (EndDraw)");
@@ -216,21 +320,28 @@ LRESULT CALLBACK Layer::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             TrackMouseEvent(&t);
             self->tracking_ = true;
         }
+        self->pointer((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), false, false);
         self->onMouseMove((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp));
         return 0;
     case WM_MOUSELEAVE:
         self->tracking_ = false;
+        self->pointerGone();
         self->onMouseLeave();
         return 0;
-    case WM_LBUTTONDOWN: SetCapture(h); self->onMouseDown((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0); return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(h);
+        self->pointer((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), true, false);
+        self->onMouseDown((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0);
+        return 0;
     case WM_LBUTTONUP:
         self->inMouseUp_ = true;
+        self->pointer((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), false, true);
         self->onMouseUp((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 0);
         ReleaseCapture();
         self->inMouseUp_ = false;
         return 0;
     case WM_CAPTURECHANGED:
-        if (!self->inMouseUp_ && (HWND)lp != h) self->onCaptureLost();
+        if (!self->inMouseUp_ && (HWND)lp != h) { self->fxPress_.target = 0; self->dirty_ = true; self->onCaptureLost(); }
         return 0;
     case WM_RBUTTONDOWN: self->onMouseDown((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 1); return 0;
     case WM_RBUTTONUP: self->onMouseUp((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp), 1); return 0;
@@ -278,7 +389,10 @@ bool Shell::frame() {
     if (cap) mipsStale_ = true;
     capChanged_ = false;
     auto copy = layers;
-    for (Layer* l : copy) l->update(dt);
+    for (Layer* l : copy) {
+        l->update(dt);
+        l->stepGlass(dt);
+    }
     // Masked capture (capture.h): tell the capture where QuasarOS draws, so the glass never
     // samples QuasarOS itself while screenshots and recordings still show it.
     if (capture.masked() && !g.headless) {
@@ -308,20 +422,10 @@ bool Shell::frame() {
     // Glass is only redrawn when something changed right behind it.
     std::vector<std::pair<Layer*, bool>> plan;
     bool needMips = false;
-    int margin = Si(48);
     for (Layer* l : copy) {
         bool hit = false;
-        if (cap && l->visible() && l->usesGlass()) {
-            if (all) hit = true;
-            else {
-                RECT lr{l->x - margin, l->y - margin, l->x + l->w + margin, l->y + l->h + margin};
-                for (auto& r : dirty) {
-                    RECT o;
-                    if (IntersectRect(&o, &lr, &r)) { hit = true; break; }
-                }
-            }
-        }
-        bool will = l->visible() && (l->isDirty() || l->animating() || hit);
+        if (cap && l->visible() && l->usesGlass()) hit = all || l->glassTouched(dirty);
+        bool will = l->visible() && (l->isDirty() || l->moving() || hit);
         if (will && l->usesGlass()) needMips = true;
         plan.push_back({l, hit});
     }
@@ -340,9 +444,17 @@ bool Shell::frame() {
         mipsStale_ = false;
     }
     bool more = false;
+    waitMs = 1000;
+    // The brightness map is read back at most ten times a second: after the last change it is
+    // brought up to date once more, and glass over a new background picks its tone again.
+    if (capture.lumaBehind()) {
+        GpuLock lock;
+        if (capture.refreshLuma()) { for (Layer* l : copy) if (l->visible()) l->checkInk(); }
+        else waitMs = 110;
+    }
     for (auto& [l, hit] : plan) {
         l->render(hit);
-        if (l->visible() && l->animating()) more = true;
+        if (l->visible() && l->moving()) more = true;
     }
     return more;
 }

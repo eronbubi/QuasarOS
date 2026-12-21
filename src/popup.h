@@ -24,14 +24,15 @@ public:
     // Opens at screen point (top-left of the menu). Returns immediately; actions run on click.
     void open(std::vector<MenuItem> items, int screenX, int screenY, std::function<void()> onClose = nullptr,
               bool alignRight = false);
+    // Before open(): the button (screen rect) the menu grows out of. Without it: a drop at the menu's corner.
+    void growFrom(const RECT& screen) { from_ = screen; hasFrom_ = true; }
     void close();
     bool isOpen() const { return open_; }
     bool containsScreenPoint(POINT p) const;
 
     void update(float dt) override;
     bool animating() const override { return !appear_.settled(); }
-    float appearScale() const override { return 0.92f + 0.08f * appear_.x; }
-    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F(PopupMargin(), PopupMargin()); }
+    D2D1_RECT_F inkRect() const override { return menuRect(); }
     void glassShapes(std::vector<GlassShape>& out) override;
     void draw(ID2D1DeviceContext* dc) override;
     void onMouseMove(float x, float y) override;
@@ -41,6 +42,8 @@ public:
 private:
     struct Row { float y, h; int index; };
     void layoutRows();
+    D2D1_RECT_F menuRect() const;
+    D2D1_RECT_F glassRect() const;      // the glass now, between seed_ and menuRect()
     int rowAt(float y) const;
     void openSub(int index);
 
@@ -51,6 +54,10 @@ private:
     bool open_ = false;
     float menuW_ = 0, menuH_ = 0, pad_ = 0;
     Spring appear_;
+    RECT from_{};
+    bool hasFrom_ = false;
+    D2D1_RECT_F seed_{};
+    bool growing_ = false;              // the whole layer is in its window region until the menu has its size
     std::unique_ptr<PopupMenu> child_;
     int childIndex_ = -1;
     PopupMenu* parent_ = nullptr;

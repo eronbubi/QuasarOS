@@ -97,7 +97,7 @@ public:
             s.radius = S(20);
             s.opacity = a;
             s.regular = true;
-            s.tintBoost = 0.30f;
+            s.tintBoost = 0.22f;
             out.push_back(s);
         }
     }

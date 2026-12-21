@@ -590,7 +590,8 @@ void Dock::glassShapes(std::vector<GlassShape>& out) {
         t.opacity = std::clamp(tip_.x, 0.0f, 1.0f);
         t.group = 1;
         t.regular = true;
-        t.tintBoost = 0.25f;
+        t.tintBoost = 0.20f;
+        t.frostScale = 0.5f;
         out.push_back(t);
     }
 }
@@ -603,7 +604,7 @@ void Dock::logItems() {
 
 void Dock::draw(ID2D1DeviceContext* dc) {
     D2D1_RECT_F b = barRect();
-    D2D1_COLOR_F dotC = g.dark ? Rgba(1, 1, 1, 0.7f) : Rgba(0, 0, 0, 0.55f);
+    D2D1_COLOR_F dotC = inkDark() ? Rgba(1, 1, 1, 0.7f) : Rgba(0, 0, 0, 0.55f);
     float base = iconBottom();
     auto drawIcon = [&](const Item& it, const D2D1_RECT_F& ir, float alpha) {
         switch (it.type) {
@@ -630,7 +631,7 @@ void Dock::draw(ID2D1DeviceContext* dc) {
         if (it.type == tSep) {
             float cx = it.x + it.lw / 2;
             dc->FillRectangle(D2D1::RectF(cx - S(0.5f), b.top + S(12), cx + S(0.5f), b.bottom - S(12)),
-                              Brush(dc, g.dark ? Rgba(1, 1, 1, 0.22f) : Rgba(0, 0, 0, 0.16f)));
+                              Brush(dc, inkDark() ? Rgba(1, 1, 1, 0.22f) : Rgba(0, 0, 0, 0.16f)));
             continue;
         }
         if (it.ls < 0.02f) continue;
@@ -675,7 +676,7 @@ void Dock::draw(ID2D1DeviceContext* dc) {
         float a = std::clamp(tip_.x, 0.0f, 1.0f);
         float tw = MeasureText(tipText_, Font(S(13))).width + S(28);
         DrawText(dc, tipText_, Font(S(13), Weight::Regular, true), D2D1::RectF(tipX_ - tw / 2, tipY_, tipX_ + tw / 2, tipY_ + S(30)),
-                 g.dark ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.85f * a));
+                 inkDark() ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.85f * a));
     }
 }
 
@@ -1035,6 +1036,9 @@ void Dock::contextMenu(int i) {
     float mh = 0;
     for (auto& mi : m) mh += mi.separator ? S(11) : S(24);
     mh += S(10);
+    // It grows out of the icon.
+    LONG ix = x + (LONG)cx, iy = y + (LONG)b.top;
+    menu_.growFrom(RECT{ix - Si(22), iy - Si(12), ix + Si(22), iy + Si(12)});
     menu_.open(std::move(m), x + (int)(cx - S(100)), y + (int)(b.top - S(10) - mh), [this] { invalidate(); });
 }
 

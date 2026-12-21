@@ -447,16 +447,19 @@ public:
     }
 
     void glassShapes(std::vector<GlassShape>& out) override {
-        int gid = 0;
+        // Cards that move past each other flow together, at rest they are apart.
+        float melt = 0;
+        for (auto& it : items) melt = std::max({melt, std::fabs(it.y - it.ty) / S(18), (1.0f - it.slide.x) * 2});
+        melt = std::clamp(melt, 0.0f, 1.0f) * 1.3f;
         for (auto& it : items) {
             GlassShape s;
             s.rect = card(it);
             s.radius = S(18);
             s.opacity = std::clamp(it.slide.x * 1.4f, 0.0f, 1.0f);
             s.regular = true;
-            s.tintBoost = 0.34f;
-            s.blurPx = 8;
-            s.group = gid++ % 4;
+            s.tintBoost = 0.24f;
+            s.frostScale = 1.3f;
+            s.melt = melt;
             out.push_back(s);
         }
     }

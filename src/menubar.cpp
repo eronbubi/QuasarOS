@@ -416,6 +416,7 @@ void MenuBar::trayClick(int i, int button, bool dbl) {
         if (m.empty()) return;
         open_ = i;
         invalidate();
+        popup_.growFrom(RECT{x + (LONG)it.r.left, y + Si(3), x + (LONG)it.r.right, y + h - Si(3)});
         popup_.open(std::move(m), x + (int)it.r.left, y + h + Si(2), [this, i] {
             if (open_ == i) { open_ = -1; invalidate(); }
         });
@@ -713,6 +714,7 @@ void MenuBar::openItem(int i) {
             auto menu = batteryMenu();
             open_ = i;
             int idx = i;
+            popup_.growFrom(RECT{x + (LONG)it.r.left, y + Si(3), x + (LONG)it.r.right, y + h - Si(3)});
             popup_.open(std::move(menu), x + (int)it.r.right, y + h + Si(2), [this, idx] {
                 if (open_ == idx) { open_ = -1; invalidate(); }
             }, true);
@@ -730,6 +732,7 @@ void MenuBar::openItem(int i) {
     open_ = i;
     invalidate();
     int idx = i;
+    popup_.growFrom(RECT{x + (LONG)it.r.left, y + Si(3), x + (LONG)it.r.right, y + h - Si(3)});
     popup_.open(std::move(menu), x + (int)it.r.left, y + h + Si(2), [this, idx] {
         if (open_ == idx) { open_ = -1; invalidate(); }
     });

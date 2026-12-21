@@ -47,6 +47,7 @@
 #include "setup.h"
 #include "markup.h"
 #include "livetext.h"
+#include "islandint.h"
 namespace q::standby { void TestShow(int page); void TestCmd(const std::wstring& cmd); }
 namespace q { void ControlCenterTestEdit(); void HeadlessUpdateInfo(int which); }
 namespace q { void ToggleNotificationCenter(); void ShowDownloadsStack(int, int); void ShowDesktopWidgetsGallery(); void WidgetsTestCategory(int, bool); void WidgetsTestTick(); void WidgetsTestEdit(int, int, int, int, int); void WidgetsTestStack(int, int, int); void WidgetsTestArrange(); namespace macdesk { void AppyTest(const std::wstring&, int); void ApplySettings(); } namespace macdesk { void Start(); } }
@@ -62,7 +63,7 @@ static void Frames(int n) {
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
         auto copy = shell.layers;
-        for (Layer* l : copy) l->update(1.0f / 60.0f);
+        for (Layer* l : copy) { l->update(1.0f / 60.0f); l->stepGlass(1.0f / 60.0f); }
         Sleep(1);
     }
 }
@@ -126,10 +127,154 @@ static bool LiveCap(const RECT& r, const std::wstring& path, bool masked) {
     return SavePng(path, px.data() + ((size_t)y0 * w + x0) * 4, x1 - x0, y1 - y0, w * 4);
 }
 
+// GPU time of the glass pass alone, per visible glass layer (median of n runs, in the log).
+static void GlassBench(int n) {
+    for (Layer* l : shell.layers) {
+        if (!l->visible() || !l->usesGlass()) continue;
+        std::vector<GlassShape> shapes;
+        l->glassShapes(shapes);
+        if (shapes.empty()) continue;
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = l->w; td.Height = l->h; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> tex;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        ComPtr<ID3D11Query> dj, t0, t1;
+        if (FAILED(gfx.dev->CreateTexture2D(&td, nullptr, &tex))) continue;
+        gfx.dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        gfx.dev->CreateQuery(&qd, &dj);
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        gfx.dev->CreateQuery(&qd, &t0);
+        gfx.dev->CreateQuery(&qd, &t1);
+        std::vector<double> us;
+        for (int i = 0; i < n; ++i) {
+            GpuLock lock;
+            auto* c = gfx.ctx.Get();
+            c->Begin(dj.Get());
+            c->End(t0.Get());
+            for (int k = 0; k < 8; ++k) l->renderGlass(rtv.Get());
+            c->End(t1.Get());
+            c->End(dj.Get());
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+            UINT64 a = 0, b = 0;
+            while (c->GetData(dj.Get(), &d, sizeof(d), 0) == S_FALSE) Sleep(0);
+            while (c->GetData(t0.Get(), &a, sizeof(a), 0) == S_FALSE) Sleep(0);
+            while (c->GetData(t1.Get(), &b, sizeof(b), 0) == S_FALSE) Sleep(0);
+            if (!d.Disjoint && d.Frequency) us.push_back((double)(b - a) * 1e6 / (double)d.Frequency / 8);
+        }
+        if (us.empty()) continue;
+        std::sort(us.begin(), us.end());
+        wchar_t nm[128] = {};
+        GetWindowTextW(l->hwnd, nm, 128);
+        Log(L"glass-bench: %s %dx%d, %d shapes: median %.1f us, best %.1f us", nm, l->w, l->h, (int)shapes.size(), us[us.size() / 2], us.front());
+    }
+}
+
 static Layer* Newest() {
     for (auto it = shell.layers.rbegin(); it != shell.layers.rend(); ++it)
         if ((*it)->visible() && *it != (Layer*)menubar && *it != (Layer*)dock) return *it;
     return nullptr;
+}
+
+// Redraw checks, the tone of the glass, the settings file and the window regions while glass moves.
+static int GlassSelfTest(const std::wstring& outDir, const std::wstring& background) {
+    int bad = 0;
+    auto check = [&](const wchar_t* what, bool ok) { Log(L"glass-selftest: %s %s", ok ? L"ok" : L"FAILED", what); if (!ok) ++bad; };
+    bool wasDark = g.dark;
+    auto fill = [&](uint8_t v, const wchar_t* name) {
+        std::vector<uint8_t> px(64 * 64 * 4, v);
+        for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+        SavePng(outDir + L"\\" + name, px.data(), 64, 64, 64 * 4);
+        capture.loadStatic(outDir + L"\\" + name);
+        for (Layer* l : shell.layers) l->checkInk();
+        Frames(60);
+    };
+    g.dark = false;
+    fill(20, L"st-dark.png");
+
+    // Only changes the glass can see redraw it.
+    RECT mon = g.monitor;
+    int band = mon.bottom - dock->reservedHeight();
+    D2D1_RECT_F bar = dock->barRect();
+    LONG mid = dock->x + (LONG)((bar.left + bar.right) / 2);
+    check(L"Dock: a window above it does not redraw it", !dock->glassTouched({RECT{mon.left, mon.top, mon.right, band}}));
+    check(L"Dock: a change behind it does", dock->glassTouched({RECT{mid - 5, band + 10, mid + 5, band + 20}}));
+
+    menubar->testOpen(0);
+    Frames(2);
+    Layer* menu = Newest();
+    std::vector<uint8_t> px;
+    if (menu) RenderLayerPixels(menu, px);   // on the screen show() draws the first frame
+    check(L"menu: takes the whole layer while it grows", menu && menu->hitRegion().empty());
+    check(L"menu: dark glass over a dark picture", menu && menu->inkDark());
+    Frames(60);
+    check(L"menu: window region is the menu again", menu && menu->hitRegion().size() == 1);
+    if (menu && menu->hitRegion().size() == 1) {
+        D2D1_RECT_F r = menu->hitRegion()[0].r;
+        LONG right = menu->x + (LONG)r.right, top = menu->y + (LONG)r.top;
+        check(L"menu: a change next to it redraws it", menu->glassTouched({RECT{right + 5, top + 20, right + 10, top + 30}}));
+        check(L"menu: a change far away does not", !menu->glassTouched({RECT{right + Si(200), top + 20, right + Si(210), top + 30}}));
+    }
+    fill(235, L"st-bright.png");
+    check(L"menu: light glass over a bright picture", menu && !menu->inkDark());
+    check(L"Dock: dark ink over a bright picture", !dock->inkDark());
+    g.dark = true;
+    fill(235, L"st-bright.png");
+    check(L"menu: stays dark in dark mode", menu && menu->inkDark());
+    check(L"Dock: dark ink over a bright picture in dark mode", !dock->inkDark());
+    g.dark = false;
+    fill(20, L"st-dark.png");
+    if (menu) RenderLayerPixels(menu, px);
+    check(L"the system theme is untouched by drawing", !g.dark && !SystemDark());
+
+    // Light and press of the pointer come and go.
+    if (menu) {
+        menu->pointer((float)menu->w / 2, (float)menu->h / 2, true, false);
+        check(L"pointer: moving while the light comes up", menu->moving());
+        Frames(90);
+        check(L"pointer: at rest afterwards", !menu->moving());
+        menu->pointerGone();
+        Frames(90);
+        check(L"pointer: at rest after it left", !menu->moving());
+    }
+    CloseAllPopups();
+
+    // glass.ini: the old default becomes the value menus really had, a chosen one stays.
+    std::wstring dir = g.dataDir;
+    GlassParams keep = glassParams;
+    g.dataDir = outDir;
+    auto roundTrip = [&](float frost, int version) {
+        KeyFile k;
+        k.setf(L"frost", frost);
+        if (version) k.seti(L"version", version);
+        k.save(outDir + L"\\glass.ini");
+        GlassParams p;
+        p.load();
+        return p.frost;
+    };
+    float oldDefault = roundTrip(2.5f, 0), none = roundTrip(0.0f, 0), chosen = roundTrip(2.5f, 2);
+    GlassParams saved;
+    saved.frost = 2.5f;
+    saved.save();
+    GlassParams again;
+    again.load();
+    DeleteFileW((outDir + L"\\glass.ini").c_str());
+    g.dataDir = dir;   // the log is there too
+    glassParams = keep;
+    check(L"menu blur: old default 2.5 becomes 6", std::fabs(oldDefault - 6.0f) < 0.01f);
+    check(L"menu blur: 0 stays 0", none < 0.01f);
+    check(L"menu blur: 2.5 chosen in 3.2 stays", std::fabs(chosen - 2.5f) < 0.01f);
+    check(L"menu blur: saved and read back", std::fabs(again.frost - 2.5f) < 0.01f);
+    g.dark = wasDark;
+    DeleteFileW((outDir + L"\\st-dark.png").c_str());
+    DeleteFileW((outDir + L"\\st-bright.png").c_str());
+    capture.loadStatic(background);
+    for (Layer* l : shell.layers) l->checkInk();
+    Frames(30);
+    Log(L"glass-selftest: %d problem(s)", bad);
+    return bad;
 }
 
 int RunHeadless(const std::wstring& script, const std::wstring& outDir, const std::wstring& background) {
@@ -189,6 +334,31 @@ int RunHeadless(const std::wstring& script, const std::wstring& outDir, const st
         else if (op == L"dock-items") { if (dock) dock->logItems(); }
         else if (op == L"dock-selftest") { if (dock) fails += dock->selfTest(); }
         else if (op == L"dock-refresh") { if (dock) { dock->applySettings(); dock->refresh(); } }   // settings + what the refresh timer does (headless has none)
+        else if (op == L"pointer") {   // pointer <x> <y> [down|up]: over the newest layer (screen pixels), with its light and press
+            float px = 0, py = 0;
+            std::wstring act;
+            ws >> px >> py >> act;
+            if (Layer* l = Newest()) {
+                px -= l->x; py -= l->y;
+                l->pointer(px, py, act == L"down", act == L"up");
+                l->onMouseMove(px, py);
+                if (act == L"down") l->onMouseDown(px, py, 0);
+                if (act == L"up") l->onMouseUp(px, py, 0);
+            }
+        }
+        else if (op == L"banner") {   // a made-up notification banner
+            isl::NotifyItem ni;
+            ni.app = L"Messages"; ni.title = L"Anna"; ni.text = rest(); ni.at = NowSeconds();
+            isl::BannerShow(ni);
+        }
+        else if (op == L"dock-light") { float px = 0, py = 0; int dn = 0; ws >> px >> py >> dn; dock->pointer(px - dock->x, py - dock->y, dn != 0, dn == 0); }
+        else if (op == L"bg") {   // another picture behind the glass
+            if (!capture.loadStatic(rest())) { Log(L"headless: picture not loaded"); ++fails; }
+            for (Layer* l : shell.layers) { l->checkInk(); l->invalidate(); }
+        }
+        else if (op == L"glass") { std::wstring k; float v = 0; ws >> k >> v; glassParams.set(k, v); }   // for this run only
+        else if (op == L"glass-selftest") fails += GlassSelfTest(outDir, background);
+        else if (op == L"glass-bench") { int n = 200; ws >> n; GlassBench(std::max(1, n)); }
         else if (op == L"menu") { int i = 0; ws >> i; menubar->testOpen(i); }
         else if (op == L"tray") { int n = 0; ws >> n; menubar->testTray(n); }
         else if (op == L"battery") { int p = 50, c = 0, l = 0; ws >> p >> c >> l; menubar->testBattery(p, c != 0, l != 0); }

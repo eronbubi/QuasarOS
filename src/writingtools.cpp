@@ -488,8 +488,8 @@ public:
         s.radius = S(22);
         s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.55f;
-        s.blurPx = 9;
+        s.tintBoost = 0.38f;
+        s.frostScale = 1.5f;
         out.push_back(s);
     }
 

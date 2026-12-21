@@ -23,6 +23,7 @@ public:
     bool hoverOpen = false;
     double closedAt = 0;
     float cellW = 0, cellH = 0, pad = 0, footH = 0;
+    float iconX = 0;                // the Dock icon, layer-local
     int cols = 5, rows = 0;
 
     float margin() const { return S(glassParams.shadowRadius) + S(10); }
@@ -68,6 +69,7 @@ public:
         RECT mon = g.monitor;
         int lx = std::clamp(anchorX - W / 2, (int)mon.left + Si(8) - (int)mg, (int)mon.right - W - Si(8) + (int)mg);
         setBounds(lx, anchorTop - H + (int)mg - Si(10), W, H);
+        iconX = (float)(anchorX - x);
     }
 
     D2D1_RECT_F panel() const { float m = margin(); return D2D1::RectF(m, m, (float)w - m, (float)h - m); }
@@ -107,21 +109,24 @@ public:
         if (!open && appear.x < 0.02f && visible()) show(false);
     }
     bool animating() const override { return !appear.settled(); }
-    float appearScale() const override { return 0.9f + 0.1f * std::clamp(appear.x, 0.0f, 1.0f); }
-    D2D1_POINT_2F appearPivot() const override { return D2D1::Point2F((float)w / 2, (float)h); }
+    D2D1_RECT_F inkRect() const override { return panel(); }
+    // The glass grows out of the Dock icon and flows back into it.
+    D2D1_RECT_F glassRect() const { return MixRect(RectF(iconX - S(22), panel().bottom - S(8), S(44), S(22)), panel(), appear.x); }
 
     void glassShapes(std::vector<GlassShape>& out) override {
         GlassShape s;
-        s.rect = panel();
-        s.radius = S(24);
-        s.opacity = std::clamp(appear.x, 0.0f, 1.0f);
+        s.rect = glassRect();
+        s.radius = S(11) + S(13) * std::clamp(appear.x, 0.0f, 1.0f);
+        s.opacity = std::clamp(appear.x * 5, 0.0f, 1.0f);
         s.regular = true;
-        s.tintBoost = 0.35f;
+        s.tintBoost = 0.24f;
         out.push_back(s);
     }
 
     void draw(ID2D1DeviceContext* dc) override {
-        float a = std::clamp(appear.x, 0.0f, 1.0f);
+        float a = std::clamp((appear.x - 0.45f) / 0.5f, 0.0f, 1.0f);
+        if (a <= 0) return;
+        dc->PushAxisAlignedClip(glassRect(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         bool dark = g.dark;
         D2D1_COLOR_F fg = dark ? Rgba(1, 1, 1, 0.92f * a) : Rgba(0, 0, 0, 0.85f * a);
         D2D1_COLOR_F dim = dark ? Rgba(1, 1, 1, 0.5f * a) : Rgba(0, 0, 0, 0.45f * a);
@@ -145,6 +150,7 @@ public:
         dc->FillRoundedRectangle(br, Brush(dc, dark ? Rgba(1, 1, 1, (hoverOpen ? 0.16f : 0.09f) * a) : Rgba(0, 0, 0, (hoverOpen ? 0.10f : 0.05f) * a)));
         DrawText(dc, apps::FilesEnabled() ? T(L"In „Dateien“ öffnen", L"Open in “Dateien”") : T(L"Im Explorer öffnen", L"Open in Explorer"),
                  Font(S(12), Weight::Medium, true), b, fg);
+        dc->PopAxisAlignedClip();
     }
 
     int cellAt(float mx, float my) const {
