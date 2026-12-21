@@ -175,15 +175,16 @@ static const std::wstring& DataFileText(const std::wstring& name) {
     if (e.exists && size == e.size && CompareFileTime(&fad.ftLastWriteTime, &e.t) == 0) return e.text;
     std::string bytes;
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f != INVALID_HANDLE_VALUE) {
-        if (size > 0 && size < 8 * 1024 * 1024) {
-            bytes.resize((size_t)size);
-            DWORD got = 0;
-            if (!ReadFile(f, bytes.data(), (DWORD)bytes.size(), &got, nullptr)) got = 0;
-            bytes.resize(got);
-        }
-        CloseHandle(f);
+    if (f == INVALID_HANDLE_VALUE) return e.text;   // busy (Dateien replaces it): the last text, read again next time
+    bool ok = true;
+    if (size > 0 && size < 8 * 1024 * 1024) {
+        bytes.resize((size_t)size);
+        DWORD got = 0;
+        ok = ReadFile(f, bytes.data(), (DWORD)bytes.size(), &got, nullptr) && got == bytes.size();
+        bytes.resize(got);
     }
+    CloseHandle(f);
+    if (!ok) return e.text;
     e.text = Utf8ToWide(bytes);
     e.t = fad.ftLastWriteTime;
     e.size = size;

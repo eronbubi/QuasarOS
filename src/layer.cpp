@@ -95,6 +95,7 @@ void Layer::setBounds(int nx, int ny, int nw, int nh) {
     if (resized) {
         GpuLock l;
         releaseViews();
+        if (gfx.ctx) gfx.ctx->Flush();   // the released back buffer views are destroyed now, not piled up (D3D defers it)
         w = nw; h = nh;
         HRESULT hr = swap_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
         if (FAILED(hr)) Log(L"ResizeBuffers 0x%08X", hr);

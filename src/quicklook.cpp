@@ -202,6 +202,7 @@ public:
 
     void load(int i) {
         player.close();
+        markPath.clear();   // asked again for every shown picture
         index = std::clamp(i, 0, (int)items.size() - 1);
         const std::wstring& path = items[index];
         kind = KindOf(path);

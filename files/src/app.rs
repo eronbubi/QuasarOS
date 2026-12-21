@@ -2787,7 +2787,8 @@ impl App {
                 return true;
             }
         }
-        let ctrl = down(VK_CONTROL);
+        // AltGr is Ctrl+Alt too: it types characters (Polish "ą", Czech "@"), it is no shortcut
+        let ctrl = down(VK_CONTROL) && !down(VK_RMENU);
         let shift = down(VK_SHIFT);
         // global shortcuts
         if alt {
@@ -2801,8 +2802,7 @@ impl App {
             }
             return true;
         }
-        // AltGr is Ctrl+Alt too: it types characters (Polish "ń"), it is no shortcut
-        if ctrl && !down(VK_RMENU) {
+        if ctrl {
             match vk {
                 VK_N if down(VK_MENU) => {
                     // Ctrl+Alt+N arrives as WM_KEYDOWN (not SYSKEYDOWN): new folder with the selection
