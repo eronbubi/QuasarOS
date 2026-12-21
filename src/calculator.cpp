@@ -881,6 +881,19 @@ public:
                 MenuItem cp; cp.text = T(L"Ergebnis kopieren", L"Copy Result");
                 cp.action = [this] { CopyToClipboard(InBase(pShown(), base, false)); };
                 m.push_back(cp);
+                // the same value in the other bases, tagged so it can be pasted into code
+                for (int ob : {16, 10, 8, 2}) {
+                    if (ob == base) continue;
+                    MenuItem o;
+                    const wchar_t* name = ob == 16 ? L"Hex" : ob == 10 ? L"Dez" : ob == 8 ? L"Okt" : L"Bin";
+                    const wchar_t* nameEn = ob == 16 ? L"Hex" : ob == 10 ? L"Dec" : ob == 8 ? L"Oct" : L"Bin";
+                    o.text = TF(L"Als %s kopieren", L"Copy as %s", g.lang == Lang::de ? name : nameEn);
+                    o.action = [this, ob] {
+                        uint64_t v = pShown();
+                        CopyToClipboard(ob == 10 ? InBase(v, 10, false) : (ob == 16 ? L"0x" : ob == 8 ? L"0o" : L"0b") + InBase(v, ob, false));
+                    };
+                    m.push_back(o);
+                }
                 popup(m, px, py);
             }
             return;
