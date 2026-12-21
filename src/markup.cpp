@@ -268,7 +268,7 @@ public:
     // ---- drawing ----
     bool toolbarControl(float x, float y) const override {
         for (auto& r : toolRc) if (PtIn(r, x, y)) return true;
-        return PtIn(undoRc, x, y) || PtIn(redoRc, x, y) || PtIn(doneRc, x, y) || PtIn(copyRc, x, y) || PtIn(dropRc, x, y);
+        return PtIn(undoRc, x, y) || PtIn(redoRc, x, y) || PtIn(doneRc, x, y) || PtIn(copyRc, x, y) || PtIn(dropRc, x, y) || PtIn(textRc, x, y);
     }
 
     void drawToolIcon(ID2D1DeviceContext* dc, int t, const D2D1_RECT_F& r, D2D1_COLOR_F c) {
@@ -913,6 +913,20 @@ void TestCmd(const std::wstring& cmd) {
         for (int i = 1; i <= 8; ++i) w.onMouseMove(p0.x + (p1.x - p0.x) * i / 8, p0.y + (p1.y - p0.y) * i / 8);
         w.onMouseUp(p1.x, p1.y, 0);
         Log(L"markup: mouse tool %d -> shapes=%d tool=%d", t, (int)w.shapes.size(), (int)w.tool);
+    }
+    else if (op == L"hittest") {   // every toolbar button must be a click target (HTCLIENT), not a window drag
+        std::vector<D2D1_RECT_F> rs = {w.undoRc, w.redoRc, w.doneRc, w.copyRc, w.dropRc, w.textRc};
+        for (auto& r : w.toolRc) rs.push_back(r);
+        int drag = 0, n = 0;
+        for (auto& r : rs) {
+            if (r.right <= r.left) continue;
+            ++n;
+            float px = (r.left + r.right) / 2, py = (r.top + r.bottom) / 2;
+            bool handled = false;
+            LRESULT ht = w.onOtherMessage(WM_NCHITTEST, 0, MAKELPARAM(w.x + (LONG)px, w.y + (LONG)py), handled);
+            if (ht != HTCLIENT) ++drag;
+        }
+        Log(L"markup: hittest %d of %d toolbar buttons are not clickable", drag, n);
     }
     else if (op == L"undo") w.undo();
     else if (op == L"redo") w.redoOne();
