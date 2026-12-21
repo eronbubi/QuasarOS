@@ -229,6 +229,56 @@ static bool TryConvert(const std::wstring& query, std::wstring& out, std::wstrin
     return true;
 }
 
+// ---- Colour tags from Dateien (3.1): typing a tag colour lists its files ----------------
+// i18n-table: {de, en} pairs below are translated with T()
+static const wchar_t* kTagNames[7][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"},
+                                         {L"Blau", L"Blue"}, {L"Lila", L"Purple"}, {L"Grau", L"Grey"}};
+
+// The colour a query names ("rot", "#red", "tag blau"), or -1.
+static int TagColorOf(std::wstring q) {
+    if (!q.empty() && q[0] == L'#') q.erase(0, 1);
+    if (q.rfind(L"tag ", 0) == 0) q.erase(0, 4);
+    if (q.size() < 3) return -1;
+    for (int i = 0; i < 7; ++i)
+        if (q == ToLower(T(kTagNames[i][0], kTagNames[i][1])) || q == ToLower(kTagNames[i][0]) || q == ToLower(kTagNames[i][1]) ||
+            (i == 6 && q == L"gray"))
+            return i;
+    return -1;
+}
+
+// Paths with that colour from file-tags.txt (written by Dateien), only those that still exist.
+static std::vector<std::wstring> TaggedFiles(int color, size_t max) {
+    std::vector<std::wstring> out;
+    HANDLE f = CreateFileW((g.dataDir + L"\\file-tags.txt").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return out;
+    std::string bytes;
+    LARGE_INTEGER sz{};
+    if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < 8 * 1024 * 1024) {
+        bytes.resize((size_t)sz.QuadPart);
+        DWORD got = 0;
+        if (!ReadFile(f, bytes.data(), (DWORD)bytes.size(), &got, nullptr)) got = 0;
+        bytes.resize(got);
+    }
+    CloseHandle(f);
+    std::wstring text = Utf8ToWide(bytes);
+    size_t a = 0;
+    while (a < text.size() && out.size() < max) {
+        size_t b = text.find(L'\n', a);
+        std::wstring line = text.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a);
+        a = b == std::wstring::npos ? text.size() : b + 1;
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        size_t sp = line.find(L' ');
+        if (sp == std::wstring::npos) continue;
+        int bits = _wtoi(line.substr(0, sp).c_str());
+        std::wstring path = line.substr(sp + 1);
+        std::replace(path.begin(), path.end(), L'/', L'\\');
+        if ((bits & (1 << color)) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) out.push_back(path);
+    }
+    std::sort(out.begin(), out.end(), [](const std::wstring& x, const std::wstring& y) { return _wcsicmp(PathFindFileNameW(x.c_str()), PathFindFileNameW(y.c_str())) < 0; });
+    return out;
+}
+
 // ---- File index (built once in the background) ----------------------------
 static std::mutex g_fileMx;
 static std::vector<std::pair<std::wstring, std::wstring>> g_files;   // lowercase name, full path
@@ -509,6 +559,18 @@ public:
                     r.icon = L"quasaros:calendar";
                     std::wstring day = store::DayKey(o.start);
                     r.open = [day] { qapps::Open(L"calendar", day); };
+                    results.push_back(r);
+                }
+            }
+            // Tagged files (Dateien's colour tags)
+            if (int tc = TagColorOf(q); tc >= 0) {
+                for (auto& path : TaggedFiles(tc, 6)) {
+                    Result r;
+                    r.section = std::wstring(T(L"Tags", L"Tags")) + L" \u00B7 " + T(kTagNames[tc][0], kTagNames[tc][1]);
+                    r.title = PathFindFileNameW(path.c_str());
+                    r.subtitle = path.substr(0, path.find_last_of(L'\\'));
+                    r.icon = path;
+                    r.open = [path] { apps::Open(path); };
                     results.push_back(r);
                 }
             }
