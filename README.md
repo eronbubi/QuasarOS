@@ -52,7 +52,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 | **Umrechnen in Spotlight und im Rechner** | „10 km in mi“, „72 °F in °C“, „5 GB in MiB“, „100 km/h in mph“: Länge, Gewicht, Volumen, Tempo, Fläche, Datenmengen, Zeit, Temperatur, Energie und Druck, ohne Internet. Eingabetaste kopiert das Ergebnis. Im Rechner zeigt der Knopf ⇄ den Wert gleich in einer anderen Einheit. |
 | **Aktionen in Spotlight** | „Notiz: Milch kaufen“ legt eine Notiz an, „Erinnerung morgen 9 Uhr Zahnarzt anrufen“ eine Erinnerung mit Datum, „Termin Freitag 14 Uhr Team“ einen Termin, „Timer 10 min“ startet einen Timer, „Wecker 7:30“ stellt einen Wecker, mit der Eingabetaste, ohne eine App zu öffnen. „Wetter“ zeigt das Wetter am Ort der Wetter-Widgets. |
 | **Schnelle Notiz** | Neue Aktion für die aktiven Ecken (Einstellungen → Schreibtisch & Dock): eine neue Notiz, sofort bereit zum Tippen. Leer gelassen verschwindet sie wieder. |
-| **Zuletzt benutzte Apps im Dock** | Wie am Mac: bis zu drei zuletzt geschlossene Apps stehen hinter einer Trennlinie im Dock. Abschaltbar unter Schreibtisch & Dock. |
+| **Zuletzt benutzte Apps und Kennzeichen im Dock** | Wie am Mac: bis zu drei zuletzt geschlossene Apps stehen hinter einer Trennlinie im Dock, und Erinnerungen zeigt ein rotes Kennzeichen mit der Zahl der heute fälligen. Beides abschaltbar unter Schreibtisch & Dock. |
 
 ## Neu in 3.0.1
 
