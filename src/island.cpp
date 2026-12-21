@@ -233,7 +233,7 @@ public:
         switch (v.kind) {
         case K_IDLE: return 0;
         case K_MUSIC: w = 40; break;
-        case K_TIMER: w = std::max(44.0f, TextW(Clock(TimerLeft()), Font(S(14), Weight::Semibold)) * sc + 24); break;
+        case K_TIMER: w = std::max(44.0f, TextW(Clock(std::ceil(TimerLeft())), Font(S(14), Weight::Semibold)) * sc + 24); break;
         case K_STOPWATCH: w = std::max(44.0f, TextW(Clock(StopwatchNow()), Font(S(14), Weight::Semibold)) * sc + 24); break;
         case K_COPY: w = 40; break;
         case K_PRIVACY: w = 32; break;
@@ -531,7 +531,7 @@ public:
         }
         case K_TIMER: {
             GlyphTimer(dc, L + S(9), cy, S(17), Hex(kOrange, a), st.timerTotal > 0 ? (float)(TimerLeft() / st.timerTotal) : 1.0f);
-            TextR(dc, Clock(TimerLeft()), Font(S(14), Weight::Semibold), R, cy, S(90), Hex(kOrange, a));
+            TextR(dc, Clock(std::ceil(TimerLeft())), Font(S(14), Weight::Semibold), R, cy, S(90), Hex(kOrange, a));
             break;
         }
         case K_STOPWATCH: {
@@ -831,7 +831,7 @@ public:
         std::wstring label = stopwatch ? (st.swLabel.empty() ? std::wstring(T(L"Stoppuhr", L"Stopwatch")) : st.swLabel)
                                        : (st.timerLabel.empty() ? std::wstring(L"Timer") : st.timerLabel);
         TextR(dc, label, Font(S(12.5f), Weight::Medium), r.right, cy - S(17), r.right - c2 - S(40), Gray(a));
-        std::wstring time = stopwatch ? Clock(StopwatchNow(), true) : Clock(TimerLeft());
+        std::wstring time = stopwatch ? Clock(StopwatchNow(), true) : Clock(std::ceil(TimerLeft()));
         TextR(dc, time, Font(S(32), Weight::Regular), r.right, cy + S(9), S(220), Hex(kOrange, a));
     }
 
