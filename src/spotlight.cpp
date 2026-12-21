@@ -11,6 +11,7 @@
 #include "textfield.h"
 #include "ai.h"
 #include "clock.h"
+#include "calendar.h"
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -375,6 +376,8 @@ public:
                 bool noteColon = colon;
                 std::wstring rem = first({T(L"Erinnerung", L"Reminder"), L"erinnerung", L"reminder", T(L"Erinnere mich", L"Remind me"), L"erinnere mich", L"remind me"});
                 bool remColon = colon;
+                std::wstring evText = first({T(L"Termin", L"Event"), L"termin", L"event"});
+                bool evColon = colon;
                 if (!note.empty()) {
                     Result r;
                     r.section = T(L"Aktionen", L"Actions");
@@ -383,6 +386,25 @@ public:
                     r.icon = L"quasaros:notes";
                     r.open = [note] { std::wstring id = notes::Add(note); qapps::Open(L"notes", id); };
                     (noteColon ? results : lateActions).push_back(r);
+                }
+                // "Termin morgen 10 Uhr Zahnarzt"
+                std::wstring evTitle;
+                double evStart = 0, evEnd = 0;
+                bool evAllDay = false;
+                if (!evText.empty() && calendar::ParseQuick(evText, evTitle, evStart, evEnd, evAllDay)) {
+                    Result r;
+                    r.section = T(L"Aktionen", L"Actions");
+                    r.title = TF(L"Neuer Termin: „%s“", L"New event: “%s”", evTitle);
+                    std::wstring when = calendar::WhenText(evStart, evEnd, evAllDay);
+                    r.subtitle = when;   // Return adds it, like the other actions
+                    r.icon = L"quasaros:calendar";
+                    std::wstring day = store::DayKey(evStart);
+                    r.open = [evTitle, evStart, evEnd, evAllDay, when, day] {
+                        calendar::AddEvent(evTitle, evStart, evEnd, evAllDay);
+                        IslandNotify(T(L"Kalender", L"Calendar"), T(L"Termin angelegt", L"Event added"), evTitle + L", " + when, L"",
+                                     [day] { qapps::Open(L"calendar", day); });
+                    };
+                    (evColon ? results : lateActions).push_back(r);
                 }
                 // "Timer 10 min", "Wecker 7:30"
                 std::wstring tm = first({L"timer", L"countdown"});

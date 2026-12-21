@@ -151,6 +151,137 @@ static void Save() {
 
 void Reload() { g_loaded = false; Load(); RefreshApp(); }
 
+bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, double& end, bool& allDay, double now) {
+    if (now <= 0) now = store::Now();
+    std::vector<std::wstring> tok;
+    {
+        std::wistringstream ws(text);
+        std::wstring t;
+        while (ws >> t) tok.push_back(t);
+    }
+    enum K { kWord, kDay, kTime, kFiller, kAmPm };
+    std::vector<K> kind(tok.size(), kWord);
+    int dayOff = -1, weekday = -1, dd = 0, mm = 0, yy = 0, hh = -1, mi = 0;
+    static const wchar_t* wdDe[] = {L"sonntag", L"montag", L"dienstag", L"mittwoch", L"donnerstag", L"freitag", L"samstag"};
+    static const wchar_t* wdEn[] = {L"sunday", L"monday", L"tuesday", L"wednesday", L"thursday", L"friday", L"saturday"};
+    auto num = [](const std::wstring& s) { return !s.empty() && s.size() <= 2 && std::all_of(s.begin(), s.end(), [](wchar_t c) { return iswdigit(c) != 0; }); };
+    for (size_t i = 0; i < tok.size(); ++i) {
+        std::wstring t = ToLower(tok[i]);
+        while (!t.empty() && (t.back() == L',' || t.back() == L';')) t.pop_back();
+        if (t.empty()) continue;
+        if (dayOff < 0 && weekday < 0 && dd == 0) {
+            if (t == L"heute" || t == L"today") { dayOff = 0; kind[i] = kDay; continue; }
+            if (t == L"morgen" || t == L"tomorrow") { dayOff = 1; kind[i] = kDay; continue; }
+            if (t == L"übermorgen") { dayOff = 2; kind[i] = kDay; continue; }
+            bool found = false;
+            for (int w = 0; w < 7 && !found; ++w)
+                if (t == wdDe[w] || t == wdEn[w]) { weekday = w; kind[i] = kDay; found = true; }
+            if (found) continue;
+            int a = 0, b = 0, c = 0;
+            wchar_t tail = 0;
+            if (swscanf_s(t.c_str(), L"%d.%d.%d%c", &a, &b, &c, &tail, 1) == 3 && c >= 2000 && c < 2100) { dd = a; mm = b; yy = c; }
+            else if (t.size() >= 4 && t.back() == L'.' && swscanf_s(t.c_str(), L"%d.%d.%c", &a, &b, &tail, 1) == 2) { dd = a; mm = b; }
+            else if (swscanf_s(t.c_str(), L"%d-%d-%d%c", &c, &b, &a, &tail, 1) == 3 && c >= 2000 && c < 2100) { dd = a; mm = b; yy = c; }
+            if (dd) {
+                if (mm < 1 || mm > 12 || dd < 1 || dd > 31) { dd = mm = yy = 0; }
+                else { kind[i] = kDay; continue; }
+            }
+        }
+        if (hh < 0) {
+            int a = -1, b = 0;
+            wchar_t tail = 0;
+            std::wstring u = t;
+            bool pm = false, am = false;
+            auto ends = [&](const wchar_t* sfx) { size_t n = wcslen(sfx); return u.size() > n && u.compare(u.size() - n, n, sfx) == 0; };
+            if (ends(L"pm")) { pm = true; u.resize(u.size() - 2); }
+            else if (ends(L"am")) { am = true; u.resize(u.size() - 2); }
+            else if (ends(L"uhr")) u.resize(u.size() - 3);
+            bool isTime = false;
+            if ((swscanf_s(u.c_str(), L"%d:%d%c", &a, &b, &tail, 1) == 2 || swscanf_s(u.c_str(), L"%d.%d%c", &a, &b, &tail, 1) == 2) && a >= 0 && a < 24 && b >= 0 && b < 60 && u.find_first_not_of(L"0123456789:.") == std::wstring::npos)
+                isTime = true;
+            else if (num(u) && (pm || am || u.size() < t.size())) { a = _wtoi(u.c_str()); b = 0; isTime = a >= 0 && a < 24; }   // "3pm", "10uhr"
+            else if (num(u) && i + 1 < tok.size()) {   // "10 Uhr", "3 pm"
+                std::wstring nx = ToLower(tok[i + 1]);
+                if (nx == L"uhr" || nx == L"pm" || nx == L"am" || nx == L"h") {
+                    a = _wtoi(u.c_str()); b = 0; isTime = a >= 0 && a < 24;
+                    if (isTime) { pm = nx == L"pm"; am = nx == L"am"; kind[i + 1] = kAmPm; }
+                }
+            }
+            if (isTime) {
+                if ((pm || am) && (a < 1 || a > 12)) isTime = false;
+                else {
+                    if (pm && a < 12) a += 12;
+                    if (am && a == 12) a = 0;
+                    hh = a; mi = b; kind[i] = kTime;
+                    if (i + 1 < tok.size() && kind[i + 1] == kAmPm) ++i;
+                    continue;
+                }
+            }
+        }
+    }
+    if (dayOff < 0 && weekday < 0 && dd == 0 && hh < 0) return false;
+    // filler words in front of a day or a time ("um 10 Uhr", "am Freitag", "at 3pm", "on Monday")
+    for (size_t i = 0; i + 1 < tok.size(); ++i) {
+        std::wstring t = ToLower(tok[i]);
+        if ((t == L"um" || t == L"am" || t == L"at" || t == L"on") && kind[i] == kWord && (kind[i + 1] == kDay || kind[i + 1] == kTime)) kind[i] = kFiller;
+    }
+    title.clear();
+    for (size_t i = 0; i < tok.size(); ++i)
+        if (kind[i] == kWord) title += (title.empty() ? L"" : L" ") + tok[i];
+    while (!title.empty() && (title.back() == L',' || title.back() == L' ')) title.pop_back();
+    if (title.empty()) return false;
+    // the day
+    SYSTEMTIME n = Lt(now);
+    double today = DayStart(now);
+    double day;
+    if (dd) {
+        int y = yy ? yy : n.wYear;
+        day = Mk(y, mm, dd);
+        if (!yy && day < today) day = Mk(y + 1, mm, dd);
+        if (Lt(day).wMonth != mm) return false;   // 31.02.
+    } else if (weekday >= 0) {
+        int d = (weekday - n.wDayOfWeek + 7) % 7;
+        if (d == 0) d = 7;   // today's weekday means next week ("heute" is today)
+        day = AddDays(today, d);
+    } else if (dayOff >= 0) day = AddDays(today, dayOff);
+    else day = (hh * 60 + mi > n.wHour * 60 + n.wMinute) ? today : AddDays(today, 1);   // only a time: the next one
+    SYSTEMTIME ds = Lt(day);
+    if (hh < 0) { allDay = true; start = day; end = AddDays(day, 1); }
+    else { allDay = false; start = Mk(ds.wYear, ds.wMonth, ds.wDay, hh, mi); end = start + 3600; }
+    return true;
+}
+
+std::wstring AddEvent(const std::wstring& title, double start, double end, bool allDay) {
+    Load();
+    Ev ev;
+    ev.id = store::NewId();
+    ev.cal = L"default";
+    for (auto& c : g_cals) if (c.id == SettingS(L"calDefault", L"default") && c.url.empty() && !c.deleted) ev.cal = c.id;
+    ev.title = title.substr(0, 200);
+    ev.start = start;
+    ev.end = end;
+    ev.allDay = allDay;
+    ev.alert = allDay ? -1 : 10;
+    ev.modified = store::Now();
+    g_events.push_back(ev);
+    Save();
+    RefreshApp();
+    Log(L"calendar: event added from Spotlight");
+    return ev.id;
+}
+
+std::wstring WhenText(double start, double end, bool allDay) {
+    SYSTEMTIME s = Lt(start);
+    wchar_t d[64] = L"";
+    GetDateFormatEx(LocaleName(), 0, &s, g.lang == Lang::de ? L"ddd, d. MMMM" : L"ddd d MMMM", d, 64, nullptr);
+    std::wstring day = d;
+    double today = DayStart(store::Now());
+    if (SameDay(start, today)) day = T(L"Heute", L"Today");
+    else if (SameDay(start, AddDays(today, 1))) day = T(L"Morgen", L"Tomorrow");
+    if (allDay) return day + L", " + T(L"ganztägig", L"all day");
+    return day + L", " + store::TimeText(start) + L"\u2013" + store::TimeText(end);
+}
+
 static Cal* FindCal(const std::wstring& id) { for (auto& c : g_cals) if (c.id == id) return &c; return nullptr; }
 static Ev* FindEv(const std::wstring& id) { for (auto& e : g_events) if (e.id == id) return &e; return nullptr; }
 
@@ -1351,6 +1482,47 @@ void TestCmd(const std::wstring& cmd) {
     std::wstring rest;
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"quicktest") {   // the Spotlight parser, against a fixed "now": Monday 21 Dec 2026, 05:00
+        double now = Mk(2026, 12, 21, 5, 0);
+        struct C { const wchar_t* in; const wchar_t* title; int y, m, d, h, mi; };   // h = -1: all day; y = 0: refused
+        static const C cases[] = {
+            {L"morgen 10:00 Zahnarzt", L"Zahnarzt", 2026, 12, 22, 10, 0},
+            {L"Zahnarzt morgen um 10 Uhr", L"Zahnarzt", 2026, 12, 22, 10, 0},
+            {L"Freitag 14 Uhr Team", L"Team", 2026, 12, 25, 14, 0},
+            {L"24.12. Weihnachten", L"Weihnachten", 2026, 12, 24, -1, 0},
+            {L"Silvester 31.12.2026", L"Silvester", 2026, 12, 31, -1, 0},
+            {L"today 3pm Call", L"Call", 2026, 12, 21, 15, 0},
+            {L"Lunch tomorrow at 12:30", L"Lunch", 2026, 12, 22, 12, 30},
+            {L"um 4:30 Laufen", L"Laufen", 2026, 12, 22, 4, 30},
+            {L"Laufen 18.15", L"Laufen", 2026, 12, 21, 18, 15},
+            {L"Monday 9am Standup", L"Standup", 2026, 12, 28, 9, 0},
+            {L"am Montag Standup", L"Standup", 2026, 12, 28, -1, 0},
+            {L"10.03. Geburtstag", L"Geburtstag", 2027, 3, 10, -1, 0},
+            {L"Team meeting 10uhr", L"Team meeting", 2026, 12, 21, 10, 0},
+            {L"Zahnarzt", L"", 0, 0, 0, 0, 0},
+            {L"morgen 10:00", L"", 0, 0, 0, 0, 0},
+            {L"31.02. Fehler", L"", 0, 0, 0, 0, 0},
+            {L"Raum 10 buchen", L"", 0, 0, 0, 0, 0},
+            {L"13pm Test", L"", 0, 0, 0, 0, 0},
+        };
+        int bad = 0;
+        for (auto& c : cases) {
+            std::wstring t;
+            double s = 0, e = 0;
+            bool ad = false;
+            bool ok = ParseQuick(c.in, t, s, e, ad, now);
+            bool good;
+            if (c.y == 0) good = !ok;
+            else {
+                SYSTEMTIME st = Lt(s);
+                good = ok && t == c.title && st.wYear == c.y && st.wMonth == c.m && st.wDay == c.d &&
+                       (c.h < 0 ? ad && e - s >= 23 * 3600 : !ad && st.wHour == c.h && st.wMinute == c.mi && e - s == 3600);
+            }
+            if (!good) { ++bad; Log(L"calendar quicktest: \"%s\" -> %d \"%s\" %s", c.in, ok ? 1 : 0, t.c_str(), store::LongDate(s, !ad).c_str()); }
+        }
+        Log(L"calendar quicktest: %d of %d failed", bad, (int)std::size(cases));
+        return;
+    }
     if (op == L"demo") {
         Load();
         double today = DayStart(store::Now()), now = store::Now();

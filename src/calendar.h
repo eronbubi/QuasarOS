@@ -22,5 +22,11 @@ std::vector<Occ> Search(const std::wstring& query, int max = 5);
 void Open(const std::wstring& arg);   // arg: "" or a day "2026-12-24" or an event id
 void Tick();                          // shell clock: alerts and subscription refresh
 void Reload();
+// Spotlight (3.1): "morgen 10:00 Zahnarzt", "Freitag 14 Uhr Team", "24.12. Weihnachten", "today 3pm Call".
+// False unless a day or a time was found and a title is left. Without a time the event lasts all day;
+// with one it lasts an hour. now: the moment to count from (tests).
+bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, double& end, bool& allDay, double now = 0);
+std::wstring AddEvent(const std::wstring& title, double start, double end, bool allDay);   // the new event's id
+std::wstring WhenText(double start, double end, bool allDay);   // "Tue 22 December, 10:00–11:00" in the UI language
 
 } // namespace q::calendar
