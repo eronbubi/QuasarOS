@@ -221,6 +221,223 @@ public:
     std::wstring pressed;
     double pressedAt = 0;
 
+    // ---- Programmer mode (3.1): 64-bit integers in base 8, 10 or 16, bitwise operators, a bit grid ----
+    // Immediate execution like the Mac: number, operator, number, "=". Decimal shows the signed value.
+    bool prog = false;
+    int base = 10;
+    uint64_t pAcc = 0, pCur = 0;
+    std::wstring pOp;                       // the pending operator ("" = none)
+    bool pEntering = false;                 // digits are being typed into pCur
+    bool pShowCur = true;                   // the display shows pCur (else pAcc, right after an operator)
+    bool pError = false;
+    std::vector<std::pair<D2D1_RECT_F, int>> bitHits;
+    D2D1_RECT_F baseSeg{};
+
+    uint64_t pShown() const { return pShowCur ? pCur : pAcc; }
+    static std::wstring InBase(uint64_t v, int b, bool group) {
+        if (b == 10) {
+            long long s = (long long)v;
+            unsigned long long a = s < 0 ? 0ULL - (unsigned long long)s : (unsigned long long)s;
+            std::wstring d = std::to_wstring(a), out;
+            for (size_t i = 0; i < d.size(); ++i) {
+                if (group && i > 0 && (d.size() - i) % 3 == 0) out += Group();
+                out += d[i];
+            }
+            return (s < 0 ? L"-" : L"") + out;
+        }
+        std::wstring d;
+        do { int k = (int)(v % (uint64_t)b); d.insert(d.begin(), (wchar_t)(k < 10 ? L'0' + k : L'A' + k - 10)); v /= (uint64_t)b; } while (v);
+        if (group && b == 16 && d.size() > 4) {   // DEAD BEEF
+            std::wstring out;
+            for (size_t i = 0; i < d.size(); ++i) { if (i > 0 && (d.size() - i) % 4 == 0) out += L' '; out += d[i]; }
+            return out;
+        }
+        return d;
+    }
+    static std::wstring Tagged(uint64_t v, int b) { return (b == 16 ? L"0x" : b == 8 ? L"0o" : L"") + InBase(v, b, false); }
+    static bool ProgApply(uint64_t a, const std::wstring& op, uint64_t b, uint64_t& out) {
+        long long sa = (long long)a, sb = (long long)b;
+        if (op == L"and") out = a & b;
+        else if (op == L"or") out = a | b;
+        else if (op == L"xor") out = a ^ b;
+        else if (op == L"shl") out = b >= 64 ? 0 : a << b;
+        else if (op == L"shr") out = b >= 64 ? 0 : a >> b;   // logical, as the bits show it
+        else if (op == L"+") out = a + b;
+        else if (op == L"-") out = a - b;
+        else if (op == L"*") out = a * b;
+        else if (op == L"/" || op == L"mod") {
+            if (b == 0) return false;
+            if (sa == LLONG_MIN && sb == -1) out = op == L"/" ? a : 0;   // the one signed overflow
+            else out = (uint64_t)(op == L"/" ? sa / sb : sa % sb);
+        } else return false;
+        return true;
+    }
+    static std::wstring OpSign(const std::wstring& op) {
+        if (op == L"and") return L"AND";
+        if (op == L"or") return L"OR";
+        if (op == L"xor") return L"XOR";
+        if (op == L"shl") return L"<<";
+        if (op == L"shr") return L">>";
+        if (op == L"mod") return L"mod";
+        if (op == L"*") return L"\u00D7";
+        if (op == L"/") return L"\u00F7";
+        if (op == L"-") return L"\u2212";
+        return op;
+    }
+    void setProg(bool on) {
+        if (on == prog) return;
+        prog = on;
+        if (on) sci = false;
+        SetSettingI(L"calcProg", on ? 1 : 0);
+        SetSettingI(L"calcSci", sci ? 1 : 0);
+        resizeKeep();
+    }
+    void setBase(int b) {
+        base = b;
+        pEntering = false;   // the next digit starts a new number in the new base
+        SetSettingI(L"calcBase", b);
+    }
+    void pressProg(const std::wstring& id) {
+        pressed = id;
+        pressedAt = NowSeconds();
+        int dv = -1;
+        if (id.size() == 1 && id[0] >= L'0' && id[0] <= L'9') dv = id[0] - L'0';
+        else if (id.size() == 1 && id[0] >= L'A' && id[0] <= L'F') dv = id[0] - L'A' + 10;
+        if (dv >= 0 || id == L"00" || id == L"FF") {
+            if (dv >= base || (id == L"FF" && base != 16)) return;
+            if (pError) { pError = false; pAcc = 0; pOp.clear(); }
+            if (!pEntering) { pCur = 0; pEntering = true; }
+            if (id == L"00") pCur *= (uint64_t)base * (uint64_t)base;
+            else if (id == L"FF") pCur = (pCur << 8) | 0xFF;
+            else pCur = pCur * (uint64_t)base + (uint64_t)dv;
+            pShowCur = true;
+            return;
+        }
+        if (id == L"ac") { pAcc = pCur = 0; pOp.clear(); pEntering = false; pShowCur = true; pError = false; return; }
+        if (pError) return;
+        if (id == L"back") { if (pEntering) pCur /= (uint64_t)base; return; }
+        if (id == L"not" || id == L"neg" || id == L"rol" || id == L"ror") {
+            uint64_t v = pShown();
+            if (id == L"not") v = ~v;
+            else if (id == L"neg") v = 0 - v;
+            else if (id == L"rol") v = (v << 1) | (v >> 63);
+            else v = (v >> 1) | (v << 63);
+            pCur = v;
+            pShowCur = true;
+            pEntering = false;
+            return;
+        }
+        if (id == L"=") {
+            if (pOp.empty()) { pEntering = false; return; }
+            uint64_t b = pShown(), r = 0;
+            if (!ProgApply(pAcc, pOp, b, r)) { pError = true; pOp.clear(); return; }
+            history.push_back({Tagged(pAcc, base) + L" " + OpSign(pOp) + L" " + Tagged(b, base), Tagged(r, base)});
+            saveHistory();
+            pCur = pAcc = r;
+            pOp.clear();
+            pShowCur = true;
+            pEntering = false;
+            return;
+        }
+        // a binary operator: the pending one runs first (unless no new number came since)
+        if (!pOp.empty() && pShowCur) {
+            uint64_t r = 0;
+            if (!ProgApply(pAcc, pOp, pCur, r)) { pError = true; pOp.clear(); return; }
+            pAcc = r;
+        } else if (pOp.empty()) pAcc = pShown();
+        pOp = id;
+        pEntering = false;
+        pShowCur = false;
+    }
+    std::vector<std::vector<Key>> progKeys() const {
+        return {{{L"AND", L"and", 3}, {L"OR", L"or", 3}, {L"D", L"D", 0}, {L"E", L"E", 0}, {L"F", L"F", 0}, {L"AC", L"ac", 1}},
+                {{L"XOR", L"xor", 3}, {L"NOT", L"not", 3}, {L"A", L"A", 0}, {L"B", L"B", 0}, {L"C", L"C", 0}, {L"\u232B", L"back", 1}},
+                {{L"<<", L"shl", 3}, {L">>", L"shr", 3}, {L"7", L"7", 0}, {L"8", L"8", 0}, {L"9", L"9", 0}, {L"\u00F7", L"/", 2}},
+                {{L"mod", L"mod", 3}, {L"\u00B1", L"neg", 3}, {L"4", L"4", 0}, {L"5", L"5", 0}, {L"6", L"6", 0}, {L"\u00D7", L"*", 2}},
+                {{L"RoL", L"rol", 3}, {L"RoR", L"ror", 3}, {L"1", L"1", 0}, {L"2", L"2", 0}, {L"3", L"3", 0}, {L"\u2212", L"-", 2}},
+                {{L"00", L"00", 3}, {L"FF", L"FF", 3}, {L"0", L"0", 0, true}, {L"+", L"+", 2}, {L"=", L"=", 2}}};
+    }
+    bool keyEnabled(const std::wstring& id) const {
+        int dv = -1;
+        if (id.size() == 1 && id[0] >= L'0' && id[0] <= L'9') dv = id[0] - L'0';
+        else if (id.size() == 1 && id[0] >= L'A' && id[0] <= L'F') dv = id[0] - L'A' + 10;
+        if (dv >= 0) return dv < base;
+        if (id == L"FF") return base == 16;
+        return true;
+    }
+    void drawProg(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
+        AppPal p = Pal();
+        keyHits.clear();
+        bitHits.clear();
+        uint64_t v = pShown();
+        D2D1_RECT_F disp = D2D1::RectF(b.left + S(16), b.top + S(6), b.right - S(18), b.top + S(92));
+        // the pending operation, small, above the number
+        std::wstring above = pOp.empty() ? L"" : InBase(pAcc, base, true) + L" " + OpSign(pOp);
+        DrawTextRight(dc, above, Font(S(15)), D2D1::RectF(disp.left + S(60), disp.top + S(2), disp.right, disp.top + S(24)), p.sub, true);
+        std::wstring big = pError ? std::wstring(T(L"Fehler", L"Error")) : InBase(v, base, true);
+        float fs = 44;
+        while (fs > 16 && MeasureText(big, Font(S(fs), Weight::Regular)).width > disp.right - disp.left - S(10)) fs -= 2;
+        DrawTextRight(dc, big, Font(S(fs), Weight::Regular), D2D1::RectF(disp.left, disp.bottom - S(58), disp.right, disp.bottom), p.text, true);
+        // the other bases, small
+        std::wstring others;
+        for (int ob : {16, 10, 8}) {
+            if (ob == base) continue;
+            if (!others.empty()) others += L"   ";
+            others += (ob == 16 ? L"HEX " : ob == 10 ? L"DEC " : L"OCT ") + InBase(v, ob, true);
+        }
+        float y = disp.bottom + S(2);
+        DrawTextRight(dc, pError ? L"" : others, Font(S(11.5f)), D2D1::RectF(disp.left + S(150), y, disp.right, y + S(18)), p.sub, true);
+        // the base (left of the other bases)
+        baseSeg = D2D1::RectF(disp.left, y - S(4), disp.left + S(140), y + S(20));
+        DrawSegments(dc, baseSeg, {L"8", L"10", L"16"}, base == 8 ? 0 : base == 10 ? 1 : 2);
+        // the 64 bits, four rows of 16 in groups of 4; a click flips a bit
+        y += S(28);
+        float gw = (disp.right - disp.left) / 4, bw = (gw - S(10)) / 4;
+        for (int row = 0; row < 4; ++row) {
+            for (int gI = 0; gI < 4; ++gI)
+                for (int k = 0; k < 4; ++k) {
+                    int bit = 63 - (row * 16 + gI * 4 + k);
+                    D2D1_RECT_F br = D2D1::RectF(disp.left + gI * gw + k * bw, y, disp.left + gI * gw + (k + 1) * bw, y + S(15));
+                    bool on = (v >> bit) & 1;
+                    if (hot(br)) dc->FillRoundedRectangle(D2D1::RoundedRect(br, S(3), S(3)), Brush(dc, p.hover));
+                    DrawText(dc, on ? L"1" : L"0", Font(S(12), on ? Weight::Semibold : Weight::Regular, true), br, on ? Accent() : p.faint, true);
+                    bitHits.push_back({br, bit});
+                }
+            DrawTextRight(dc, std::to_wstring(48 - row * 16), Font(S(9)), D2D1::RectF(disp.right - S(40), y + S(13), disp.right + S(8), y + S(23)), p.faint, true);
+            y += S(17);
+        }
+        // keys
+        float top = y + S(14), gap = S(8);
+        auto pk = progKeys();
+        float rowH = (b.bottom - S(14) - top - 5 * gap) / 6;
+        float cw = (b.right - b.left - S(28) - 5 * gap) / 6;
+        for (int rI = 0; rI < 6; ++rI) {
+            float kx = b.left + S(14);
+            for (auto& k : pk[rI]) {
+                float w = k.wide ? cw * 2 + gap : cw;
+                float ky = top + rI * (rowH + gap);
+                D2D1_RECT_F kr = D2D1::RectF(kx, ky, kx + w, ky + rowH);
+                bool en = keyEnabled(k.id);
+                D2D1_COLOR_F bg, fg;
+                bool dk = g.dark;
+                if (k.kind == 2) { bg = Hex(0xFF9F0A); fg = Hex(0xFFFFFF); }
+                else if (k.kind == 1) { bg = dk ? Hex(0x5C5C5E) : Hex(0xD4D4D8); fg = dk ? Hex(0xFFFFFF) : Hex(0x1D1D1F); }
+                else if (k.kind == 3) { bg = dk ? Hex(0x2C2C2E) : Hex(0xE8E8EC); fg = dk ? Hex(0xF5F5F7) : Hex(0x1D1D1F); }
+                else { bg = dk ? Hex(0x3A3A3C) : Hex(0xF2F2F4); fg = dk ? Hex(0xFFFFFF) : Hex(0x1D1D1F); }
+                if (k.kind == 2 && k.id == pOp && !pShowCur) { bg = Hex(0xFFFFFF); fg = Hex(0xFF9F0A); }   // the pending operator, as on the Mac
+                if (!en) fg.a = 0.28f;
+                else if (pressed == k.id && NowSeconds() - pressedAt < 0.15) { bg.r = std::min(1.0f, bg.r + 0.18f); bg.g = std::min(1.0f, bg.g + 0.18f); bg.b = std::min(1.0f, bg.b + 0.18f); }
+                else if (hot(kr)) { bg.r = std::min(1.0f, bg.r * 1.08f + 0.02f); bg.g = std::min(1.0f, bg.g * 1.08f + 0.02f); bg.b = std::min(1.0f, bg.b * 1.08f + 0.02f); }
+                float rad = (kr.bottom - kr.top) / 2;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(kr, rad, rad), Brush(dc, bg));
+                float fsz = k.kind == 3 ? 14.0f : (k.kind == 2 ? 22.0f : 19.0f);
+                DrawText(dc, k.label, Font(S(fsz), k.kind == 2 ? Weight::Medium : Weight::Regular, true), kr, fg, true);
+                if (en) keyHits.push_back({kr, k.id});
+                kx += w + gap;
+            }
+        }
+    }
+
     CalcApp() {
         key = L"quasaros.calculator";
         toolbarH = 40;
@@ -230,8 +447,8 @@ public:
     std::wstring windowTitle() const override { return T(L"Rechner", L"Calculator"); }
 
     void applySize() {
-        contentW = (sci ? 620.0f : 264.0f) + (showHistory ? 230.0f : 0.0f);
-        contentH = 470 + (conv ? 52.0f : 0.0f);
+        contentW = (prog ? 470.0f : sci ? 620.0f : 264.0f) + (showHistory ? 230.0f : 0.0f);
+        contentH = prog ? 560.0f : 470 + (conv ? 52.0f : 0.0f);
         sidebarW = showHistory ? 230.0f : 0.0f;
     }
     void resizeKeep() {
@@ -254,6 +471,10 @@ public:
         }
         deg = SettingI(L"calcDeg", 1) != 0;
         sci = SettingI(L"calcSci", 0) != 0;
+        prog = SettingI(L"calcProg", 0) != 0;
+        if (prog) sci = false;
+        base = SettingI(L"calcBase", 10);
+        if (base != 8 && base != 16) base = 10;
         conv = SettingI(L"calcConv", 0) != 0;
         convCat = std::clamp(SettingI(L"calcConvCat", 0), 0, units::kCategories - 1);
         convFrom = units::IndexOf(SettingS(L"calcConvFrom", L""));
@@ -464,10 +685,11 @@ public:
         dc->DrawEllipse(D2D1::Ellipse(c, S(7), S(7)), Brush(dc, p.sub), S(1.4f));
         dc->DrawLine(c, D2D1::Point2F(c.x, c.y - S(4)), Brush(dc, p.sub), S(1.4f));
         dc->DrawLine(c, D2D1::Point2F(c.x + S(3), c.y + S(1.5f)), Brush(dc, p.sub), S(1.4f));
-        // Convert mode: two arrows
+        // Convert mode: two arrows (not for the integers of the programmer mode)
         convBtn = D2D1::RectF(histBtn.left - S(36), cy - S(13), histBtn.left - S(6), cy + S(13));
-        if (hot(convBtn) || conv) dc->FillRoundedRectangle(D2D1::RoundedRect(convBtn, S(6), S(6)), Brush(dc, conv ? p.sel : p.hover));
-        {
+        if (prog) convBtn = D2D1::RectF(histBtn.left, cy, histBtn.left, cy);
+        else if (hot(convBtn) || conv) dc->FillRoundedRectangle(D2D1::RoundedRect(convBtn, S(6), S(6)), Brush(dc, conv ? p.sel : p.hover));
+        if (!prog) {
             D2D1_POINT_2F m = D2D1::Point2F((convBtn.left + convBtn.right) / 2, cy);
             auto* br = Brush(dc, p.sub);
             dc->DrawLine(D2D1::Point2F(m.x - S(7), m.y - S(3)), D2D1::Point2F(m.x + S(7), m.y - S(3)), br, S(1.4f));
@@ -475,11 +697,16 @@ public:
             dc->DrawLine(D2D1::Point2F(m.x + S(7), m.y + S(3)), D2D1::Point2F(m.x - S(7), m.y + S(3)), br, S(1.4f));
             dc->DrawLine(D2D1::Point2F(m.x - S(7), m.y + S(3)), D2D1::Point2F(m.x - S(4), m.y + S(6)), br, S(1.4f));
         }
-        float segW = sci ? S(220) : S(150);
+        // narrow (basic): 123 / f(x) / 0x; wide: words
+        bool wide = sci || prog;
+        float segW = sci ? S(330) : prog ? S(270) : S(150);
         float right = convBtn.left - S(6);
         float left = std::max(r.left + (sidebarW > 0 ? S(14) : S(72)), right - segW);
         modeSeg = D2D1::RectF(left, cy - S(12), right, cy + S(12));
-        DrawSegments(dc, modeSeg, {T(L"Standard", L"Basic"), sci ? T(L"Wissenschaftlich", L"Scientific") : T(L"Wiss.", L"Sci.")}, sci ? 1 : 0);
+        DrawSegments(dc, modeSeg, {wide ? std::wstring(T(L"Standard", L"Basic")) : std::wstring(L"123"),
+                                   sci ? std::wstring(T(L"Wissenschaftlich", L"Scientific")) : wide ? std::wstring(T(L"Wiss.", L"Sci.")) : std::wstring(L"f(x)"),
+                                   prog ? std::wstring(T(L"Programmierer", L"Programmer")) : wide ? std::wstring(T(L"Prog.", L"Prog.")) : std::wstring(L"0x")},
+                     prog ? 2 : sci ? 1 : 0);
     }
 
     void drawSidebar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
@@ -503,6 +730,7 @@ public:
     }
 
     void drawBody(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) override {
+        if (prog) { drawProg(dc, b); return; }
         AppPal p = Pal();
         keyHits.clear();
         // display
@@ -610,12 +838,38 @@ public:
 
     void down(float px, float py, int button) override {
         if (PtIn(histBtn, px, py)) { showHistory = !showHistory; resizeKeep(); return; }
-        if (PtIn(convBtn, px, py)) { conv = !conv; fixUnits(); saveConv(); resizeKeep(); return; }
+        if (!prog && PtIn(convBtn, px, py)) { conv = !conv; fixUnits(); saveConv(); resizeKeep(); return; }
         if (conv && PtIn(catRc, px, py)) { catMenu(catRc.left, catRc.bottom + S(4)); return; }
         if (conv && PtIn(fromRc, px, py)) { unitMenu(true, fromRc.left, fromRc.bottom + S(4)); return; }
         if (conv && PtIn(toRc, px, py)) { unitMenu(false, toRc.left, toRc.bottom + S(4)); return; }
-        int seg = SegmentAt(modeSeg, 2, px, py);
-        if (seg >= 0) { if ((seg == 1) != sci) { sci = seg == 1; SetSettingI(L"calcSci", sci ? 1 : 0); resizeKeep(); } return; }
+        int seg = SegmentAt(modeSeg, 3, px, py);
+        if (seg >= 0) {
+            if (seg == 2) { setProg(true); return; }
+            bool wasProg = prog;
+            prog = false;
+            SetSettingI(L"calcProg", 0);
+            if ((seg == 1) != sci || wasProg) { sci = seg == 1; SetSettingI(L"calcSci", sci ? 1 : 0); resizeKeep(); }
+            return;
+        }
+        if (prog) {
+            int bs = SegmentAt(baseSeg, 3, px, py);
+            if (bs >= 0) { setBase(bs == 0 ? 8 : bs == 1 ? 10 : 16); return; }
+            for (auto& h : bitHits)
+                if (PtIn(h.first, px, py)) { pCur = pShown() ^ (1ULL << h.second); pShowCur = true; pEntering = false; pError = false; return; }
+            for (auto& k : keyHits)
+                if (PtIn(k.first, px, py)) { pressProg(k.second); return; }
+            if (PtIn(clearHistBtn, px, py)) { history.clear(); saveHistory(); return; }
+            for (auto& h : histHits)
+                if (PtIn(h.first, px, py) && button == 1) { CopyToClipboard(history[h.second].result); return; }
+            if (button == 1 && py < body().top + S(100)) {
+                std::vector<MenuItem> m;
+                MenuItem cp; cp.text = T(L"Ergebnis kopieren", L"Copy Result");
+                cp.action = [this] { CopyToClipboard(InBase(pShown(), base, false)); };
+                m.push_back(cp);
+                popup(m, px, py);
+            }
+            return;
+        }
         if (PtIn(clearHistBtn, px, py)) { history.clear(); saveHistory(); return; }
         for (auto& h : histHits)
             if (PtIn(h.first, px, py)) {
@@ -646,6 +900,26 @@ public:
 
     bool keyDown(UINT vk) override {
         bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0;
+        if (ctrl && vk == '3') { setProg(true); return true; }
+        if (prog) {
+            if (ctrl && vk == '1') { prog = false; sci = false; SetSettingI(L"calcProg", 0); SetSettingI(L"calcSci", 0); resizeKeep(); return true; }
+            if (ctrl && vk == '2') { prog = false; sci = true; SetSettingI(L"calcProg", 0); SetSettingI(L"calcSci", 1); resizeKeep(); return true; }
+            if (ctrl && vk == 'C') { if (!pError) CopyToClipboard(InBase(pShown(), base, false)); return true; }
+            if (ctrl && vk == 'V') {
+                if (OpenClipboard(nullptr)) {
+                    std::wstring s;
+                    if (HANDLE hd = GetClipboardData(CF_UNICODETEXT)) if (auto* pp = (const wchar_t*)GlobalLock(hd)) { s = pp; GlobalUnlock(hd); }
+                    CloseClipboard();
+                    if (s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'X')) s.erase(0, 2);
+                    for (wchar_t c : s) { wchar_t u = (wchar_t)towupper(c); if ((u >= L'0' && u <= L'9') || (u >= L'A' && u <= L'F')) pressProg(std::wstring(1, u)); }
+                }
+                return true;
+            }
+            if (vk == VK_RETURN) { pressProg(L"="); return true; }
+            if (vk == VK_BACK) { pressProg(L"back"); return true; }
+            if (vk == VK_ESCAPE || vk == VK_DELETE) { pressProg(L"ac"); return true; }
+            return false;
+        }
         if (ctrl && vk == 'C') { double v; if (Eval(closed(), deg, v)) CopyToClipboard(Format(v)); return true; }
         if (ctrl && vk == 'V') {
             if (OpenClipboard(nullptr)) {
@@ -669,6 +943,22 @@ public:
         return false;
     }
     void chr(wchar_t c) override {
+        if (prog) {
+            wchar_t u = (wchar_t)towupper(c);
+            if ((u >= L'0' && u <= L'9') || (u >= L'A' && u <= L'F')) pressProg(std::wstring(1, u));
+            else if (c == L'+' || c == L'-' || c == L'*' || c == L'/') pressProg(std::wstring(1, c));
+            else if (c == L'\u00D7') pressProg(L"*");
+            else if (c == L'\u00F7' || c == L':') pressProg(L"/");
+            else if (c == L'%') pressProg(L"mod");
+            else if (c == L'&') pressProg(L"and");
+            else if (c == L'|') pressProg(L"or");
+            else if (c == L'^') pressProg(L"xor");
+            else if (c == L'~') pressProg(L"not");
+            else if (c == L'<') pressProg(L"shl");
+            else if (c == L'>') pressProg(L"shr");
+            else if (c == L'=') pressProg(L"=");
+            return;
+        }
         if (iswdigit(c)) press(std::wstring(1, c));
         else if (c == L',' || c == L'.') press(L".");
         else if (c == L'+' || c == L'-' || c == L'*' || c == L'/' || c == L'^' || c == L'(' || c == L')' || c == L'%' || c == L'!') press(std::wstring(1, c));
@@ -697,6 +987,7 @@ void Open(const std::wstring& arg) {
     if (!g_app) g_app = new CalcApp();
     g_app->openApp();
     if (!arg.empty()) {   // Spotlight: an expression to continue with
+        if (g_app->prog) g_app->setProg(false);   // the expression is a decimal one
         g_app->ex.clear();
         for (wchar_t c : arg) g_app->chr(c);
         g_app->invalidate();
@@ -715,8 +1006,47 @@ void TestCmd(const std::wstring& cmd) {
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
     g_app->openApp();
-    if (op == L"type") { for (wchar_t c : rest) { if (c == L'=') g_app->press(L"="); else g_app->chr(c); } }
+    if (op == L"type") { for (wchar_t c : rest) { if (c == L'=' && !g_app->prog) g_app->press(L"="); else g_app->chr(c); } }
     else if (op == L"press") g_app->press(rest);
+    else if (op == L"prog") { g_app->setProg(rest != L"off"); }
+    else if (op == L"base") { g_app->setBase(_wtoi(rest.c_str())); }
+    else if (op == L"progtest") {   // the programmer mode: key sequences and the expected value
+        bool was = g_app->prog;
+        int wasBase = g_app->base;
+        g_app->prog = true;
+        struct Case { int base; std::vector<std::wstring> keys; uint64_t want; bool error; };
+        std::vector<Case> cases = {
+            {10, {L"1", L"2", L"+", L"3", L"0", L"="}, 42, false},
+            {16, {L"F", L"F", L"and", L"0", L"F", L"="}, 0xF, false},
+            {10, {L"1", L"shl", L"4", L"="}, 16, false},
+            {10, {L"7", L"neg"}, (uint64_t)-7LL, false},
+            {10, {L"0", L"not"}, ~0ULL, false},
+            {10, {L"1", L"0", L"0", L"/", L"0", L"="}, 0, true},
+            {16, {L"8", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"0", L"rol"}, 1, false},
+            {10, {L"2", L"0", L"/", L"6", L"="}, 3, false},
+            {10, {L"7", L"neg", L"/", L"2", L"="}, (uint64_t)-3LL, false},
+            {8, {L"1", L"7", L"+", L"1", L"="}, 16, false},
+            {8, {L"9", L"1"}, 1, false},
+            {10, {L"2", L"+", L"3", L"*", L"4", L"="}, 20, false},   // immediate: (2+3)*4
+            {16, {L"1", L"FF"}, 0x1FF, false},
+            {10, {L"5", L"xor", L"3", L"="}, 6, false},
+            {10, {L"1", L"7", L"mod", L"5", L"="}, 2, false},
+            {10, {L"6", L"+", L"*", L"2", L"="}, 12, false},          // a second operator replaces the first
+        };
+        int fails = 0;
+        for (auto& c : cases) {
+            g_app->pressProg(L"ac");
+            g_app->base = c.base;
+            for (auto& k : c.keys) g_app->pressProg(k);
+            bool ok = c.error ? g_app->pError : (!g_app->pError && g_app->pShown() == c.want);
+            if (!ok) { ++fails; Log(L"calc progtest FAIL: base %d, %zu keys, got %s", c.base, c.keys.size(), CalcApp::Tagged(g_app->pShown(), 16).c_str()); }
+        }
+        std::wstring neg = CalcApp::InBase((uint64_t)-1234567LL, 10, true), hex = CalcApp::InBase(0xDEADBEEFULL, 16, true);
+        Log(L"calc progtest: %d of %zu failed; -1234567 = %s, 0xDEADBEEF = %s", fails, cases.size(), neg.c_str(), hex.c_str());
+        g_app->pressProg(L"ac");
+        g_app->prog = was;
+        g_app->base = wasBase;
+    }
     else if (op == L"clicktest") {   // the convert button through the real hit test, then a click
         bool before = g_app->conv;
         int ht = HitAndClick(g_app, g_app->convBtn, true);
