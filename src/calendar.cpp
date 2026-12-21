@@ -1142,6 +1142,31 @@ public:
         e = std::max(createA, createB);
         if (e - s < 900) e = s + 900;
     }
+    // Ctrl+Z: the last change to an event taken back (one step, like the Mac's Undo after a slip)
+    Ev undoEv;
+    bool undoValid = false, undoWasNew = false;
+    void remember(const Ev& e, bool isNew = false) { undoEv = e; undoValid = true; undoWasNew = isNew; }
+    bool undo() {
+        if (!undoValid) return false;
+        undoValid = false;
+        Ev* e = FindEv(undoEv.id);
+        if (!e) return false;
+        double now = store::Now();
+        if (undoWasNew) {
+            e->deleted = e->modified = now;   // a new or duplicated event goes again
+            selKey.clear();
+        } else {
+            *e = undoEv;                      // the event as it was, deleted or not
+            e->modified = std::max(now, undoEv.modified + 1);
+            selKey = e->deleted ? std::wstring() : e->id + L"@" + std::to_wstring((long long)e->start);
+            if (!e->deleted) { selDay = DayStart(e->start); shownDay = selDay; }
+        }
+        Save();
+        g_alerted.clear();
+        if (editing && editId == undoEv.id) editing = false;
+        invalidate();
+        return true;
+    }
     void duplicateSelected() {   // Ctrl+D: a copy at the same time, selected (then drag it where it belongs)
         if (selKey.empty()) return;
         Ev* e = FindEv(selKey.substr(0, selKey.find(L'@')));
@@ -1151,6 +1176,7 @@ public:
         n.id = store::NewId();
         n.modified = store::Now();
         g_events.push_back(n);
+        remember(n, true);
         Save();
         selKey = n.id + L"@" + std::to_wstring((long long)n.start);
         invalidate();
@@ -1202,6 +1228,7 @@ public:
         if (!apply || !e || (dragNew == e->start && dragNew + dragDur == e->end)) { invalidate(); return; }
         double newEnd = dragNew + dragDur;
         if (e->allDay) newEnd = AddDays(dragNew, (int)std::lround((e->end - e->start) / 86400.0));   // whole days, also across a clock change
+        remember(*e);
         e->start = dragNew;
         e->end = newEnd;
         e->modified = store::Now();
@@ -1341,6 +1368,8 @@ public:
         double s = fAllDay ? Mk(y, m, d) : Mk(y, m, d, h1, m1), e = fAllDay ? Mk(y, m, d + 1) : Mk(y, m, d, h2, m2);
         if (!fAllDay && e <= s) e = AddDays(e, 1);   // ends after midnight
         Ev* ev = FindEv(editId);
+        bool isNew = !ev;
+        if (ev) remember(*ev);
         if (!ev) {
             Ev n;
             n.id = store::NewId();
@@ -1352,6 +1381,7 @@ public:
         ev->location = fLoc.text; ev->notes = fNotes.text; ev->allDay = fAllDay; ev->start = s; ev->end = e;
         ev->cal = fCal.empty() ? L"default" : fCal; ev->alert = fAlert; ev->rrule = fRepeat;
         ev->modified = store::Now();
+        if (isNew) remember(*ev, true);
         Save();
         g_alerted.clear();
         editing = false;
@@ -1681,11 +1711,11 @@ public:
             if (!o.readOnly) {
                 MenuItem dup; dup.text = T(L"Duplizieren", L"Duplicate");
                 std::wstring id = o.eventId;
-                dup.action = [this, id] { if (Ev* e = FindEv(id)) { Ev n = *e; n.id = store::NewId(); n.modified = store::Now(); g_events.push_back(n); Save(); invalidate(); } };
+                dup.action = [this, id] { if (Ev* e = FindEv(id)) { Ev n = *e; n.id = store::NewId(); n.modified = store::Now(); g_events.push_back(n); remember(n, true); Save(); invalidate(); } };
                 m.push_back(dup);
                 m.push_back(MenuItem::Sep());
                 MenuItem del; del.text = T(L"Löschen", L"Delete");
-                del.action = [this, id] { if (Ev* e = FindEv(id)) { e->deleted = e->modified = store::Now(); Save(); editing = false; invalidate(); } };
+                del.action = [this, id] { if (Ev* e = FindEv(id)) { remember(*e); e->deleted = e->modified = store::Now(); Save(); editing = false; invalidate(); } };
                 m.push_back(del);
             }
             break;
@@ -1701,7 +1731,7 @@ public:
         if (PtIn(eSave, px, py)) { saveEdit(); return; }
         if (PtIn(eCancel, px, py)) { editing = false; focus(nullptr); return; }
         if (PtIn(eDelete, px, py)) {
-            if (Ev* e = FindEv(editId)) { e->deleted = e->modified = store::Now(); Save(); }
+            if (Ev* e = FindEv(editId)) { remember(*e); e->deleted = e->modified = store::Now(); Save(); }
             editing = false;
             focus(nullptr);
             return;
@@ -1787,6 +1817,7 @@ public:
             }
             return false;
         }
+        if (ctrl && vk == 'Z') { undo(); return true; }
         if (ctrl && vk == 'N') { startNew(selDay, 9); return true; }
         if (ctrl && vk == 'D') { duplicateSelected(); return true; }
         if (ctrl && vk == 'T') { shownDay = selDay = DayStart(store::Now()); return true; }
@@ -1795,7 +1826,7 @@ public:
         if (vk == VK_RIGHT) { step(1); return true; }
         if ((vk == VK_DELETE || vk == VK_BACK) && !selKey.empty()) {
             std::wstring id = selKey.substr(0, selKey.find(L'@'));
-            if (Ev* e = FindEv(id)) { e->deleted = e->modified = store::Now(); Save(); selKey.clear(); }
+            if (Ev* e = FindEv(id)) { remember(*e); e->deleted = e->modified = store::Now(); Save(); selKey.clear(); }
             return true;
         }
         return false;
@@ -1875,6 +1906,32 @@ void TestCmd(const std::wstring& cmd) {
                 return;
             }
         }
+        return;
+    }
+    if (op == L"undotest") {   // delete, move and duplicate the first own event on screen, each taken back with Ctrl+Z
+        g_app->openApp();
+        Ev* e = nullptr;
+        for (auto& h : g_app->occHits) if ((e = g_app->draggable(h.key))) { g_app->selKey = h.key; break; }
+        if (!e) { Log(L"calendar undotest: nothing on screen"); return; }
+        std::wstring id = e->id, title = e->title;
+        double start = e->start;
+        int fails = 0;
+        auto count = [&] { int n = 0; for (auto& x : g_events) if (!x.deleted && x.title == title) ++n; return n; };
+        int n0 = count();
+        g_app->keyDown(VK_DELETE);
+        if (count() != n0 - 1) ++fails;
+        g_app->undo();   // what Ctrl+Z calls
+        if (count() != n0 || !FindEv(id) || FindEv(id)->deleted || FindEv(id)->start != start) ++fails;
+        if (Ev* x = FindEv(id)) { g_app->remember(*x); x->start += 3600; x->end += 3600; Save(); }
+        g_app->undo();
+        if (!FindEv(id) || FindEv(id)->start != start) ++fails;
+        g_app->selKey = id + L"@" + std::to_wstring((long long)start);
+        g_app->duplicateSelected();
+        if (count() != n0 + 1) ++fails;
+        g_app->undo();
+        if (count() != n0) ++fails;
+        if (g_app->undo()) ++fails;   // one step only
+        Log(L"calendar undotest: %d of 6 failed (%d events titled like it)", fails, count());
         return;
     }
     if (op == L"duptest") {   // select the first event on screen, Ctrl+D, count events with its title
