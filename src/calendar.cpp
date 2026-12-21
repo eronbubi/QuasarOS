@@ -684,7 +684,7 @@ void Tick() {
 class CalendarApp : public AppWindow {
 public:
     int view = 2;                 // 0 day, 1 week, 2 month
-    double cursor = 0;            // the shown day (local midnight)
+    double shownDay = 0;            // the shown day (local midnight)
     double selDay = 0;
     std::wstring selKey;          // selected occurrence
     float weekScroll = -1;
@@ -714,21 +714,21 @@ public:
         key = L"quasaros.calendar";
         contentW = 1000; contentH = 660; sidebarW = 220;
         for (TextEdit* t : {&fTitle, &fLoc, &fDate, &fStart, &fEnd, &fNotes, &sUrl, &sName}) t->multiline = false;
-        cursor = DayStart(store::Now());
-        selDay = cursor;
+        shownDay = DayStart(store::Now());
+        selDay = shownDay;
     }
     std::wstring windowTitle() const override { return T(L"Kalender", L"Calendar"); }
 
     void opened() override { Load(); for (auto& c : g_cals) if (!c.url.empty() && !c.deleted && store::Now() - c.fetched > 10 * 60) Fetch(c.id); }
     void closed() override { editing = false; subscribing = false; }
 
-    double rangeStart() const { return view == 0 ? cursor : view == 1 ? WeekStart(cursor) : WeekStart(MonthStart(cursor)); }
-    double rangeEnd() const { return view == 0 ? AddDays(cursor, 1) : view == 1 ? AddDays(WeekStart(cursor), 7) : AddDays(WeekStart(MonthStart(cursor)), 42); }
+    double rangeStart() const { return view == 0 ? shownDay : view == 1 ? WeekStart(shownDay) : WeekStart(MonthStart(shownDay)); }
+    double rangeEnd() const { return view == 0 ? AddDays(shownDay, 1) : view == 1 ? AddDays(WeekStart(shownDay), 7) : AddDays(WeekStart(MonthStart(shownDay)), 42); }
 
     void step(int dir) {
-        if (view == 0) cursor = AddDays(cursor, dir);
-        else if (view == 1) cursor = AddDays(cursor, 7 * dir);
-        else { SYSTEMTIME s = Lt(cursor); cursor = Mk(s.wYear, s.wMonth + dir, 1); }
+        if (view == 0) shownDay = AddDays(shownDay, dir);
+        else if (view == 1) shownDay = AddDays(shownDay, 7 * dir);
+        else { SYSTEMTIME s = Lt(shownDay); shownDay = Mk(s.wYear, s.wMonth + dir, 1); }
     }
 
     bool toolbarControl(float px, float py) const override {
@@ -740,7 +740,7 @@ public:
         AppPal p = Pal();
         miniHits.clear();
         calHits.clear();
-        double ms = MonthStart(cursor);
+        double ms = MonthStart(shownDay);
         DrawText(dc, MonthYear(ms), Font(S(12.5f), Weight::Semibold), D2D1::RectF(r.left + S(16), r.top + S(2), r.right, r.top + S(20)), p.text, true);
         float cw = (r.right - r.left - S(24)) / 7, ch = S(22), y0 = r.top + S(26);
         for (int i = 0; i < 7; ++i)
@@ -805,9 +805,9 @@ public:
         AppPal p = Pal();
         float cy = (r.top + r.bottom) / 2;
         std::wstring title;
-        if (view == 2) title = MonthYear(cursor);
-        else if (view == 1) title = MonthYear(WeekStart(cursor));
-        else title = store::LongDate(cursor, false);
+        if (view == 2) title = MonthYear(shownDay);
+        else if (view == 1) title = MonthYear(WeekStart(shownDay));
+        else title = store::LongDate(shownDay, false);
         DrawText(dc, title, Font(S(17), Weight::Bold), D2D1::RectF(r.left + S(18), r.top, r.left + S(360), r.bottom), p.text, true);
         addBtn = D2D1::RectF(r.right - S(44), cy - S(14), r.right - S(14), cy + S(14));
         if (hot(addBtn)) dc->FillRoundedRectangle(D2D1::RoundedRect(addBtn, S(6), S(6)), Brush(dc, p.hover));
@@ -858,7 +858,7 @@ public:
         focus(nullptr);
         if (ParseQuick(text, t, s, e, ad)) {
             AddEvent(t, s, e, ad);
-            cursor = selDay = DayStart(s);
+            shownDay = selDay = DayStart(s);
             weekScroll = -1;
         } else if (text.find_first_not_of(L" \t") != std::wstring::npos) {
             startNew(selDay, (int)Lt(store::Now()).wHour + 1 > 23 ? 9 : (int)Lt(store::Now()).wHour + 1);
@@ -878,8 +878,8 @@ public:
 
     void drawMonth(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) {
         AppPal p = Pal();
-        double d0 = WeekStart(MonthStart(cursor));
-        SYSTEMTIME cm = Lt(cursor);
+        double d0 = WeekStart(MonthStart(shownDay));
+        SYSTEMTIME cm = Lt(shownDay);
         float hh = S(26);
         float cw = (b.right - b.left) / 7, ch = (b.bottom - b.top - hh) / 6;
         for (int i = 0; i < 7; ++i)
@@ -938,7 +938,7 @@ public:
 
     void drawWeek(ID2D1DeviceContext* dc, const D2D1_RECT_F& b, int days) {
         AppPal p = Pal();
-        double d0 = days == 1 ? cursor : WeekStart(cursor);
+        double d0 = days == 1 ? shownDay : WeekStart(shownDay);
         float gutter = S(52), headH = S(44);
         float cw = (b.right - b.left - gutter) / days;
         auto occ = Between(d0, AddDays(d0, days));
@@ -1078,8 +1078,18 @@ public:
     std::wstring dragKey, dragId;
     double dragGrab = 0, dragDur = 0, dragNew = 0, dragOrig = 0;   // grab: seconds from the event's start to the pointer
     float dragX = 0, dragY = 0;
-    bool dragMoving = false;
-    Ev* draggable(const std::wstring& key) {
+    bool dragMoving = false, dragResize = false;   // resize: the bottom edge sets the end
+    bool onBottomEdge(const D2D1_RECT_F& r, float px, float py) const {
+        return view != 2 && PtIn(r, px, py) && py > r.bottom - S(6) && r.bottom - r.top > S(24);
+    }
+    HCURSOR cursor() const override {
+        if (!dragKey.empty() && dragResize) return LoadCursorW(nullptr, IDC_SIZENS);
+        if (dragKey.empty())
+            for (auto& h : occHits)
+                if (onBottomEdge(h.r, mx, my) && draggable(h.key)) return LoadCursorW(nullptr, IDC_SIZENS);
+        return AppWindow::cursor();
+    }
+    Ev* draggable(const std::wstring& key) const {
         Ev* e = FindEv(key.substr(0, key.find(L'@')));
         if (!e || e->deleted || e->allDay || !e->rrule.empty() || e->end <= e->start) return nullptr;
         if (Cal* c = FindCal(e->cal); c && !c->url.empty()) return nullptr;   // subscribed calendars are read-only
@@ -1110,7 +1120,7 @@ public:
         dragMoving = false;
         if (!moved) { if (apply) openOcc(key); return; }
         Ev* e = FindEv(id);
-        if (!apply || !e || dragNew == e->start) { invalidate(); return; }
+        if (!apply || !e || (dragNew == e->start && dragNew + dragDur == e->end)) { invalidate(); return; }
         e->start = dragNew;
         e->end = dragNew + dragDur;
         e->modified = store::Now();
@@ -1125,7 +1135,12 @@ public:
         if (!dragMoving && std::hypot(px - dragX, py - dragY) < S(4)) return;
         dragMoving = true;
         double t;
-        if (pointerTime(px, py, t)) {
+        if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
+            double d = DayStart(dragNew);
+            double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
+            double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, d + 86400);
+            dragDur = end - dragNew;
+        } else if (pointerTime(px, py, t)) {
             double ns = Snap15(t - dragGrab);
             double d = DayStart(ns);
             dragNew = std::clamp(ns, d, d + 86400 - std::min(dragDur, 86400.0 - 900));   // stays on its day
@@ -1449,13 +1464,13 @@ public:
         if (!renaming.empty()) { finishRename(true); }
         int v = SegmentAt(viewSeg, 3, px, py);
         if (v >= 0) { view = v; weekScroll = -1; return; }
-        if (PtIn(todayBtn, px, py)) { cursor = selDay = DayStart(store::Now()); weekScroll = -1; return; }
+        if (PtIn(todayBtn, px, py)) { shownDay = selDay = DayStart(store::Now()); weekScroll = -1; return; }
         if (PtIn(prevBtn, px, py)) { step(-1); return; }
         if (PtIn(nextBtn, px, py)) { step(1); return; }
         if (PtIn(addBtn, px, py)) { editing = false; quick = true; fQuick.set(L""); focus(&fQuick); invalidate(); return; }
         if (PtIn(subBtn, px, py)) { subscribing = true; editing = false; sUrl.set(L""); sName.set(L""); focus(&sUrl); return; }
         if (PtIn(newCalBtn, px, py)) { newCalendar(); return; }
-        for (auto& h : miniHits) if (PtIn(h.r, px, py)) { selDay = h.day; cursor = h.day; return; }
+        for (auto& h : miniHits) if (PtIn(h.r, px, py)) { selDay = h.day; shownDay = h.day; return; }
         for (auto& c : calHits)
             if (PtIn(c.first, px, py)) {
                 if (button == 1) { calMenu(c.second, px, py); return; }
@@ -1481,6 +1496,7 @@ public:
                         dragX = px;
                         dragY = py;
                         dragMoving = false;
+                        dragResize = onBottomEdge(h.r, px, py);
                         if (!g.headless) SetCapture(hwnd);
                         return;
                     }
@@ -1500,7 +1516,7 @@ public:
                     else if (view == 2) hour = 9;
                     startNew(h.day, hour);
                 }
-                if (view == 2 && clicks < 2 && button == 0 && (Lt(h.day).wMonth != Lt(cursor).wMonth)) cursor = h.day;
+                if (view == 2 && clicks < 2 && button == 0 && (Lt(h.day).wMonth != Lt(shownDay).wMonth)) shownDay = h.day;
                 return;
             }
     }
@@ -1623,7 +1639,7 @@ public:
             return false;
         }
         if (ctrl && vk == 'N') { startNew(selDay, 9); return true; }
-        if (ctrl && vk == 'T') { cursor = selDay = DayStart(store::Now()); return true; }
+        if (ctrl && vk == 'T') { shownDay = selDay = DayStart(store::Now()); return true; }
         if (ctrl && (vk == '1' || vk == '2' || vk == '3')) { view = (int)(vk - '1'); weekScroll = -1; return true; }
         if (vk == VK_LEFT) { step(-1); return true; }
         if (vk == VK_RIGHT) { step(1); return true; }
@@ -1643,12 +1659,12 @@ void Open(const std::wstring& arg) {
     g_app->openApp();
     if (arg.size() == 10 && arg[4] == L'-') {
         int y = _wtoi(arg.substr(0, 4).c_str()), m = _wtoi(arg.substr(5, 2).c_str()), d = _wtoi(arg.substr(8, 2).c_str());
-        g_app->cursor = g_app->selDay = Mk(y, m, d);
+        g_app->shownDay = g_app->selDay = Mk(y, m, d);
         if (g_app->view == 2) g_app->view = 0;
         g_app->weekScroll = -1;
     } else if (!arg.empty()) {
         Load();
-        if (Ev* e = FindEv(arg)) { g_app->cursor = g_app->selDay = DayStart(e->start); }
+        if (Ev* e = FindEv(arg)) { g_app->shownDay = g_app->selDay = DayStart(e->start); }
     }
     g_app->invalidate();
 }
@@ -1664,6 +1680,23 @@ void TestCmd(const std::wstring& cmd) {
     std::wstring rest;
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"resizetest") {   // drag the first own event's bottom edge 1.5 hours down
+        g_app->openApp();
+        for (auto& h : g_app->occHits) {
+            Ev* e = g_app->draggable(h.key);
+            if (!e) continue;
+            float cx = (h.r.left + h.r.right) / 2, cy = h.r.bottom - S(2);
+            std::wstring id = e->id;
+            double before = e->end;
+            g_app->down(cx, cy, 0);
+            g_app->move(cx, cy + 1.5f * g_app->gridHour);
+            g_app->up(cx, cy + 1.5f * g_app->gridHour, 0);
+            Ev* after = FindEv(id);
+            Log(L"calendar resizetest: end %s -> %s", store::TimeText(before).c_str(), after ? store::TimeText(after->end).c_str() : L"?");
+            return;
+        }
+        return;
+    }
     if (op == L"dragtest") {   // drag the first own event one column right and 2 hours down; logs before and after
         g_app->openApp();
         for (auto& h : g_app->occHits) {
