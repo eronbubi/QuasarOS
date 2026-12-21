@@ -1381,14 +1381,16 @@ void IslandStartTimer(int seconds, const std::wstring& label, bool quiet) {
 }
 void IslandPauseTimer(bool pause) {
     if (!st.timerOn || pause == st.timerPaused) return;
+    if (pause && st.timerEnd - NowSeconds() <= 0.05) return;   // already over: tick() ends it
     if (pause) { st.timerLeft = st.timerEnd - NowSeconds(); st.timerPaused = true; }
     else { st.timerEnd = NowSeconds() + st.timerLeft; st.timerPaused = false; }
     if (g_island) g_island->refresh();
 }
 void IslandStopTimer() { st.timerOn = false; if (g_island) g_island->refresh(); }
 bool IslandTimerActive() { return st.timerOn; }
-bool IslandTimerNow(bool& paused, double& end, double& left, int& total) {
+bool IslandTimerNow(bool& paused, double& end, double& left, int& total, bool& quiet) {
     if (!st.timerOn) return false;
+    quiet = st.timerQuiet;
     paused = st.timerPaused;
     end = st.timerEnd;
     left = st.timerPaused ? st.timerLeft : st.timerEnd - NowSeconds();

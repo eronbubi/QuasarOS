@@ -32,6 +32,7 @@ struct Weather {
     std::vector<double> dayMax, dayMin; std::vector<int> dayCode; std::vector<std::wstring> dayLabel;  // next days
 };
 const Weather& WeatherNow();                 // also starts a fetch when it is older than 30 minutes
+const Weather& WeatherPeek();                // the same without starting a fetch
 bool CityEditing();
 void StartCityEdit();
 void DrawCityEdit(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p);

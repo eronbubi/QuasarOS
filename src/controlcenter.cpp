@@ -618,7 +618,10 @@ public:
             handled = true;
             int v = media::Version();
             if (v != mediaVersion) { mediaVersion = v; invalidate(); }
-            if (clock::TimerRunning() && std::find(items.begin(), items.end(), (int)mTimer) != items.end()) invalidate();   // the time left on the Timer tile
+            static bool timerWas = false;   // the Timer tile: the time left, and its end or cancel elsewhere
+            bool timerNow = clock::TimerActive();
+            if ((clock::TimerRunning() || timerNow != timerWas) && std::find(items.begin(), items.end(), (int)mTimer) != items.end()) invalidate();
+            timerWas = timerNow;
             static int lastBright = -3;
             if (g_bright != lastBright) {
                 bool relayout = (lastBright == -1 && g_bright == -2);

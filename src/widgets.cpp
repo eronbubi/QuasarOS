@@ -1218,6 +1218,7 @@ void Ring(ID2D1DeviceContext* dc, float cx, float cy, float rad, float frac, D2D
 }
 void Refresh() { macdesk::Refresh(); }
 const Weather& WeatherNow() { FetchWeather(false); return g_weather; }
+const Weather& WeatherPeek() { return g_weather; }
 bool CityEditing() { return g_cityEdit; }
 void StartCityEdit() { g_cityEdit = true; g_cityField.text = SettingS(L"weatherCity", L""); }
 std::wstring WeatherText(int code) { return q::WeatherText(code); }

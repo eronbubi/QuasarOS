@@ -325,6 +325,7 @@ public:
     }
 
     void search() {
+        weatherWaiting = false;
         if (ai.active()) ai.cancel();
         results.clear();
         sel = 0;
@@ -477,8 +478,13 @@ public:
                 while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
                 while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
                 if (lq == L"wetter" || lq == L"weather" || lq == ToLower(T(L"Wetter", L"Weather"))) {
-                    const wk::Weather& w = wk::WeatherNow();
-                    weatherWaiting = !w.ok && w.busy;   // the caret timer searches again once it is there
+                    // a failed attempt (offline, unknown place) is not retried for a minute
+                    static double lastTry = 0;
+                    const wk::Weather& peek = wk::WeatherPeek();
+                    bool failedLately = !peek.ok && !peek.busy && NowSeconds() - lastTry < 60;
+                    if (!failedLately && !peek.ok && !peek.busy) lastTry = NowSeconds();
+                    const wk::Weather& w = failedLately ? peek : wk::WeatherNow();
+                    weatherWaiting = !w.ok && w.busy;   // the caret timer searches again once the attempt is over
                     if (weatherWaiting) {
                         Result r;
                         r.section = T(L"Wetter", L"Weather");
@@ -491,9 +497,7 @@ public:
                     if (w.ok) {
                         Result r;
                         r.section = T(L"Wetter", L"Weather");
-                        wchar_t t[64];
-                        swprintf_s(t, L"%s: %d\u00B0, ", w.city.c_str(), (int)std::lround(w.temp));
-                        r.title = t + wk::WeatherText(w.code);
+                        r.title = w.city + L": " + std::to_wstring((int)std::lround(w.temp)) + L"\u00B0, " + wk::WeatherText(w.code);
                         wchar_t hl[64];   // as the weather widget writes it
                         swprintf_s(hl, g.lang == Lang::en ? L"H:%d\u00B0  L:%d\u00B0" : L"H:%d\u00B0  T:%d\u00B0", (int)std::lround(w.hi), (int)std::lround(w.lo));
                         r.subtitle = hl;
@@ -892,7 +896,7 @@ public:
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
         if (msg == WM_TIMER && wp == 1) {
-            if (weatherWaiting && !wk::WeatherNow().busy) { weatherWaiting = false; search(); }
+            if (weatherWaiting && !wk::WeatherPeek().busy) { weatherWaiting = false; search(); }
             field.caretOn = !field.caretOn;
             invalidate();
             handled = true;

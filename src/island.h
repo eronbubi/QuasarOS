@@ -61,7 +61,8 @@ void IslandPauseTimer(bool pause);
 void IslandStopTimer();
 bool IslandTimerActive();
 // The island's timer now: false when none runs. end: when it rings (running), left: seconds (paused).
-bool IslandTimerNow(bool& paused, double& end, double& left, int& total);
+// quiet: started by the Clock app (which rings it), not by the assistant
+bool IslandTimerNow(bool& paused, double& end, double& left, int& total, bool& quiet);
 void IslandStartStopwatch(const std::wstring& label = L"", double already = 0);   // already: seconds counted before
 void IslandPauseStopwatch(bool pause);
 void IslandStopStopwatch();

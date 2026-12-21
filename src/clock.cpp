@@ -769,26 +769,30 @@ static SYSTEMTIME FromMinuteIndex(int64_t idx) {
 }
 
 void Tick() {
-    // the timer in the island: its pause and stop buttons count, and a timer started there
-    // (by the assistant) shows here too
+    // the timer in the island: its pause and stop buttons count, and a timer started there by the
+    // assistant shows here too ("adopted": the island rings that one, the app rings its own quiet one).
+    // The island's state is read even while its settings are off, so switching them never loses a timer.
     {
-        bool paused = false;
+        bool paused = false, quiet = false;
         double end = 0, left = 0;
         int total = 0;
-        bool on = IslandTimerOn() && IslandTimerNow(paused, end, left, total);
-        if (on && !g_tIsland && !g_tRun && g_tLeft <= 0) { g_tIsland = g_tAdopted = true; g_tTotal = total; }
+        bool on = IslandTimerNow(paused, end, left, total, quiet);
+        double now = NowSeconds();
+        if (on && g_tIsland && !quiet && !g_tAdopted) { g_tAdopted = true; g_tTotal = total; }   // the assistant replaced ours
+        if (on && !g_tIsland && !g_tRun && g_tLeft <= 0 && IslandTimerOn()) { g_tIsland = true; g_tAdopted = !quiet; g_tTotal = total; }
         if (g_tIsland) {
             if (on) {
                 if (paused) { g_tRun = false; g_tLeft = left; }
                 else { g_tRun = true; g_tEnd = end; }
-            } else if (g_tRun && g_tEnd - NowSeconds() > 1.0) {   // stopped in the island
+            } else if (g_tAdopted) {   // over or stopped in the island; the island rang it if it was over
                 g_tRun = false;
                 g_tLeft = 0;
                 g_tIsland = g_tAdopted = false;
-            } else if (!g_tRun) {
+            } else if (!g_tRun || g_tEnd - now > 1.0) {   // stopped in the island (running or paused)
+                g_tRun = false;
                 g_tLeft = 0;
-                g_tIsland = g_tAdopted = false;
-            }
+                g_tIsland = false;
+            }   // else: ours and over, rung below
             if (g_app && g_app->isOpen()) g_app->invalidate();
         }
     }
@@ -807,12 +811,13 @@ void Tick() {
         if (g_app && g_app->isOpen()) g_app->invalidate();
     }
     if (g_tRun && NowSeconds() >= g_tEnd) {
-        bool adopted = g_tAdopted;
-        if (g_tIsland) IslandStopTimer();
+        // an adopted timer is rung by the island itself, unless the island was switched off meanwhile
+        bool ring = !g_tAdopted || !IslandTimerOn();
+        if (g_tIsland && ring) IslandStopTimer();
         g_tIsland = g_tAdopted = false;
         g_tRun = false;
         g_tLeft = 0;
-        if (!adopted) Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
+        if (ring) Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
         if (g_app && g_app->isOpen()) g_app->invalidate();
     }
     // alarms: every local minute since the last tick is checked once. A repeated hour (the clock
