@@ -312,6 +312,7 @@ public:
     // ---- Quasar Intelligence: the answer streams into the panel ----
     void askQuasar() {
         if (!AiEnabled() || AiTrim(field.text).empty()) return;
+        weatherWaiting = false;   // the answer must not be cancelled by a weather rerun
         results.clear();
         sel = 0;
         ai.start(field.text, [this] {
@@ -479,7 +480,7 @@ public:
                 while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
                 if (lq == L"wetter" || lq == L"weather" || lq == ToLower(T(L"Wetter", L"Weather"))) {
                     // a failed attempt (offline, unknown place) is not retried for a minute
-                    static double lastTry = 0;
+                    static double lastTry = -1e9;   // NowSeconds() counts from boot
                     const wk::Weather& peek = wk::WeatherPeek();
                     bool failedLately = !peek.ok && !peek.busy && NowSeconds() - lastTry < 60;
                     if (!failedLately && !peek.ok && !peek.busy) lastTry = NowSeconds();
@@ -896,7 +897,7 @@ public:
     }
     LRESULT onOtherMessage(UINT msg, WPARAM wp, LPARAM, bool& handled) override {
         if (msg == WM_TIMER && wp == 1) {
-            if (weatherWaiting && !wk::WeatherPeek().busy) { weatherWaiting = false; search(); }
+            if (weatherWaiting && !ai.active() && !wk::WeatherPeek().busy) { weatherWaiting = false; search(); }
             field.caretOn = !field.caretOn;
             invalidate();
             handled = true;

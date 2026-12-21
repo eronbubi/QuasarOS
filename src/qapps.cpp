@@ -124,9 +124,11 @@ void TestCmd(const std::wstring& cmd) {
     else d->test(rest);
 }
 
+// counted in Tick (every 5 s), so painting the Dock (each frame while it magnifies) reads no files
+static int g_dueBadge = 0;
+static bool g_badgesOn = true;
 int Badge(const std::wstring& iconPath) {
-    if (iconPath == L"quasaros:reminders" && SettingI(L"dockBadges", 1)) return reminders::DueCount();
-    return 0;
+    return iconPath == L"quasaros:reminders" && g_badgesOn ? g_dueBadge : 0;
 }
 
 void Tick() {
@@ -142,7 +144,8 @@ void Tick() {
         static int lastMinute = -1, lastDue = -1;
         SYSTEMTIME now;
         GetLocalTime(&now);
-        int due = n % 5 == 1 ? reminders::DueCount() : lastDue;   // counted every 5 s
+        if (n % 5 == 1 || lastDue < 0) { g_badgesOn = SettingI(L"dockBadges", 1) != 0; g_dueBadge = g_badgesOn ? reminders::DueCount() : 0; }
+        int due = g_dueBadge;   // counted every 5 s
         if (now.wMinute != lastMinute || due != lastDue) {
             lastMinute = now.wMinute;
             lastDue = due;

@@ -34,7 +34,7 @@ static bool g_tIsland = false;   // the countdown is shown in the Dynamic Island
 static bool g_tAdopted = false;
 static bool g_swIsland = false;  // the stopwatch is shown in the Dynamic Island too  // started in the island (by the assistant): the island rings it, not the app
 
-static bool IslandTimerOn() { return g.shellRunning && SettingI(L"islandOn", 1) && SettingI(L"islandTimer", 1); }
+static bool IslandTimerOn() { return g.shellRunning && IslandRunning() && SettingI(L"islandOn", 1) && SettingI(L"islandTimer", 1); }
 
 static std::wstring FilePath() { return store::Path(L"clock-alarms.txt"); }
 
@@ -246,7 +246,8 @@ void StopwatchToggle() {
     } else {
         g_swStart = now;
         g_swRun = true;
-        if (g_swIsland) IslandPauseStopwatch(false);
+        if (g_swIsland && IslandStopwatchActive()) IslandPauseStopwatch(false);
+        else if (g_swIsland) IslandStartStopwatch(T(L"Stoppuhr", L"Stopwatch"), g_swAcc);   // stopped in the island a moment ago
         else if (IslandTimerOn()) { IslandStartStopwatch(T(L"Stoppuhr", L"Stopwatch"), g_swAcc); g_swIsland = true; }
     }
 }
@@ -830,16 +831,17 @@ void Tick() {
         bool on = IslandTimerNow(paused, end, left, total, quiet);
         double now = NowSeconds();
         if (on && g_tIsland && !quiet && !g_tAdopted) { g_tAdopted = true; g_tTotal = total; }   // the assistant replaced ours
-        if (on && !g_tIsland && !g_tRun && g_tLeft <= 0 && IslandTimerOn()) { g_tIsland = true; g_tAdopted = !quiet; g_tTotal = total; }
+        if (on && !g_tIsland && !g_tRun && g_tLeft <= 0) { g_tIsland = true; g_tAdopted = !quiet; g_tTotal = total; }   // also when the island cannot ring it
         if (g_tIsland) {
             if (on) {
                 if (paused) { g_tRun = false; g_tLeft = left; }
                 else { g_tRun = true; g_tEnd = end; }
-            } else if (g_tAdopted) {   // over or stopped in the island; the island rang it if it was over
+            } else if (g_tAdopted) {   // over or stopped in the island; the island rang it if it was over and shown
+                if (!IslandTimerOn() && g_tRun && now >= g_tEnd - 0.3) Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
                 g_tRun = false;
                 g_tLeft = 0;
                 g_tIsland = g_tAdopted = false;
-            } else if (!g_tRun || g_tEnd - now > 1.0) {   // stopped in the island (running or paused)
+            } else if (!g_tRun || g_tEnd - now > 0.0) {   // stopped in the island (running or paused); it ends timers only after their end
                 g_tRun = false;
                 g_tLeft = 0;
                 g_tIsland = false;

@@ -1388,6 +1388,7 @@ void IslandPauseTimer(bool pause) {
 }
 void IslandStopTimer() { st.timerOn = false; if (g_island) g_island->refresh(); }
 bool IslandTimerActive() { return st.timerOn; }
+bool IslandRunning() { return g_started && g_island && opt.on; }
 bool IslandTimerNow(bool& paused, double& end, double& left, int& total, bool& quiet) {
     if (!st.timerOn) return false;
     quiet = st.timerQuiet;

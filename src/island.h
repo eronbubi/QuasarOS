@@ -60,6 +60,7 @@ void IslandStartTimer(int seconds, const std::wstring& label, bool quiet = false
 void IslandPauseTimer(bool pause);
 void IslandStopTimer();
 bool IslandTimerActive();
+bool IslandRunning();               // the island was started and is switched on (it can show and ring a timer)
 // The island's timer now: false when none runs. end: when it rings (running), left: seconds (paused).
 // quiet: started by the Clock app (which rings it), not by the assistant
 bool IslandTimerNow(bool& paused, double& end, double& left, int& total, bool& quiet);

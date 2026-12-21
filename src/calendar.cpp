@@ -181,7 +181,8 @@ bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, do
             if (found) continue;
             int a = 0, b = 0, c = 0;
             wchar_t tail = 0;
-            if (swscanf_s(t.c_str(), L"%d.%d.%d%c", &a, &b, &c, &tail, 1) == 3 && ((c >= 2000 && c < 2100) || (c >= 0 && c < 100 && t.size() >= 6))) {
+            size_t yd = t.size() - t.rfind(L'.') - 1;   // digits of the year: 2 or 4 (not "3.12.1", a version)
+            if (swscanf_s(t.c_str(), L"%d.%d.%d%c", &a, &b, &c, &tail, 1) == 3 && ((yd == 4 && c >= 2000 && c < 2100) || (yd == 2 && c >= 0 && c < 100))) {
                 dd = a; mm = b; yy = c < 100 ? 2000 + c : c;   // 24.12.26 or 24.12.2026
             }
             else if (t.size() >= 4 && t.back() == L'.' && swscanf_s(t.c_str(), L"%d.%d.%c", &a, &b, &tail, 1) == 2) { dd = a; mm = b; }
@@ -201,28 +202,44 @@ bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, do
             else if (ends(L"am")) { am = true; u.resize(u.size() - 2); }
             else if (ends(L"uhr")) u.resize(u.size() - 3);
             bool isTime = false;
+            // the word after a time: "Uhr"/"h" always belong to it; "am"/"pm" only for hours 1 to 12, and
+            // "am" not when a day follows (German "am Freitag")
+            auto suffixAt = [&](size_t j, int hour, bool& isPm, bool& isAm) {
+                if (j >= tok.size()) return false;
+                std::wstring nx = ToLower(tok[j]);
+                while (!nx.empty() && (nx.back() == L',' || nx.back() == L';')) nx.pop_back();
+                if (nx == L"uhr" || nx == L"h") return true;
+                if (nx != L"am" && nx != L"pm") return false;
+                if (hour < 1 || hour > 12) return false;
+                if (nx == L"am" && j + 1 < tok.size()) {
+                    std::wstring after = ToLower(tok[j + 1]);
+                    while (!after.empty() && (after.back() == L',' || after.back() == L';')) after.pop_back();
+                    bool dayWord = after == L"heute" || after == L"today" || after == L"morgen" || after == L"tomorrow" || after == L"übermorgen" ||
+                                   after == uiToday || after == uiTomorrow || (!after.empty() && iswdigit(after[0]) && after.find(L'.') != std::wstring::npos);
+                    for (int w = 0; w < 7; ++w) dayWord = dayWord || after == wdDe[w] || after == wdEn[w];
+                    if (dayWord) return false;
+                }
+                isPm = nx == L"pm";
+                isAm = nx == L"am";
+                return true;
+            };
             bool colonForm = swscanf_s(u.c_str(), L"%d:%d%c", &a, &b, &tail, 1) == 2;
             // "10.30" is a time, "1.5" is not (too easily a date or a number)
             bool dotForm = !colonForm && swscanf_s(u.c_str(), L"%d.%d%c", &a, &b, &tail, 1) == 2 && u.size() - u.find(L'.') == 3;
             if ((colonForm || dotForm) && a >= 0 && a < 24 && b >= 0 && b < 60 && u.find_first_not_of(L"0123456789:.") == std::wstring::npos) {
                 isTime = true;
-                if (!pm && !am && u.size() == t.size() && i + 1 < tok.size()) {   // "10:00 Uhr", "3:30 pm"
-                    std::wstring nx = ToLower(tok[i + 1]);
-                    while (!nx.empty() && (nx.back() == L',' || nx.back() == L';')) nx.pop_back();
-                    if (nx == L"uhr" || nx == L"h" || nx == L"pm" || nx == L"am") { pm = nx == L"pm"; am = nx == L"am"; kind[i + 1] = kAmPm; }
-                }
+                if (!pm && !am && u.size() == t.size() && suffixAt(i + 1, a, pm, am)) kind[i + 1] = kAmPm;   // "10:00 Uhr", "3:30 pm"
             }
             else if (num(u) && (pm || am || u.size() < t.size())) { a = _wtoi(u.c_str()); b = 0; isTime = a >= 0 && a < 24; }   // "3pm", "10uhr"
-            else if (num(u) && i + 1 < tok.size()) {   // "10 Uhr", "3 pm"
-                std::wstring nx = ToLower(tok[i + 1]);
-                while (!nx.empty() && (nx.back() == L',' || nx.back() == L';')) nx.pop_back();
-                if (nx == L"uhr" || nx == L"pm" || nx == L"am" || nx == L"h") {
-                    a = _wtoi(u.c_str()); b = 0; isTime = a >= 0 && a < 24;
-                    if (isTime) { pm = nx == L"pm"; am = nx == L"am"; kind[i + 1] = kAmPm; }
-                }
+            else if (num(u) && i + 1 < tok.size() && _wtoi(u.c_str()) < 24 && suffixAt(i + 1, _wtoi(u.c_str()), pm, am)) {   // "10 Uhr", "3 pm"
+                a = _wtoi(u.c_str()); b = 0; isTime = true;
+                kind[i + 1] = kAmPm;
             }
             if (isTime) {
-                if ((pm || am) && (a < 1 || a > 12)) isTime = false;
+                if ((pm || am) && (a < 1 || a > 12)) {   // "13pm": not a time; a word taken as its suffix is a word again
+                    isTime = false;
+                    if (i + 1 < tok.size() && kind[i + 1] == kAmPm) kind[i + 1] = kWord;
+                }
                 else {
                     if (pm && a < 12) a += 12;
                     if (am && a == 12) a = 0;
@@ -1526,6 +1543,10 @@ void TestCmd(const std::wstring& cmd) {
             {L"morgen 1.5 Liter Milch", L"1.5 Liter Milch", 2026, 12, 22, -1, 0},
             {L"12am Backup", L"Backup", 2026, 12, 22, 0, 0},
             {L"12pm Lunch", L"Lunch", 2026, 12, 21, 12, 0},
+            {L"Meeting 14:00 am Freitag", L"Meeting", 2026, 12, 25, 14, 0},
+            {L"12:00 am Montag Essen", L"Essen", 2026, 12, 28, 12, 0},
+            {L"Update 3.12.1 morgen", L"Update 3.12.1", 2026, 12, 22, -1, 0},
+            {L"14:00 pm Test", L"pm Test", 2026, 12, 21, 14, 0},
         };
         int bad = 0;
         for (auto& c : cases) {
