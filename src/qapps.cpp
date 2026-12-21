@@ -28,6 +28,7 @@ Q_APP_MODULE(account)
 #include "account.h"
 #include "shortcuts.h"
 #include "clock.h"
+#include "dock.h"
 
 namespace q::qapps {
 
@@ -130,6 +131,16 @@ void Tick() {
     account::Tick();
     shortcuts::Tick();
     clock::Tick();
+    // the Clock icon shows the time: redraw the Dock when the minute changes
+    {
+        static int lastMinute = -1;
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        if (now.wMinute != lastMinute) {
+            lastMinute = now.wMinute;
+            if (dock) dock->invalidate();   // once a minute; Clock may also be pinned while closed
+        }
+    }
     if (n % 5 == 0) screentime::Sample();
     if (n % 30 == 3) { reminders::Tick(); calendar::Tick(); }
     // dynamic wallpaper: a new light when the time of day changes
@@ -272,9 +283,14 @@ void DrawIcon(ID2D1DeviceContext* dc, const std::wstring& idIn, const D2D1_RECT_
             float a = i * 3.14159265f / 6, r1 = rad * 0.78f, r2 = rad * 0.9f;
             dc->DrawLine(D2D1::Point2F(c.x + sinf(a) * r1, c.y - cosf(a) * r1), D2D1::Point2F(c.x + sinf(a) * r2, c.y - cosf(a) * r2), Brush(dc, Hex(0x1C1C1E)), s * 0.012f);
         }
-        dc->DrawLine(c, D2D1::Point2F(c.x + rad * 0.32f, c.y - rad * 0.28f), Brush(dc, Hex(0x1C1C1E)), s * 0.04f);
-        dc->DrawLine(c, D2D1::Point2F(c.x - rad * 0.08f, c.y - rad * 0.72f), Brush(dc, Hex(0x1C1C1E)), s * 0.03f);
-        dc->DrawLine(c, D2D1::Point2F(c.x - rad * 0.55f, c.y + rad * 0.45f), Brush(dc, Hex(0xFF9F0A)), s * 0.014f);
+        // the hands show the time now (the Dock redraws once a minute, like the Clock icon on the Mac)
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        float ha = (now.wHour % 12 + now.wMinute / 60.0f) * 3.14159265f / 6, ma = now.wMinute * 3.14159265f / 30;
+        float sa = ma + 3.14159265f;   // the orange hand points away from the minute hand
+        dc->DrawLine(c, D2D1::Point2F(c.x + sinf(ha) * rad * 0.48f, c.y - cosf(ha) * rad * 0.48f), Brush(dc, Hex(0x1C1C1E)), s * 0.04f);
+        dc->DrawLine(c, D2D1::Point2F(c.x + sinf(ma) * rad * 0.72f, c.y - cosf(ma) * rad * 0.72f), Brush(dc, Hex(0x1C1C1E)), s * 0.03f);
+        dc->DrawLine(c, D2D1::Point2F(c.x + sinf(sa) * rad * 0.2f, c.y - cosf(sa) * rad * 0.2f), Brush(dc, Hex(0xFF9F0A)), s * 0.014f);
         dc->FillEllipse(D2D1::Ellipse(c, s * 0.025f, s * 0.025f), Brush(dc, Hex(0xFF9F0A)));
     } else if (id == L"shortcuts") {
         Plate(dc, r, Hex(0x5E5CE6), b);

@@ -485,7 +485,9 @@ public:
                 int s = Score(a.name, q);
                 if (s >= 0) hits.push_back({s, &a});
             }
-            std::stable_sort(hits.begin(), hits.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            // equal scores: QuasarOS's own apps first ("Uhr" and "Rechner" exist in Windows too)
+            auto own = [](const AppEntry* e) { return e->iconPath.rfind(L"quasaros:", 0) == 0; };
+            std::stable_sort(hits.begin(), hits.end(), [&](auto& a, auto& b) { return a.first != b.first ? a.first > b.first : own(a.second) && !own(b.second); });
             int n = 0;
             for (auto& [s, a] : hits) {
                 if (n++ >= 6) break;
