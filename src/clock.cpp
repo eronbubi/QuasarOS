@@ -102,9 +102,28 @@ static std::wstring SoundFile(int sound) {
     return std::wstring(win) + name;
 }
 
-static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1) {
+// Snoozed alarms (in memory only): a click on an alarm's notification rings it again in 9 minutes.
+struct Snooze { double at; std::wstring title; int sound; };
+static std::vector<Snooze> g_snoozes;
+static const int kSnoozeMin = 9;
+
+static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1, bool alarm = false) {
     Log(L"clock: ring %s", title.c_str());
-    IslandNotify(T(L"Uhr", L"Clock"), title, text, L"");
+    if (alarm) {
+        IslandNotify(T(L"Uhr", L"Clock"), title, text + L" \u00B7 " + T(L"Klicken: 9 Min. schlummern", L"Click to snooze 9 min"), L"",
+                     [title, sound] {
+                         double at = NowSeconds() + kSnoozeMin * 60;
+                         g_snoozes.push_back({at, title, sound});
+                         SYSTEMTIME st;
+                         GetLocalTime(&st);
+                         int m = st.wHour * 60 + st.wMinute + kSnoozeMin;
+                         wchar_t hm[8];
+                         swprintf_s(hm, L"%02d:%02d", (m / 60) % 24, m % 60);
+                         Log(L"clock: snoozed %s", title.c_str());
+                         IslandNotify(T(L"Uhr", L"Clock"), TF(L"Schlummern bis %s", L"Snoozing until %s", hm), title, L"");
+                     });
+    } else
+        IslandNotify(T(L"Uhr", L"Clock"), title, text, L"");
     if (g.headless) return;
     std::wstring wav = SoundFile(sound);
     if (GetFileAttributesW(wav.c_str()) == INVALID_FILE_ATTRIBUTES || !PlaySoundW(wav.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT))
@@ -852,6 +871,18 @@ void Tick() {
         if (ring) Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
         if (g_app && g_app->isOpen()) g_app->invalidate();
     }
+    // snoozed alarms
+    if (!g_snoozes.empty()) {
+        double now = NowSeconds();
+        std::vector<Snooze> due;
+        for (auto it = g_snoozes.begin(); it != g_snoozes.end();) {
+            if (it->at <= now) { due.push_back(*it); it = g_snoozes.erase(it); }
+            else ++it;
+        }
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        for (auto& d : due) Ring(d.title, Two(st.wHour) + L":" + Two(st.wMinute), d.sound, true);
+    }
     // alarms: every local minute since the last tick is checked once. A repeated hour (the clock
     // going back for winter time) rings nothing twice; minutes skipped (summer time, a PC that
     // slept) are caught up for at most 15 minutes, so a stale alarm does not ring hours late.
@@ -880,7 +911,7 @@ void Tick() {
         }
     }
     if (changed) Save();
-    for (auto& r : ring) Ring(r.label, r.time, r.sound);
+    for (auto& r : ring) Ring(r.label, r.time, r.sound, true);
     if (!ring.empty() && g_app && g_app->isOpen()) g_app->invalidate();
 }
 
@@ -936,6 +967,10 @@ void TestCmd(const std::wstring& cmd) {
         int k = std::clamp(_wtoi(rest.c_str()), 1, 10);
         for (auto& x : g_alarms) if (x.id == g_app->sel) x.sound = k;
         Save();
+    }
+    else if (op == L"snoozetest") {   // as a click on the last alarm notification: snooze, then ring now
+        g_snoozes.push_back({NowSeconds() - 1, L"Snooze test", 3});
+        Tick();
     }
     else if (op == L"ringcheck") { g_lastMinute = 0; Tick(); }   // as at start: this minute is checked again
     else if (op == L"durtest") {   // the duration parser against a fixed table
