@@ -357,6 +357,14 @@ unverändert übernommen) und wird vorgelesen.</sub></p>
 <td align="center"><b>Markieren</b><br><sub>Neu in 3.1: Bildschirmfotos und Bilder beschriften, verpixeln, zuschneiden</sub></td>
 <td align="center"><b>Kurzbefehle</b><br><sub>Neu in 3.1: mehrere Schritte auf einmal, auch jeden Tag zur gleichen Zeit</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/clock.jpg" alt="Uhr: Weltuhr mit sechs Städten"></td>
+<td width="50%"><img src="docs/spotlight-convert.jpg" alt="Spotlight rechnet 100 km/h in mph um"></td>
+</tr>
+<tr>
+<td align="center"><b>Uhr</b><br><sub>Neu in 3.1: Weltuhr, Wecker, Stoppuhr und Timer</sub></td>
+<td align="center"><b>Umrechnen in Spotlight</b><br><sub>Neu in 3.1: Einheiten ohne Internet, Eingabetaste kopiert</sub></td>
+</tr>
 </table>
 
 <img src="docs/boot-screen.jpg" alt="Startbildschirm mit gezeichneter Stadt" width="100%">
