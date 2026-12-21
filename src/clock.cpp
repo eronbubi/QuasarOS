@@ -461,7 +461,8 @@ public:
                 DrawText(dc, T(kDayShort[i][0], kDayShort[i][1]), Font(S(11.5f), Weight::Medium, true), dayRc[i], onDay ? Rgba(1, 1, 1, 1) : p.text, true);
                 dx += S(44);
             }
-            delBtn = D2D1::RectF(b.right - S(150), ey + S(92), b.right - S(36), ey + S(118));
+            float dw = std::max(S(114), MeasureText(T(L"Wecker löschen", L"Delete Alarm"), Font(S(13))).width + S(32));   // long in Russian
+            delBtn = D2D1::RectF(b.right - S(36) - dw, ey + S(92), b.right - S(36), ey + S(118));
             DrawPushButton(dc, delBtn, T(L"Wecker löschen", L"Delete Alarm"), false, hot(delBtn));
             DrawText(dc, DaysText(a->days), Font(S(12)), D2D1::RectF(b.left + S(36), ey + S(96), delBtn.left - S(10), ey + S(116)), p.sub, true);
         }
