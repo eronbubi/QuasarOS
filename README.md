@@ -367,6 +367,14 @@ unverändert übernommen) und wird vorgelesen.</sub></p>
 <td align="center"><b>Uhr</b><br><sub>Neu in 3.1: Weltuhr, Wecker, Stoppuhr und Timer</sub></td>
 <td align="center"><b>Umrechnen in Spotlight</b><br><sub>Neu in 3.1: Einheiten ohne Internet, Eingabetaste kopiert</sub></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/spotlight-actions.jpg" alt="Spotlight legt einen Termin am Freitag um 14 Uhr an"></td>
+<td width="50%"><img src="docs/island-timer.jpg" alt="Der Timer der Uhr läuft in der Dynamic Island"></td>
+</tr>
+<tr>
+<td align="center"><b>Aktionen in Spotlight</b><br><sub>Neu in 3.1: Notizen, Erinnerungen, Termine, Timer und Wecker per Eingabetaste</sub></td>
+<td align="center"><b>Timer in der Dynamic Island</b><br><sub>Neu in 3.1: Timer und Stoppuhr laufen sichtbar mit</sub></td>
+</tr>
 </table>
 
 <img src="docs/boot-screen.jpg" alt="Startbildschirm mit gezeichneter Stadt" width="100%">
