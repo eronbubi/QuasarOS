@@ -773,7 +773,7 @@ public:
                             results.push_back(r);
                         }
                         if (off == 0) {   // today: the reminders due today first, then the overdue ones
-                            auto due = reminders::Today(12);
+                            auto due = reminders::Today(1000);   // all of them: Today() keeps the oldest first
                             std::stable_sort(due.begin(), due.end(), [&](const reminders::Item& x, const reminders::Item& y) { return (x.due >= d0) > (y.due >= d0); });
                             double now = store::Now();
                             int n = 0;
