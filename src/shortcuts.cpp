@@ -43,7 +43,7 @@ static std::vector<Shortcut> g_list;
 static bool g_loaded = false;
 static const uint32_t kColors[] = {0x0A84FF, 0xFF9F0A, 0x30D158, 0xBF5AF2, 0xFF375F, 0x5E5CE6};
 static const int kColorCount = 6;
-static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop", L"timer", L"note", L"reminder"};
+static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop", L"timer", L"note", L"reminder", L"event", L"alarm"};
 // i18n-table: {de, en} pairs below are translated with T()
 static const wchar_t* kKindNames[][2] = {
     {L"App öffnen", L"Open App"},
@@ -60,8 +60,10 @@ static const wchar_t* kKindNames[][2] = {
     {L"Timer starten", L"Start Timer"},
     {L"Notiz anlegen", L"Create Note"},
     {L"Erinnerung anlegen", L"Add Reminder"},
+    {L"Termin anlegen", L"Add Event"},
+    {L"Wecker stellen", L"Set Alarm"},
 };
-static const int kKindCount = 14;
+static const int kKindCount = 16;
 // actions without a setting
 static bool NoArg(const std::wstring& k) { return k == L"standby" || k == L"lock" || k == L"screenshot" || k == L"desktop"; }
 static int KindIndex(const std::wstring& k) {
@@ -190,7 +192,8 @@ static void Exec(RunState& r, const Action& a) {
         r.resumeAt = NowSeconds() + s;
         return;
     }
-    if (g.headless) { Log(L"shortcuts: %s would run %s \"%s\"", r.name.c_str(), k.c_str(), a.arg.c_str()); return; }
+    // headless runs touch nothing outside QuasarOS's own data: only events and alarms run there (for tests)
+    if (g.headless && k != L"event" && k != L"alarm") { Log(L"shortcuts: %s would run %s \"%s\"", r.name.c_str(), k.c_str(), a.arg.c_str()); return; }
     if (k == L"app") {
         std::wstring own = qapps::IdForName(a.arg);   // QuasarOS's own apps, in any language
         if (!own.empty()) qapps::Open(own);
@@ -238,6 +241,28 @@ static void Exec(RunState& r, const Action& a) {
             if (calendar::ParseQuick(a.arg, t, due, end, dayOnly)) reminders::Add(t, due, !dayOnly);   // "tomorrow 9am ..."
             else reminders::Add(a.arg);
         }
+    } else if (k == L"event") {
+        std::wstring t;
+        double s = 0, e = 0;
+        bool allDay = false;
+        if (calendar::ParseQuick(a.arg, t, s, e, allDay)) calendar::AddEvent(t, s, e, allDay);   // "Friday 2pm Team"
+        else Notify(r.name, TF(L"„%s“ nennt keinen Tag und keine Uhrzeit.", L"“%s” names no day or time.", a.arg));
+    } else if (k == L"alarm") {
+        // "07:30 Aufstehen": the time, then an optional name
+        std::wstring arg = a.arg;
+        while (!arg.empty() && iswspace(arg.front())) arg.erase(arg.begin());
+        size_t sp = arg.find(L' ');
+        std::wstring when = arg.substr(0, sp), label = sp == std::wstring::npos ? L"" : arg.substr(sp + 1);
+        // "7 Uhr Aufstehen", "7:30 h": the word after the time belongs to it
+        for (const wchar_t* w : {L"uhr", L"h"}) {
+            size_t n = wcslen(w);
+            std::wstring head = label.substr(0, n);
+            for (auto& c : head) c = (wchar_t)towlower(c);
+            if (head == w && (label.size() == n || label[n] == L' ')) { label.erase(0, std::min(label.size(), n + 1)); break; }
+        }
+        int h = 0, m = 0;
+        if (!clock::AddAlarm(when, label, h, m))
+            Notify(r.name, TF(L"„%s“ ist keine Uhrzeit (z. B. 07:30).", L"“%s” is not a time (e.g. 07:30).", a.arg));
     } else if (k == L"timer") {
         double secs = 0;
         if (clock::ParseDuration(a.arg, secs)) clock::StartTimer(secs);
@@ -620,6 +645,8 @@ public:
                                     : a.kind == L"timer" ? T(L"Dauer, z. B. 10 min", L"Duration, e.g. 10 min")
                                     : a.kind == L"note" ? T(L"Text der Notiz", L"Note text")
                                     : a.kind == L"reminder" ? T(L"z. B. morgen 9 Uhr Zahnarzt anrufen", L"e.g. tomorrow 9am call the dentist")
+                                    : a.kind == L"event" ? T(L"z. B. Freitag 14 Uhr Team-Meeting", L"e.g. Friday 2pm Team Meeting")
+                                    : a.kind == L"alarm" ? T(L"Uhrzeit und Name, z. B. 07:30 Aufstehen", L"Time and name, e.g. 07:30 Wake up")
                                     : T(L"Text der Mitteilung", L"Notification text");
                     DrawField(dc, field, *fArgs[i], ph, 13);
                     if (a.kind == L"app" && !fArgs[i]->text.empty() && !fArgs[i]->focus) {
