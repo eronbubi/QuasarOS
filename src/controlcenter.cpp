@@ -6,6 +6,7 @@
 #include "island.h"
 #include "windowfx.h"
 #include "qapps.h"
+#include "clock.h"
 #include "emoji.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -111,7 +112,9 @@ public:
     struct Mod { D2D1_RECT_F r; int id; };
     std::vector<Mod> mods, chips;       // chips: controls that can be added (while editing)
     enum { mNet, mFocus, mAppearance, mDisplay, mSound, mMedia,
-           mShot, mLock, mSaver, mGlass, mSounds, mAppy, mMic, mCalc, mDesk, mStandby, mStage, mEmoji, mCount };
+           mShot, mLock, mSaver, mGlass, mSounds, mAppy, mMic, mCalc, mDesk, mStandby, mStage, mEmoji,
+           mTimer,   // 3.1: appended, the ids are saved in ccItems
+           mCount };
     std::vector<int> items;             // the controls shown, in order
     bool editing = false, micMuted = false;
     D2D1_RECT_F editBtn{};
@@ -155,6 +158,8 @@ public:
         case mDesk: return T(L"Schreibtisch", L"Desktop");
         case mStage: return L"Stage Manager";
         case mEmoji: return L"Emoji";
+        case mTimer:   // the time left while the Clock timer runs
+            return clock::TimerActive() ? std::wstring(T(L"Timer", L"Timer")) + L" " + clock::DurationText(clock::TimerLeft()) : std::wstring(T(L"Timer", L"Timer"));
         default: return L"StandBy";
         }
     }
@@ -165,6 +170,7 @@ public:
         case mSounds: return SettingI(L"uiSounds", 1) != 0;
         case mMic: return !micMuted;
         case mStage: return SettingI(L"stageManager", 0) != 0;
+        case mTimer: return clock::TimerActive();
         default: return false;
         }
     }
@@ -220,6 +226,11 @@ public:
             dc->DrawLine(D2D1::Point2F(cx - 3 * k, cy + 2 * k), D2D1::Point2F(cx, cy + 3.8f * k), b, 1.4f * k);
             dc->DrawLine(D2D1::Point2F(cx, cy + 3.8f * k), D2D1::Point2F(cx + 3 * k, cy + 2 * k), b, 1.4f * k);
             break;
+        case mTimer:   // a stopwatch
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 1 * k), 6.5f * k, 6.5f * k), b, 1.6f * k);
+            dc->DrawLine(D2D1::Point2F(cx - 2 * k, cy - 7.5f * k), D2D1::Point2F(cx + 2 * k, cy - 7.5f * k), b, 1.6f * k);
+            dc->DrawLine(D2D1::Point2F(cx, cy + 1 * k), D2D1::Point2F(cx + 2.5f * k, cy - 2 * k), b, 1.6f * k);
+            break;
         default:   // StandBy: a clock
             dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 7 * k, 7 * k), b, 1.6f * k);
             dc->DrawLine(D2D1::Point2F(cx, cy), D2D1::Point2F(cx, cy - 4.5f * k), b, 1.6f * k);
@@ -243,6 +254,7 @@ public:
         case mStandby: close(); standby::ShowNow(); break;
         case mStage: SetSettingI(L"stageManager", SettingI(L"stageManager", 0) ? 0 : 1); ApplySettingChange(L"stageManager"); break;
         case mEmoji: close(); emoji::Toggle(); break;
+        case mTimer: close(); qapps::Open(L"clock", L"timer"); break;
         default: break;
         }
         invalidate();
@@ -606,6 +618,7 @@ public:
             handled = true;
             int v = media::Version();
             if (v != mediaVersion) { mediaVersion = v; invalidate(); }
+            if (clock::TimerRunning() && std::find(items.begin(), items.end(), (int)mTimer) != items.end()) invalidate();   // the time left on the Timer tile
             static int lastBright = -3;
             if (g_bright != lastBright) {
                 bool relayout = (lastBright == -1 && g_bright == -2);
