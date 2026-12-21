@@ -177,8 +177,25 @@ void StartTimer(double seconds) {
     if (g_tIsland) IslandStartTimer((int)std::lround(seconds), T(L"Timer", L"Timer"), true);
 }
 
-// pause/resume/cancel from the app: the island follows
-static void PauseTimer(bool pause) {
+bool TimerActive() { return g_tRun || g_tLeft > 0; }
+bool TimerRunning() { return g_tRun; }
+double TimerLeft() { return g_tRun ? std::max(0.0, g_tEnd - NowSeconds()) : g_tLeft; }
+bool StopwatchRunning() { return g_swRun; }
+double StopwatchElapsed() { return g_swAcc + (g_swRun ? NowSeconds() - g_swStart : 0); }
+void StopwatchToggle() {
+    double now = NowSeconds();
+    if (g_swRun) { g_swAcc += now - g_swStart; g_swRun = false; }
+    else { g_swStart = now; g_swRun = true; }
+}
+void StopwatchReset() { g_swRun = false; g_swAcc = 0; g_laps.clear(); }
+void StopwatchLap() {
+    double sum = 0;
+    for (double l : g_laps) sum += l;
+    g_laps.push_back(StopwatchElapsed() - sum);
+}
+
+// pause/resume/cancel (app or widget): the island follows
+void PauseTimer(bool pause) {
     if (pause && g_tRun) {
         double left = g_tEnd - NowSeconds();
         if (left <= 0.05) return;   // already over: Tick() rings it
@@ -190,7 +207,7 @@ static void PauseTimer(bool pause) {
     } else return;
     if (g_tIsland) IslandPauseTimer(pause);
 }
-static void CancelTimer() {
+void CancelTimer() {
     g_tRun = false;
     g_tLeft = 0;
     if (g_tIsland) IslandStopTimer();
@@ -625,16 +642,11 @@ public:
         }
         if (tab == 2) {
             double now = NowSeconds();
-            if (PtIn(rightBtn, px, py)) {
-                if (g_swRun) { g_swAcc += now - g_swStart; g_swRun = false; }
-                else { g_swStart = now; g_swRun = true; }
-                invalidate();
-            } else if (PtIn(leftBtn, px, py)) {
-                if (g_swRun) {
-                    double t2 = g_swAcc + now - g_swStart, sum = 0;
-                    for (double l : g_laps) sum += l;
-                    g_laps.push_back(t2 - sum);
-                } else { g_swAcc = 0; g_laps.clear(); }
+            (void)now;
+            if (PtIn(rightBtn, px, py)) { StopwatchToggle(); invalidate(); }
+            else if (PtIn(leftBtn, px, py)) {
+                if (g_swRun) StopwatchLap();
+                else StopwatchReset();
                 invalidate();
             }
             return;
@@ -661,8 +673,7 @@ public:
         if (vk == VK_ESCAPE && tab == 1 && !sel.empty()) { deselect(); return true; }
         if ((focused == &fTime || focused == &fLabel) && vk == VK_RETURN) { commit(); focus(nullptr); invalidate(); return true; }
         if (!focused && tab == 2 && vk == VK_SPACE) {   // space starts and stops, as on the Mac
-            double now = NowSeconds();
-            if (g_swRun) { g_swAcc += now - g_swStart; g_swRun = false; } else { g_swStart = now; g_swRun = true; }
+            StopwatchToggle();
             invalidate();
             return true;
         }
@@ -810,14 +821,8 @@ void TestCmd(const std::wstring& cmd) {
         int n = _wtoi(rest.c_str());
         Load();
         if (n >= 0 && n < (int)g_alarms.size()) g_app->selectAlarm(g_alarms[n].id);
-    } else if (op == L"startstop") {
-        double now = NowSeconds();
-        if (g_swRun) { g_swAcc += now - g_swStart; g_swRun = false; } else { g_swStart = now; g_swRun = true; }
-    } else if (op == L"lap") {
-        double now = NowSeconds(), sum = 0;
-        for (double l : g_laps) sum += l;
-        g_laps.push_back(g_swAcc + (g_swRun ? now - g_swStart : 0) - sum);
-    } else if (op == L"timer") StartTimer(_wtof(rest.c_str()));
+    } else if (op == L"startstop") StopwatchToggle();
+    else if (op == L"lap") StopwatchLap(); else if (op == L"timer") StartTimer(_wtof(rest.c_str()));
     else if (op == L"clicktest") {   // the tab control and + through the real hit test, then clicks
         int ht[5];
         for (int i = 0; i < 4; ++i) {

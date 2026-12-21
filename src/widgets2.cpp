@@ -25,6 +25,7 @@
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <shellapi.h>
+#include "clock.h"
 #include <shlobj.h>
 #include <deque>
 #include <map>
@@ -419,8 +420,9 @@ std::wstring DateOf(int64_t day, const wchar_t* fmt) {
 }
 
 // ---- timers ----
-double g_swStart = 0, g_swAcc = 0; bool g_swRun = false;
-double g_tmEnd = 0, g_tmLeft = 300; bool g_tmRun = false;
+// The Timer and Stopwatch widgets show the Clock app's timer and stopwatch (one of each, like on
+// the Mac); g_tmLeft is only the widget's preset for the next start.
+double g_tmLeft = 300;
 double g_pmEnd = 0, g_pmLeft = 25 * 60; bool g_pmRun = false, g_pmBreak = false;
 TextField g_remEdit; bool g_remEditing = false;
 
@@ -973,7 +975,8 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         break;
     }
     case xStopwatch: {
-        double t = g_swAcc + (g_swRun ? NowSeconds() - g_swStart : 0);
+        double t = clock::StopwatchElapsed();
+        bool g_swRun = clock::StopwatchRunning();
         Title(dc, r, T(L"Stoppuhr", L"Stopwatch"), p.dim ? p.fg : Hex(0xFF9F0A));
         Center(dc, Clock(t, true), S(28), Weight::Semibold, D2D1::RectF(r.left, r.top + S(46), r.right, r.top + S(86)), p.fg);
         Pill(dc, Local(r, S(14), H - S(40), W / 2 - S(4), H - S(14)), T(L"Zurück", L"Reset"), p);
@@ -981,14 +984,15 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         break;
     }
     case xTimer: {
-        double left = g_tmRun ? g_tmEnd - NowSeconds() : g_tmLeft;
+        bool active = clock::TimerActive(), g_tmRun = clock::TimerRunning();
+        double left = active ? clock::TimerLeft() : g_tmLeft;
         Title(dc, r, T(L"Timer", L"Timer"), p.dim ? p.fg : Hex(0xFF9F0A));
         Center(dc, Clock(left), S(30), Weight::Semibold, D2D1::RectF(r.left, r.top + S(44), r.right, r.top + S(86)), p.fg);
-        if (!g_tmRun) {
+        if (!active) {
             Pill(dc, Local(r, S(14), S(88), W / 2 - S(4), S(108)), T(L"−1 Min", L"−1 min"), p);
             Pill(dc, Local(r, W / 2 + S(4), S(88), W - S(14), S(108)), T(L"+1 Min", L"+1 min"), p);
         }
-        Pill(dc, Local(r, S(14), H - S(36), W - S(14), H - S(12)), g_tmRun ? T(L"Pause", L"Pause") : T(L"Start", L"Start"), p, true);
+        Pill(dc, Local(r, S(14), H - S(36), W - S(14), H - S(12)), g_tmRun ? T(L"Pause", L"Pause") : active ? T(L"Fortsetzen", L"Resume") : T(L"Start", L"Start"), p, true);
         break;
     }
     case xCountdown: {
@@ -1377,15 +1381,15 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         break;
     }
     case xStopwatch:
-        if (ly > H - S(44) && lx < W / 2) { g_swRun = false; g_swAcc = 0; }
-        else if (g_swRun) { g_swAcc += NowSeconds() - g_swStart; g_swRun = false; }
-        else { g_swStart = NowSeconds(); g_swRun = true; }
+        if (ly > H - S(44) && lx < W / 2) clock::StopwatchReset();
+        else clock::StopwatchToggle();
         break;
     case xTimer:
-        if (!g_tmRun && ly >= S(88) && ly < S(108)) { g_tmLeft = std::max(60.0, g_tmLeft + (lx < W / 2 ? -60 : 60)); }
+        if (!clock::TimerActive() && ly >= S(88) && ly < S(108)) { g_tmLeft = std::max(60.0, g_tmLeft + (lx < W / 2 ? -60 : 60)); }
         else if (ly > H - S(40)) {
-            if (g_tmRun) { g_tmLeft = std::max(0.0, g_tmEnd - NowSeconds()); g_tmRun = false; }
-            else { if (g_tmLeft < 1) g_tmLeft = 300; g_tmEnd = NowSeconds() + g_tmLeft; g_tmRun = true; }
+            if (clock::TimerRunning()) clock::PauseTimer(true);
+            else if (clock::TimerActive()) clock::PauseTimer(false);
+            else clock::StartTimer(g_tmLeft < 1 ? 300 : g_tmLeft);   // rings in the Clock app's Tick
         }
         break;
     case xCountdown: Data().seti(L"countdown", (Data().geti(L"countdown", 0) + 1) % 3); SaveData(); break;
@@ -1501,12 +1505,6 @@ void TickExtra(const std::vector<int>& types) {
     if ((has(xVolume) || has(xMic) || has(xAudioOut)) && now - g_audioAt > 1) { g_audioAt = now; SampleAudio(); }
     if (has(xMusicBig)) media::SetPolling(true);
     // timers that end
-    if (g_tmRun && g_tmEnd - now <= 0) {
-        g_tmRun = false;
-        g_tmLeft = 300;
-        IslandNotify(T(L"Timer", L"Timer"), T(L"Timer abgelaufen", L"Timer done"), T(L"Die Zeit ist um.", L"Time is up."));
-        PlayUiSound(UiSound::Pop);
-    }
     if (g_pmRun && g_pmEnd - now <= 0) {
         g_pmBreak = !g_pmBreak;
         g_pmLeft = g_pmBreak ? 5 * 60 : 25 * 60;

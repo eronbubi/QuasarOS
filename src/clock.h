@@ -15,6 +15,17 @@ void Tick();                          // every second: alarms and the timer ring
 bool ParseDuration(const std::wstring& text, double& seconds);
 std::wstring DurationText(double seconds);   // 10:00, 1:30:00
 void StartTimer(double seconds);             // replaces a running timer
+// One timer and one stopwatch, shared by the app, the Dynamic Island, Spotlight and the widgets.
+bool TimerActive();                          // running or paused
+bool TimerRunning();
+double TimerLeft();                          // seconds left
+void PauseTimer(bool pause);
+void CancelTimer();
+bool StopwatchRunning();
+double StopwatchElapsed();
+void StopwatchToggle();                      // start or stop
+void StopwatchReset();                       // also clears the laps
+void StopwatchLap();
 // "7:30", "07.30", "7" -> a one-time alarm; false if the time does not parse
 bool AddAlarm(const std::wstring& time, const std::wstring& label, int& h, int& m);
 
