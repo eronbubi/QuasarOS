@@ -903,12 +903,16 @@ static bool DoChangePassword(const std::wstring& oldPw, const std::wstring& newP
 struct Overview;
 static bool FetchOverview(Overview& o, std::wstring& err);
 static double RecChanged();
+static bool RecChangedKnown(double& when);
 
 static bool DoNewRecoveryKey(const std::wstring& pw, std::wstring& code, std::wstring& err) {
     Acct a;
     { std::lock_guard<std::mutex> l(g_mx); a = g_acct; }
     if (!a.in) { err = T(L"Nicht angemeldet", L"Not signed in"); return false; }
-    double before = RecChanged();
+    // when the key was last replaced; only a real answer counts (0 from a failed request would make any
+    // earlier change look like this one)
+    double before = 0;
+    bool haveBefore = RecChangedKnown(before);
     Keys pk, rk;
     std::array<uint8_t, 32> mk{};
     if (!Unlock(a, pw, pk, mk, err)) return false;
@@ -924,7 +928,7 @@ static bool DoNewRecoveryKey(const std::wstring& pw, std::wstring& code, std::ws
                                                     "\",\"wrappedRec\":\"" + wr + "\"}", a.token);
     if (WrongSignIn(r)) { SignedOutRemotely(); err = T(L"Dieser PC wurde abgemeldet. Bitte melde dich wieder an.", L"This PC was signed out. Please sign in again."); return false; }
     if (r.status == 401) { err = T(L"Das Passwort stimmt nicht.", L"The password is wrong."); return false; }
-    if (r.status == 0 || r.status >= 500) {
+    if (haveBefore && (r.status == 0 || r.status >= 500)) {
         // The answer got lost: the server may have the new key already, and then the old one is gone.
         // The key is shown when the server says it changed; otherwise nothing happened.
         double after = RecChanged();
@@ -981,6 +985,14 @@ static double RecChanged() {
     Overview o;
     std::wstring e;
     return FetchOverview(o, e) ? o.recChanged : 0;
+}
+// The same, false when the server could not be asked.
+static bool RecChangedKnown(double& when) {
+    Overview o;
+    std::wstring e;
+    if (!FetchOverview(o, e)) return false;
+    when = o.recChanged;
+    return true;
 }
 
 static bool DoSignOutOthers(std::wstring& err) {
