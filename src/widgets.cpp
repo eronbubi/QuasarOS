@@ -805,6 +805,7 @@ void WidgetsTestCategory(int cat, bool place) {
     Load();
     if (!place) {
         if (!g_gallery) ShowDesktopWidgetsGallery();
+        if (!g_gallery) { Log(L"widgets: the gallery needs the Mac desktop (headless: macdesk first)"); return; }
         g_gallery->cat = std::clamp(cat, 0, (int)wk::cCats - 1);
         g_gallery->layoutTiles();
         g_gallery->invalidate();

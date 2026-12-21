@@ -189,7 +189,13 @@ static void Exec(RunState& r, const Action& a) {
         if (!a.arg.empty() && GetFileAttributesW(a.arg.c_str()) != INVALID_FILE_ATTRIBUTES) apps::Open(a.arg);
         else Notify(r.name, TF(L"„%s“ gibt es nicht.", L"“%s” does not exist.", a.arg));
     } else if (k == L"dark") {
-        SetSystemDarkMode(a.arg == L"toggle" ? !g.dark : a.arg != L"0");
+        bool d = a.arg == L"toggle" ? !g.dark : a.arg != L"0";
+        if (d != g.dark) {   // the same as the Switches widget does
+            SetSystemDarkMode(d);
+            g.dark = d;
+            ClearIconCache();
+            for (Layer* l : shell.layers) l->invalidate();
+        }
     } else if (k == L"volume") {
         SetVolume(_wtoi(a.arg.c_str()));
     } else if (k == L"standby") {
@@ -251,6 +257,17 @@ void Tick() {
         state.save(StatePath());
         Run(s.id);
     }
+}
+
+std::vector<Tile> Tiles(int max) {
+    Load();
+    std::vector<Tile> out;
+    for (auto& s : g_list) {
+        if (s.actions.empty()) continue;
+        out.push_back({s.id, s.name.empty() ? std::wstring(T(L"Kurzbefehl", L"Shortcut")) : s.name, kColors[s.color]});
+        if ((int)out.size() >= max) break;
+    }
+    return out;
 }
 
 std::vector<Hit> Search(const std::wstring& query, int max) {

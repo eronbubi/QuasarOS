@@ -14,6 +14,7 @@
 #include "qapps.h"
 #include "notes.h"
 #include "reminders.h"
+#include "shortcuts.h"
 #include "calendar.h"
 #include "screentime.h"
 #include <iphlpapi.h>
@@ -864,6 +865,29 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         break;
     }
     case xShortcuts:
+        if (auto tiles = shortcuts::Tiles(4); !tiles.empty()) {   // 3.1: the user's own shortcuts
+            for (size_t i = 0; i < tiles.size(); ++i) {
+                D2D1_RECT_F c = Quad(r, (int)i);
+                D2D1_RECT_F b = D2D1::RectF(c.left + S(4), c.top + S(4), c.right - S(4), c.bottom - S(4));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(b, S(14), S(14)), Brush(dc, p.dim ? Rgba(p.fg.r, p.fg.g, p.fg.b, 0.12f) : Hex(tiles[i].color)));
+                // the name on up to two lines
+                ComPtr<IDWriteTextLayout> lay;
+                const std::wstring& nm = tiles[i].name;
+                gfx.dw->CreateTextLayout(nm.c_str(), (UINT32)nm.size(), Font(S(11), Weight::Semibold), b.right - b.left - S(8), b.bottom - b.top - S(6), &lay);
+                if (lay) {
+                    lay->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    lay->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    lay->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                    ComPtr<IDWriteInlineObject> dots;
+                    gfx.dw->CreateEllipsisTrimmingSign(lay.Get(), &dots);
+                    lay->SetTrimming(&trim, dots.Get());
+                    dc->DrawTextLayout(D2D1::Point2F(b.left + S(4), b.top + S(3)), lay.Get(), Brush(dc, p.dim ? p.fg : Rgba(1, 1, 1, 1)), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            break;
+        }
+        [[fallthrough]];
     case xSwitches: {
         bool sw = x == xSwitches;
         const wchar_t* n1[4][2] = {{L"Sperren", L"Lock"}, {L"Foto", L"Capture"}, {L"Schreibtisch", L"Desktop"}, {L"Suchen", L"Search"}};
@@ -1306,6 +1330,10 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         break;
     }
     case xShortcuts:
+        if (auto tiles = shortcuts::Tiles(4); !tiles.empty()) {
+            for (size_t i = 0; i < tiles.size(); ++i) if (Hit(Quad(l, (int)i), lx, ly)) shortcuts::Run(tiles[i].id);
+            break;
+        }
         for (int i = 0; i < 4; ++i) {
             if (!Hit(Quad(l, i), lx, ly)) continue;
             if (i == 0) LockWorkStation();
