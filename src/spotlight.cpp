@@ -451,12 +451,21 @@ public:
                     }
                 }
                 if (!rem.empty()) {
+                    // "Erinnerung morgen 9 Uhr Zahnarzt anrufen": the same day and time words as events
+                    std::wstring remTitle = rem, remWhen;
+                    double due = 0, dueEnd = 0;
+                    bool dayOnly = false;
+                    if (calendar::ParseQuick(rem, remTitle, due, dueEnd, dayOnly)) remWhen = calendar::WhenText(due, due, dayOnly);
+                    else { remTitle = rem; due = 0; }
                     Result r;
                     r.section = T(L"Aktionen", L"Actions");
-                    r.title = TF(L"Neue Erinnerung: „%s“", L"New reminder: “%s”", rem);
-                    r.subtitle = T(L"Eingabetaste legt die Erinnerung an", L"Return creates the reminder");
+                    r.title = TF(L"Neue Erinnerung: „%s“", L"New reminder: “%s”", remTitle);
+                    r.subtitle = remWhen.empty() ? std::wstring(T(L"Eingabetaste legt die Erinnerung an", L"Return creates the reminder")) : remWhen;
                     r.icon = L"quasaros:reminders";
-                    r.open = [rem] { reminders::Add(rem); IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), rem, L""); };
+                    r.open = [remTitle, due, dayOnly, remWhen] {
+                        reminders::Add(remTitle, due, !dayOnly);
+                        IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), remTitle + (remWhen.empty() ? L"" : L", " + remWhen), L"");
+                    };
                     (remColon ? results : lateActions).push_back(r);
                 }
             }

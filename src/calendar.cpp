@@ -278,7 +278,8 @@ std::wstring WhenText(double start, double end, bool allDay) {
     double today = DayStart(store::Now());
     if (SameDay(start, today)) day = T(L"Heute", L"Today");
     else if (SameDay(start, AddDays(today, 1))) day = T(L"Morgen", L"Tomorrow");
-    if (allDay) return day + L", " + T(L"ganztägig", L"all day");
+    if (allDay) return end > start ? day + L", " + T(L"ganztägig", L"all day") : day;
+    if (end <= start) return day + L", " + store::TimeText(start);
     return day + L", " + store::TimeText(start) + L"\u2013" + store::TimeText(end);
 }
 

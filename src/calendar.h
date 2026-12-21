@@ -27,6 +27,7 @@ void Reload();
 // with one it lasts an hour. now: the moment to count from (tests).
 bool ParseQuick(const std::wstring& text, std::wstring& title, double& start, double& end, bool& allDay, double now = 0);
 std::wstring AddEvent(const std::wstring& title, double start, double end, bool allDay);   // the new event's id
-std::wstring WhenText(double start, double end, bool allDay);   // "Tue 22 December, 10:00–11:00" in the UI language
+// "Tue 22 December, 10:00–11:00" in the UI language; end <= start: no end ("Tomorrow, 09:00", "Tomorrow")
+std::wstring WhenText(double start, double end, bool allDay);
 
 } // namespace q::calendar

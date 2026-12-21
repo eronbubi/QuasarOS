@@ -151,10 +151,12 @@ std::vector<Item> OpenList(int max) {
     return out;
 }
 
-void Add(const std::wstring& title) {
+void Add(const std::wstring& title, double due, bool hasTime) {
     Load();
     Rem r;
     r.id = store::NewId(); r.list = L"default"; r.title = title; r.created = r.modified = store::Now();
+    r.due = due > 0 ? due : 0;
+    r.hasTime = due > 0 && hasTime;
     g_rems.push_back(r);
     Save();
     RefreshApp();
