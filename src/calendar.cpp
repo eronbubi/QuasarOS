@@ -1059,6 +1059,25 @@ public:
             }
             dayHits.push_back({D2D1::RectF(x, grid.top, x + cw, grid.bottom), L"#grid", d});
         }
+        // the event being made in the editor, as a block at its time (like the Mac's "New Event")
+        if (editing && editId.empty() && !fAllDay && !creating) {
+            int yy, mo, dd, h1, m1, h2, m2;
+            if (ParseDate(fDate.text, yy, mo, dd) && ParseTime(fStart.text, h1, m1) && ParseTime(fEnd.text, h2, m2)) {
+                double s = Mk(yy, mo, dd, h1, m1), e = Mk(yy, mo, dd, h2, m2);
+                if (e <= s) e = Mk(yy, mo, dd + 1, h2, m2);   // as saving reads an end before the start
+                for (auto& h : dayHits) {
+                    if (h.key != L"#grid" || !SameDay(h.day, s)) continue;
+                    double dayEnd = AddDays(h.day, 1);
+                    float ys = y0 + (float)((s - h.day) / 3600.0) * hourH, ye = y0 + (float)((std::min(e, dayEnd) - h.day) / 3600.0) * hourH;
+                    D2D1_RECT_F gr = D2D1::RectF(h.r.left + S(2), ys + 1, h.r.right - S(4), std::max(ye, ys + S(20)) - 1);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(gr, S(5), S(5)), Brush(dc, Accent(0.35f)));
+                    dc->FillRectangle(D2D1::RectF(gr.left, gr.top + S(2), gr.left + S(3), gr.bottom - S(2)), Brush(dc, Accent()));
+                    std::wstring t = fTitle.text.empty() ? std::wstring(T(L"Neuer Termin", L"New Event")) : fTitle.text;
+                    DrawText(dc, t, Font(S(11.5f), Weight::Semibold), D2D1::RectF(gr.left + S(8), gr.top + S(2), gr.right - S(4), gr.top + S(18)), p.text, true);
+                    break;
+                }
+            }
+        }
         // a new event being drawn with the mouse
         if (creating) {
             double s, e;
