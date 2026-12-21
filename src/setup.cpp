@@ -361,8 +361,8 @@ public:
                                                L"Several steps at once, by hand, at start or every day at the same time"));
         row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags; alles mit einer Farbe in der Seitenleiste",
                                                                     L"Right-click > Tags; everything with one colour in the sidebar"));
-        DrawText(dc, T(L"Dazu: Umrechnen in Spotlight, Schnelle Notiz, neuer Account-Schlüssel, sicherer synchronisieren.",
-                       L"Plus: conversions in Spotlight, Quick Note, a new account key, safer syncing."),
+        DrawText(dc, T(L"Dazu: die App Uhr, Umrechnen in Spotlight und im Rechner, Schnelle Notiz, sicherer synchronisieren.",
+                       L"Plus: the Clock app, conversions in Spotlight and Calculator, Quick Note, safer syncing."),
                  Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
