@@ -675,7 +675,7 @@ void Tick() {
         std::wstring when = o.alert == 0 || now >= o.start ? T(L"Jetzt", L"Now") : TF(L"In %s Minuten", L"In %s minutes", std::to_wstring(std::max(1, (int)std::ceil((o.start - now) / 60))));
         if (!o.location.empty()) when += L" \u00B7 " + o.location;
         std::wstring day = store::DayKey(o.start);
-        IslandNotify(T(L"Kalender", L"Calendar"), o.title, when, L"", [day] { Open(day); });
+        IslandNotify(T(L"Kalender", L"Calendar"), o.title, when, L"quasaros:calendar", [day] { Open(day); });
     }
 }
 

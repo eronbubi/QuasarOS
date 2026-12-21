@@ -2,6 +2,7 @@
 // session as glass cards, newest first, and a calendar widget below them.
 #include "shell.h"
 #include "island.h"
+#include "qapps.h"
 #include "glass.h"
 #include "capture.h"
 
@@ -180,7 +181,9 @@ public:
             }
             float pad = S(14), icon = S(34);
             float cy = (c.r.top + c.r.bottom) / 2;
-            if (!n.icon.empty())
+            if (n.icon.rfind(L"quasaros:", 0) == 0 && qapps::Has(L"quasaros." + n.icon.substr(9)))   // the built-in apps
+                qapps::DrawIcon(dc, n.icon.substr(9), D2D1::RectF(c.r.left + pad, cy - icon / 2, c.r.left + pad + icon, cy + icon / 2), a);
+            else if (!n.icon.empty())
                 if (ID2D1Bitmap* b = IconFor(dc, n.icon, (int)icon))
                     dc->DrawBitmap(b, D2D1::RectF(c.r.left + pad, cy - icon / 2, c.r.left + pad + icon, cy + icon / 2), a);
             float tx = c.r.left + pad + icon + S(12), tr = c.r.right - pad;

@@ -405,7 +405,7 @@ public:
                     std::wstring day = store::DayKey(evStart);
                     r.open = [evTitle, evStart, evEnd, evAllDay, when, day] {
                         calendar::AddEvent(evTitle, evStart, evEnd, evAllDay);
-                        IslandNotify(T(L"Kalender", L"Calendar"), T(L"Termin angelegt", L"Event added"), evTitle + L", " + when, L"",
+                        IslandNotify(T(L"Kalender", L"Calendar"), T(L"Termin angelegt", L"Event added"), evTitle + L", " + when, L"quasaros:calendar",
                                      [day] { qapps::Open(L"calendar", day); });
                     };
                     (evColon ? results : lateActions).push_back(r);
@@ -421,7 +421,7 @@ public:
                     r.icon = L"quasaros:clock";
                     r.open = [secs] {
                         clock::StartTimer(secs);
-                        IslandNotify(T(L"Uhr", L"Clock"), T(L"Timer läuft", L"Timer started"), clock::DurationText(secs), L"");
+                        IslandNotify(T(L"Uhr", L"Clock"), T(L"Timer läuft", L"Timer started"), clock::DurationText(secs), L"quasaros:clock");
                     };
                     results.push_back(r);
                 }
@@ -449,7 +449,7 @@ public:
                         r.open = [when, label, hmS] {
                             int hh, mm;
                             if (clock::AddAlarm(when, label, hh, mm))
-                                IslandNotify(T(L"Uhr", L"Clock"), T(L"Wecker gestellt", L"Alarm set"), hmS + (label.empty() ? L"" : L" \u00B7 " + label), L"");
+                                IslandNotify(T(L"Uhr", L"Clock"), T(L"Wecker gestellt", L"Alarm set"), hmS + (label.empty() ? L"" : L" \u00B7 " + label), L"quasaros:clock");
                         };
                         results.push_back(r);
                     }
@@ -468,7 +468,7 @@ public:
                     r.icon = L"quasaros:reminders";
                     r.open = [remTitle, due, dayOnly, remWhen] {
                         reminders::Add(remTitle, due, !dayOnly);
-                        IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), remTitle + (remWhen.empty() ? L"" : L", " + remWhen), L"");
+                        IslandNotify(T(L"Erinnerungen", L"Reminders"), T(L"Erinnerung angelegt", L"Reminder added"), remTitle + (remWhen.empty() ? L"" : L", " + remWhen), L"quasaros:reminders");
                     };
                     (remColon ? results : lateActions).push_back(r);
                 }

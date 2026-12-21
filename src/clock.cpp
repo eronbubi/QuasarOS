@@ -110,7 +110,7 @@ static const int kSnoozeMin = 9;
 static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1, bool alarm = false) {
     Log(L"clock: ring %s", title.c_str());
     if (alarm) {
-        IslandNotify(T(L"Uhr", L"Clock"), title, text + L" \u00B7 " + T(L"Klicken: 9 Min. schlummern", L"Click to snooze 9 min"), L"",
+        IslandNotify(T(L"Uhr", L"Clock"), title, text + L" \u00B7 " + T(L"Klicken: 9 Min. schlummern", L"Click to snooze 9 min"), L"quasaros:clock",
                      [title, sound] {
                          double at = NowSeconds() + kSnoozeMin * 60;
                          g_snoozes.push_back({at, title, sound});
@@ -120,10 +120,10 @@ static void Ring(const std::wstring& title, const std::wstring& text, int sound 
                          wchar_t hm[8];
                          swprintf_s(hm, L"%02d:%02d", (m / 60) % 24, m % 60);
                          Log(L"clock: snoozed %s", title.c_str());
-                         IslandNotify(T(L"Uhr", L"Clock"), TF(L"Schlummern bis %s", L"Snoozing until %s", hm), title, L"");
+                         IslandNotify(T(L"Uhr", L"Clock"), TF(L"Schlummern bis %s", L"Snoozing until %s", hm), title, L"quasaros:clock");
                      });
     } else
-        IslandNotify(T(L"Uhr", L"Clock"), title, text, L"");
+        IslandNotify(T(L"Uhr", L"Clock"), title, text, L"quasaros:clock");
     if (g.headless) return;
     std::wstring wav = SoundFile(sound);
     if (GetFileAttributesW(wav.c_str()) == INVALID_FILE_ATTRIBUTES || !PlaySoundW(wav.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT))

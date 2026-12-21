@@ -195,7 +195,7 @@ void Tick() {
         changed = true;
         std::wstring id = r.id;
         IslandNotify(T(L"Erinnerungen", L"Reminders"), r.title.empty() ? T(L"Neue Erinnerung", L"New Reminder") : r.title, DueText(r),
-                     L"", [id] { Open(id); });
+                     L"quasaros:reminders", [id] { Open(id); });
     }
     if (changed) Save();
 }
@@ -830,7 +830,7 @@ void TestCmd(const std::wstring& cmd) {
         // the next due reminder, as notification now
         Load();
         for (auto& r : g_rems) if (!r.done && !r.deleted && r.due > 0) {
-            IslandNotify(T(L"Erinnerungen", L"Reminders"), r.title, DueText(r));
+            IslandNotify(T(L"Erinnerungen", L"Reminders"), r.title, DueText(r), L"quasaros:reminders");
             break;
         }
     }

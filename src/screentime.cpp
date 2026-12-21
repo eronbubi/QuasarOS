@@ -139,10 +139,10 @@ void Sample() {
         double limS = lim->second * 60.0;
         if (a.secs >= limS - 300 && a.secs < limS && g_warned.insert(day + L"|" + key + L"|5").second)
             IslandNotify(T(L"Bildschirmzeit", L"Screen Time"), TF(L"Noch 5 Minuten für %s", L"5 minutes left for %s", a.name),
-                         TF(L"Dein Limit ist %s pro Tag.", L"Your limit is %s per day.", Dur(limS)));
+                         TF(L"Dein Limit ist %s pro Tag.", L"Your limit is %s per day.", Dur(limS)), L"quasaros:screentime");
         if (a.secs >= limS && g_warned.insert(day + L"|" + key + L"|0").second) {
             IslandNotify(T(L"Bildschirmzeit", L"Screen Time"), TF(L"Zeitlimit für %s erreicht", L"Time limit reached for %s", a.name),
-                         TF(L"Du hast %s heute benutzt.", L"You used it for %s today.", Dur(a.secs)), L"", [] { Open(L""); });
+                         TF(L"Du hast %s heute benutzt.", L"You used it for %s today.", Dur(a.secs)), L"quasaros:screentime", [] { Open(L""); });
             Save();
         }
     }

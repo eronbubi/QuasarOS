@@ -1,6 +1,7 @@
 // QuasarOS - Dynamic Island: small glyphs, picture loading and notification icons.
 #include "islandint.h"
 #include "shell.h"
+#include "qapps.h"
 
 namespace q::isl {
 
@@ -219,6 +220,7 @@ static bool IsPictureFile(const std::wstring& p) {
 
 void DrawNotifyIcon(ID2D1DeviceContext* dc, const std::wstring& icon, const D2D1_RECT_F& r, float alpha) {
     float sz = r.right - r.left;
+    if (icon.rfind(L"quasaros:", 0) == 0 && qapps::Has(L"quasaros." + icon.substr(9))) { qapps::DrawIcon(dc, icon.substr(9), r, alpha); return; }   // the built-in apps
     if (!icon.empty() && IsPictureFile(icon)) {
         if (ID2D1Bitmap* b = LoadPicture(dc, icon, (int)sz * 2)) {
             ComPtr<ID2D1RoundedRectangleGeometry> clip;

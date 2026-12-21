@@ -135,6 +135,7 @@ static bool ParseTime(const std::wstring& t, int& h, int& m) {
 static void Notify(const std::wstring& title, const std::wstring& text) {
     isl::NotifyItem n;
     n.app = T(L"Kurzbefehle", L"Shortcuts");
+    n.icon = L"quasaros:shortcuts";
     n.title = title;
     n.text = text;
     n.at = NowSeconds();
