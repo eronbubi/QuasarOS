@@ -793,6 +793,18 @@ public:
                             r.open = [day] { qapps::Open(L"calendar", day); };
                             results.push_back(r);
                         }
+                        if (off == 0)   // today: the reminders due today or overdue too
+                            for (auto& it : reminders::Today(4)) {
+                                Result r;
+                                r.section = std::wstring(T(L"Erinnerungen", L"Reminders")) + L" \u00B7 " + dayLabel;
+                                r.title = it.title.empty() ? std::wstring(T(L"Neue Erinnerung", L"New Reminder")) : it.title;
+                                r.subtitle = it.hasTime ? store::TimeText(it.due) : std::wstring(T(L"heute", L"today"));
+                                if (it.due < d0) r.subtitle = T(L"überfällig", L"overdue");
+                                r.icon = L"quasaros:reminders";
+                                std::wstring rid = it.id;
+                                r.open = [rid] { reminders::Open(rid); };
+                                results.push_back(r);
+                            }
                         if (shown == 0) {
                             Result r;
                             r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
