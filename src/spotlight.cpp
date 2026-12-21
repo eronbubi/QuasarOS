@@ -106,6 +106,58 @@ static bool TryCalc(const std::wstring& q, std::wstring& out) {
 static const wchar_t* kTagNames[7][2] = {{L"Rot", L"Red"}, {L"Orange", L"Orange"}, {L"Gelb", L"Yellow"}, {L"Grün", L"Green"},
                                          {L"Blau", L"Blue"}, {L"Lila", L"Purple"}, {L"Grau", L"Grey"}};
 
+// ---- Number bases (3.1): "255 in hex", "0xFF in dec", "42 in bin", or "0x1F" alone ----------------
+static bool ParseBaseNumber(const std::wstring& t, uint64_t& v, int& base) {
+    std::wstring s = t;
+    bool neg = !s.empty() && s[0] == L'-';
+    if (neg) s.erase(0, 1);
+    base = 10;
+    if (s.size() > 2 && s[0] == L'0' && (s[1] == L'x' || s[1] == L'b' || s[1] == L'o')) { base = s[1] == L'x' ? 16 : s[1] == L'b' ? 2 : 8; s.erase(0, 2); }
+    if (s.empty() || s.size() > 64) return false;
+    uint64_t r = 0;
+    for (wchar_t c : s) {
+        int d = c >= L'0' && c <= L'9' ? c - L'0' : c >= L'a' && c <= L'f' ? c - L'a' + 10 : 99;
+        if (d >= base) return false;
+        if (r > (~0ULL - (uint64_t)d) / (uint64_t)base) return false;   // does not fit 64 bits
+        r = r * (uint64_t)base + (uint64_t)d;
+    }
+    v = neg ? 0 - r : r;
+    return true;
+}
+static std::wstring BaseText(uint64_t v, int base, bool group) {
+    if (base == 10) return std::to_wstring((long long)v);
+    std::wstring d;
+    do { int k = (int)(v % (uint64_t)base); d.insert(d.begin(), (wchar_t)(k < 10 ? L'0' + k : L'A' + k - 10)); v /= (uint64_t)base; } while (v);
+    if (group && base == 2)
+        for (int i = (int)d.size() - 4; i > 0; i -= 4) d.insert((size_t)i, L" ");
+    return (base == 16 ? L"0x" : base == 2 ? L"0b" : L"0o") + d;
+}
+static bool BaseQuery(const std::wstring& text, std::wstring& shown, std::wstring& copy, std::wstring& from) {
+    std::wstring q = ToLower(text);
+    while (!q.empty() && iswspace(q.back())) q.pop_back();
+    while (!q.empty() && iswspace(q.front())) q.erase(q.begin());
+    std::wstring num = q, target;
+    for (const wchar_t* sep : {L" in ", L" to ", L" nach ", L" als "}) {
+        size_t k = q.find(sep);
+        if (k != std::wstring::npos) { num = q.substr(0, k); target = q.substr(k + wcslen(sep)); break; }
+    }
+    uint64_t v;
+    int fromBase;
+    if (!ParseBaseNumber(num, v, fromBase)) return false;
+    int to = 0;
+    if (target.empty()) { if (fromBase == 10) return false; to = 10; }   // "0x1F" alone: its decimal value
+    else if (target == L"hex" || target == L"hexadezimal" || target == L"hexadecimal") to = 16;
+    else if (target == L"bin" || target == L"binär" || target == L"binary" || target == L"dual") to = 2;
+    else if (target == L"oct" || target == L"okt" || target == L"oktal" || target == L"octal") to = 8;
+    else if (target == L"dec" || target == L"dez" || target == L"dezimal" || target == L"decimal") to = 10;
+    else return false;
+    if (to == fromBase) return false;   // nothing to convert
+    shown = BaseText(v, to, true);
+    copy = BaseText(v, to, false);
+    from = BaseText(v, fromBase, true);
+    return true;
+}
+
 // Own names the user gave the colours in Dateien (file-tag-names.txt: "<index> <name>" per line).
 static std::wstring OwnTagName(int color) {
     std::string bytes;
@@ -592,6 +644,16 @@ public:
                     r.open = [] { qapps::Open(L"clock", L"world"); };
                     results.push_back(r);
                 }
+            }
+            std::wstring bShown, bCopy, bFrom;
+            if (BaseQuery(field.text, bShown, bCopy, bFrom)) {
+                Result r;
+                r.section = T(L"Umrechnen", L"Conversion");
+                r.title = bShown;
+                r.subtitle = bFrom + L" \u00B7 " + T(L"Eingabetaste kopiert das Ergebnis", L"Return copies the result");
+                r.glyph = 1;
+                r.open = [bCopy] { CopyToClipboard(bCopy); };
+                results.push_back(r);
             }
             std::wstring conv, from;
             if (units::TryQuery(field.text, conv, from)) {
