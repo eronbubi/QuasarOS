@@ -318,13 +318,24 @@ public:
             D2D1_RECT_F ir = RectF(x, y, S(50), S(50));
             if (kind == 0) qapps::DrawIcon(dc, L"shortcuts", ir);
             else {
-                FillSquircle(dc, D2D1::RectF(ir.left + S(3.5f), ir.top + S(3.5f), ir.right - S(3.5f), ir.bottom - S(3.5f)), S(10), kind == 1 ? Hex(0xFF9500) : Hex(0x2C2C2E));
+                FillSquircle(dc, D2D1::RectF(ir.left + S(3.5f), ir.top + S(3.5f), ir.right - S(3.5f), ir.bottom - S(3.5f)), S(10),
+                             kind == 1 ? Hex(0xFF9500) : kind == 3 ? Hex(0x0A84FF) : Hex(0x2C2C2E));
                 float mx = (ir.left + ir.right) / 2, my = (ir.top + ir.bottom) / 2;
                 if (kind == 1) {   // Markup: a white arrow on orange
                     auto* b = Brush(dc, Hex(0xFFFFFF));
                     dc->DrawLine(D2D1::Point2F(mx - S(11), my + S(11)), D2D1::Point2F(mx + S(9), my - S(9)), b, S(3));
                     dc->DrawLine(D2D1::Point2F(mx + S(11), my - S(11)), D2D1::Point2F(mx + S(1), my - S(10)), b, S(3));
                     dc->DrawLine(D2D1::Point2F(mx + S(11), my - S(11)), D2D1::Point2F(mx + S(10), my - S(1)), b, S(3));
+                } else if (kind == 3) {   // Live Text: text lines inside a viewfinder
+                    auto* b = Brush(dc, Hex(0xFFFFFF));
+                    float k = S(13);
+                    dc->DrawLine(D2D1::Point2F(mx - k, my - k), D2D1::Point2F(mx - k + S(6), my - k), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx - k, my - k), D2D1::Point2F(mx - k, my - k + S(6)), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx + k, my + k), D2D1::Point2F(mx + k - S(6), my + k), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx + k, my + k), D2D1::Point2F(mx + k, my + k - S(6)), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx - S(7), my - S(4)), D2D1::Point2F(mx + S(7), my - S(4)), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx - S(7), my + S(1)), D2D1::Point2F(mx + S(7), my + S(1)), b, S(2.2f));
+                    dc->DrawLine(D2D1::Point2F(mx - S(7), my + S(6)), D2D1::Point2F(mx + S(2), my + S(6)), b, S(2.2f));
                 } else {           // tags: three coloured dots
                     const uint32_t col[3] = {0xFF3B30, 0xFFCC00, 0x0A84FF};
                     for (int i = 0; i < 3; ++i) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(mx - S(11) + i * S(11), my), S(6), S(6)), Brush(dc, Hex(col[i])));
@@ -336,12 +347,14 @@ public:
         };
         row(1, T(L"Markieren", L"Markup"), T(L"Klick auf das Vorschaubild nach einem Bildschirmfoto: Pfeile, Text, Verpixeln, Zuschneiden",
                                           L"Click the thumbnail after a screenshot: arrows, text, pixelate, crop"));
+        row(3, T(L"Live Text", L"Live Text"), T(L"Text aus Bildern und Bildschirmfotos kopieren, erkannt auf dem PC",
+                                               L"Copy the text from pictures and screenshots, recognised on the PC"));
         row(0, T(L"Kurzbefehle", L"Shortcuts"), T(L"Mehrere Schritte auf einmal, von Hand, beim Start oder jeden Tag zur gleichen Zeit",
                                                L"Several steps at once, by hand, at start or every day at the same time"));
         row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags; alles mit einer Farbe in der Seitenleiste",
                                                                     L"Right-click > Tags; everything with one colour in the sidebar"));
-        DrawText(dc, T(L"Dazu: Passwort und Wiederherstellungsschlüssel des Accounts ändern, sicherer synchronisieren.",
-                       L"Plus: change the account's password and recovery key, safer syncing."),
+        DrawText(dc, T(L"Dazu: Umrechnen in Spotlight, Schnelle Notiz, neuer Account-Schlüssel, sicherer synchronisieren.",
+                       L"Plus: conversions in Spotlight, Quick Note, a new account key, safer syncing."),
                  Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
