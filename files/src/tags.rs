@@ -15,6 +15,9 @@ struct Store {
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
 fn file() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    return Some(std::env::temp_dir().join(format!("quasar-tags-test-{}.txt", std::process::id())));
+    #[cfg(not(test))]
     Some(crate::theme::quasar_settings_path()?.with_file_name("file-tags.txt"))
 }
 
@@ -27,7 +30,7 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
                 if let Some((bits, path)) = line.split_once(' ') {
                     if let Ok(b) = bits.parse::<u8>() {
                         if b != 0 && !path.is_empty() {
-                            map.insert(path.to_lowercase(), (path.to_string(), b & 0x7F));
+                            map.insert(key(path), (path.to_string(), b & 0x7F));
                         }
                     }
                 }
@@ -93,7 +96,7 @@ pub fn moved(old: &str, new: &str) {
                 let skip = old.trim_end_matches('\\').chars().count();
                 let rest: String = path.chars().skip(skip).collect();
                 let np = format!("{}{}", new, rest);
-                s.map.insert(np.to_lowercase(), (np, b));
+                s.map.insert(key(&np), (np, b));
             }
         }
         save(s);
@@ -106,4 +109,41 @@ pub fn tagged(color: usize) -> Vec<String> {
         return Vec::new();
     }
     with(|s| s.map.values().filter(|(_, b)| b & (1 << color) != 0).map(|(p, _)| p.clone()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_get_move_and_keys() {
+        let a = r"C:\Users\x\Docs\Plan.txt".to_string();
+        let dir = r"C:\Users\x\Docs".to_string();
+        let inner = r"C:\Users\x\Docs\Sub\Bild.png".to_string();
+        set(&[a.clone(), inner.clone()], 0, true);
+        set(&[a.clone()], 4, true);
+        assert_eq!(get(&a), 0b1_0001);
+        // case and slashes do not matter
+        assert_eq!(get(r"c:/users/x/docs/plan.TXT"), 0b1_0001);
+        // turning a colour off keeps the others; the last one removes the entry
+        set(&[a.clone()], 0, false);
+        assert_eq!(get(&a), 0b1_0000);
+        // a moved folder takes the tags of everything inside along
+        moved(&dir, r"D:\Archiv\Docs");
+        assert_eq!(get(&a), 0);
+        assert_eq!(get(r"D:\Archiv\Docs\Plan.txt"), 0b1_0000);
+        assert_eq!(get(r"D:\Archiv\Docs\Sub\Bild.png"), 0b1);
+        // a folder whose name only starts the same is not touched
+        set(&[r"C:\A\Docs2\x.txt".to_string()], 2, true);
+        moved(r"C:\A\Docs", r"C:\A\Neu");
+        assert_eq!(get(r"C:\A\Docs2\x.txt"), 0b100);
+        // non-ASCII names survive a move
+        set(&[r"C:\Ä\Ölfarbe.png".to_string()], 5, true);
+        moved(r"C:\Ä", r"C:\Übung");
+        assert_eq!(get(r"C:\Übung\Ölfarbe.png"), 0b10_0000);
+        let mut blue = tagged(4);
+        blue.sort();
+        assert_eq!(blue, vec![r"D:\Archiv\Docs\Plan.txt".to_string()]);
+        let _ = std::fs::remove_file(file().unwrap());
+    }
 }
