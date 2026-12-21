@@ -581,7 +581,7 @@ public:
                 }
                 return true;
             }
-            if (ctrl && vk == 'Z') { finishText(); undo(); return true; }
+            if (ctrl && vk == 'Z') { undo(); return true; }   // undo() handles the open text itself
             return vk != VK_TAB && !ctrl;   // typing goes to the text (chr)
         }
         if (ctrl && vk == 'Z' && !shift) { undo(); return true; }
@@ -754,6 +754,16 @@ public:
 
 static MarkupWin* g_win = nullptr;
 
+bool HandleCopyData(LPARAM lp) {
+    auto* cds = (COPYDATASTRUCT*)lp;
+    if (!cds || cds->dwData != 0x51464D4B || !cds->lpData || cds->cbData >= 4096) return false;
+    std::wstring p((const wchar_t*)cds->lpData, cds->cbData / sizeof(wchar_t));
+    while (!p.empty() && p.back() == 0) p.pop_back();
+    if (!CanOpen(p)) return false;
+    PostToMain([p] { Open(p, false); });   // not inside SendMessage: the sender waits
+    return true;
+}
+
 bool Open(const std::wstring& path, bool fromScreenshot) {
     if (!g_win) g_win = new MarkupWin();
     if (!g_win->load(path, fromScreenshot)) { Log(L"markup: cannot read %s", path.c_str()); return false; }
@@ -774,6 +784,14 @@ void TestCmd(const std::wstring& cmd) {
         std::wstring p, flag;
         ws >> p >> flag;
         Open(p, flag == L"shot");
+        return;
+    }
+    if (op == L"viacopydata") {   // as Dateien asks for it (right-click > Markup)
+        std::wstring p;
+        std::getline(ws, p);
+        if (!p.empty() && p[0] == L' ') p.erase(0, 1);
+        COPYDATASTRUCT cds{0x51464D4B, (DWORD)(p.size() * sizeof(wchar_t)), (PVOID)p.data()};
+        Log(L"markup: copydata answered %d", HandleCopyData((LPARAM)&cds) ? 1 : 0);
         return;
     }
     if (!g_win || !g_win->isOpen()) { Log(L"markup: not open"); return; }

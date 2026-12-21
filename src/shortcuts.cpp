@@ -100,8 +100,7 @@ static void Save() {
     for (auto& s : g_list) {
         std::wstring acts;
         for (auto& a : s.actions) acts += a.kind + L"\t" + store::Esc(a.arg) + L"\n";
-        wchar_t mod[32];
-        swprintf_s(mod, L"%.0f", s.modified);
+        std::wstring mod = std::isfinite(s.modified) && s.modified > 0 && s.modified < 1e15 ? std::to_wstring((long long)s.modified) : L"0";
         std::wstring num = std::to_wstring(s.trigger) + L"\t" + store::Esc(s.time.substr(0, 16)) + L"\t" + std::to_wstring(s.days) + L"\t" +
                            (s.enabled ? L"1" : L"0") + L"\t" + std::to_wstring(s.color) + L"\t" + mod;
         lines.push_back(L"K\t" + s.id + L"\t" + store::Esc(s.name) + L"\t" + num + L"\t" + store::Esc(acts));
@@ -256,7 +255,9 @@ void Tick() {
     // QuasarOS has started (and the app list is there, so "Open App" finds the apps)
     if (!started && n >= 10 && (!apps::Loading() || n >= 120)) {
         started = true;
-        for (auto& s : g_list) if (s.enabled && s.trigger == kStart) Run(s.id);
+        std::vector<std::wstring> ids;   // Run can open a box whose message loop lets the list change
+        for (auto& s : g_list) if (s.enabled && s.trigger == kStart) ids.push_back(s.id);
+        for (auto& id : ids) Run(id);
     }
     if (n % 5 != 0) return;
     SYSTEMTIME st;
@@ -265,6 +266,7 @@ void Tick() {
     std::wstring today = store::DayKey(store::Now());
     KeyFile state;
     bool loaded = false;
+    std::vector<std::wstring> due;   // run after the loop: an action's box could let the list change
     for (auto& s : g_list) {
         int h, m;
         if (!s.enabled || s.trigger != kDaily || !(s.days & dayBit) || !ParseTime(s.time, h, m)) continue;
@@ -274,8 +276,9 @@ void Tick() {
         if (state.get(L"day." + s.id, L"") == today) continue;
         state.set(L"day." + s.id, today);
         state.save(StatePath());
-        Run(s.id);
+        due.push_back(s.id);
     }
+    for (auto& id : due) Run(id);
 }
 
 std::vector<Tile> Tiles(int max) {

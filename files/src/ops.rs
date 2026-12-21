@@ -257,6 +257,34 @@ static OP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Sends `op=<id>;state=<s>;pct=<n>;name=<text>` (UTF-16, no terminating zero) to the window of
 /// class QuasarOSMain, if QuasarOS runs. Never waits long for a hung shell.
+/// A picture QuasarOS's Markup can open, while QuasarOS runs.
+pub fn markup_possible(path: &str) -> bool {
+    const EXT: [&str; 10] = ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "heic", "jfif"];
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if !path.contains('.') || !EXT.contains(&ext.as_str()) {
+        return false;
+    }
+    unsafe { FindWindowW(w!("QuasarOSMain"), None).map(|h| !h.is_invalid()).unwrap_or(false) }
+}
+
+/// Asks QuasarOS to open the picture in Markup ("QFMK"); the copy keeps the original.
+pub fn open_markup(path: &str) {
+    unsafe {
+        let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };
+        if target.is_invalid() {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(target, Some(&mut pid));
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid); // the Markup window may come to the front
+        }
+        let w: Vec<u16> = path.encode_utf16().collect();
+        let cds = COPYDATASTRUCT { dwData: 0x51464D4B, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
+        let _ = SendMessageTimeoutW(target, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, None);
+    }
+}
+
 fn send_progress(from: SendHwnd, text: &str) {
     unsafe {
         let Ok(target) = FindWindowW(w!("QuasarOSMain"), None) else { return };

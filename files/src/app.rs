@@ -2284,6 +2284,10 @@ impl App {
         }
         if single {
             m.push(MItem::new(tr(T::QuickLook), 24).key(&i18n::key("Space")));
+            // pictures open in QuasarOS's Markup when QuasarOS runs
+            if paths.first().map(|p| ops::markup_possible(p)).unwrap_or(false) {
+                m.push(MItem::new(tr(T::Markup), 40));
+            }
         }
         m.push(MItem::sep());
         m.push(MItem::new(tr(T::MoveToTrash), 3).key(&i18n::key("Del")));
@@ -2512,6 +2516,11 @@ impl App {
                 }
             }
             24 => self.ql_open(),
+            40 => {
+                if let Some(p) = paths.first() {
+                    ops::open_markup(p);
+                }
+            }
             26 => self.refresh(),
             27 => {
                 if let Some(d) = dir {

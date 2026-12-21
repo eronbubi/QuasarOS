@@ -172,6 +172,7 @@ pub enum T {
     TagPurple,
     TagGrey,
     NoTagged,
+    Markup,
 }
 
 /// Translations in the order en, de, ru, zh, hi, ar.
@@ -280,6 +281,7 @@ fn row(t: T) -> [&'static str; 6] {
         OpticalDrive => ["CD Drive", "CD-Laufwerk", "CD-дисковод", "CD 驱动器", "CD ड्राइव", "محرك أقراص مضغوطة"],
         Today => ["Today", "Heute", "Сегодня", "今天", "आज", "اليوم"],
         Yesterday => ["Yesterday", "Gestern", "Вчера", "昨天", "कल", "أمس"],
+        Markup => ["Markup", "Markieren", "Разметка", "标记", "मार्कअप", "التعليق التوضيحي"],
         Tags => ["Tags", "Tags", "Теги", "标签", "टैग", "الوسوم"],
         TagRed => ["Red", "Rot", "Красный", "红色", "लाल", "أحمر"],
         TagOrange => ["Orange", "Orange", "Оранжевый", "橙色", "नारंगी", "برتقالي"],
