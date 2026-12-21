@@ -16,6 +16,7 @@ struct Alarm {
     std::wstring id;
     int h = 7, m = 0;
     int days = 0;        // 0 = once, else bit 0 = Monday ... bit 6 = Sunday
+    int sound = 1;       // Windows' "Alarm01.wav" ... "Alarm10.wav"
     bool on = true;
     std::wstring label;
 };
@@ -51,6 +52,7 @@ static void Load() {
         a.days = _wtoi(f[4].c_str()) & 0x7F;
         a.on = f[5] == L"1";
         a.label = store::Unesc(f[6]);
+        a.sound = f.size() > 7 ? std::clamp(_wtoi(f[7].c_str()), 1, 10) : 1;   // older files have no sound
         g_alarms.push_back(a);
     }
 }
@@ -59,7 +61,7 @@ static void Save() {
     std::vector<std::wstring> lines;
     for (auto& a : g_alarms)
         lines.push_back(L"A\t" + a.id + L"\t" + std::to_wstring(a.h) + L"\t" + std::to_wstring(a.m) + L"\t" + std::to_wstring(a.days) + L"\t" +
-                        (a.on ? L"1" : L"0") + L"\t" + store::Esc(a.label));
+                        (a.on ? L"1" : L"0") + L"\t" + store::Esc(a.label) + L"\t" + std::to_wstring(a.sound));
     store::WriteLines(FilePath(), lines);
 }
 
@@ -92,13 +94,19 @@ static std::wstring DaysText(int days) {
     return s;
 }
 
-static void Ring(const std::wstring& title, const std::wstring& text) {
+static std::wstring SoundFile(int sound) {
+    wchar_t win[MAX_PATH];
+    GetWindowsDirectoryW(win, MAX_PATH);
+    wchar_t name[32];
+    swprintf_s(name, L"\\Media\\Alarm%02d.wav", std::clamp(sound, 1, 10));
+    return std::wstring(win) + name;
+}
+
+static void Ring(const std::wstring& title, const std::wstring& text, int sound = 1) {
     Log(L"clock: ring %s", title.c_str());
     IslandNotify(T(L"Uhr", L"Clock"), title, text, L"");
     if (g.headless) return;
-    wchar_t win[MAX_PATH];
-    GetWindowsDirectoryW(win, MAX_PATH);
-    std::wstring wav = std::wstring(win) + L"\\Media\\Alarm01.wav";
+    std::wstring wav = SoundFile(sound);
     if (GetFileAttributesW(wav.c_str()) == INVALID_FILE_ATTRIBUTES || !PlaySoundW(wav.c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT))
         PlaySoundW(L"SystemExclamation", nullptr, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
 }
@@ -262,7 +270,7 @@ public:
     int tab = 0;   // 0 world, 1 alarms, 2 stopwatch, 3 timer
     D2D1_RECT_F tabSeg{}, addBtn{};
     std::vector<std::pair<D2D1_RECT_F, int>> cityHits, alarmHits, switchHits;
-    D2D1_RECT_F leftBtn{}, rightBtn{}, delBtn{};
+    D2D1_RECT_F leftBtn{}, rightBtn{}, delBtn{}, soundRc{};
     D2D1_RECT_F dayRc[7]{};
     std::vector<std::pair<D2D1_RECT_F, int>> presetHits;
     std::wstring sel;                 // the alarm being edited
@@ -459,7 +467,7 @@ public:
             DrawText(dc, T(L"Keine Wecker. Mit + einen hinzufügen.", L"No alarms. Add one with +."), Font(S(13), Weight::Regular, true), D2D1::RectF(b.left, b.top + S(120), b.right, b.top + S(140)), p.sub);
         // the selected alarm: time, label, days, delete
         for (auto& d : dayRc) d = {};
-        delBtn = {};
+        delBtn = soundRc = {};
         if (Alarm* a = cur()) {
             float ey = b.bottom - S(140);
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(b.left + S(20), ey, b.right - S(20), b.bottom - S(12)), S(12), S(12)), Brush(dc, p.card));
@@ -479,7 +487,13 @@ public:
             float dw = std::max(S(114), MeasureText(T(L"Wecker löschen", L"Delete Alarm"), Font(S(13))).width + S(32));   // long in Russian
             delBtn = D2D1::RectF(b.right - S(36) - dw, ey + S(92), b.right - S(36), ey + S(118));
             DrawPushButton(dc, delBtn, T(L"Wecker löschen", L"Delete Alarm"), false, hot(delBtn));
-            DrawText(dc, DaysText(a->days), Font(S(12)), D2D1::RectF(b.left + S(36), ey + S(96), delBtn.left - S(10), ey + S(116)), p.sub, true);
+            // the sound: a pill with a menu, like the units in the Calculator
+            DrawText(dc, T(L"Ton", L"Sound"), Font(S(12), Weight::Semibold), D2D1::RectF(b.left + S(36), ey + S(98), b.left + S(130), ey + S(118)), p.sub, true);
+            std::wstring st = TF(L"Alarm %s", L"Alarm %s", std::to_wstring(a->sound)) + L"  \u2304";
+            float sw = MeasureText(st, Font(S(12), Weight::Medium)).width + S(18);
+            soundRc = D2D1::RectF(b.left + S(130), ey + S(93), b.left + S(130) + sw, ey + S(117));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(soundRc, S(12), S(12)), Brush(dc, hot(soundRc) ? p.hover : p.field));
+            DrawText(dc, st, Font(S(12), Weight::Medium), D2D1::RectF(soundRc.left + S(9), soundRc.top, soundRc.right, soundRc.bottom), p.text, true);
         }
     }
 
@@ -667,6 +681,24 @@ public:
             if (Alarm* a = cur()) {
                 for (int d = 0; d < 7; ++d)
                     if (PtIn(dayRc[d], px, py)) { a->days ^= 1 << d; Save(); invalidate(); return; }
+                if (PtIn(soundRc, px, py)) {   // the ten Windows alarm sounds; picking one plays it
+                    std::vector<MenuItem> items;
+                    std::wstring id = a->id;
+                    for (int k = 1; k <= 10; ++k) {
+                        MenuItem m;
+                        m.text = TF(L"Alarm %s", L"Alarm %s", std::to_wstring(k));
+                        m.checked = a->sound == k;
+                        m.action = [this, id, k] {
+                            for (auto& x : g_alarms) if (x.id == id) x.sound = k;
+                            Save();
+                            if (!g.headless) PlaySoundW(SoundFile(k).c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+                            invalidate();
+                        };
+                        items.push_back(m);
+                    }
+                    popup(items, soundRc.left, soundRc.bottom + S(4));
+                    return;
+                }
                 if (PtIn(delBtn, px, py)) {
                     std::wstring gone = sel;
                     sel.clear();
@@ -833,7 +865,8 @@ void Tick() {
     Load();
     if (g_alarms.empty()) return;
     bool changed = false;
-    std::vector<std::pair<std::wstring, std::wstring>> ring;   // label, time
+    struct RingItem { std::wstring label, time; int sound; };
+    std::vector<RingItem> ring;
     for (auto& a : g_alarms) {
         if (!a.on) continue;
         for (int64_t idx = from; idx <= now; ++idx) {
@@ -841,13 +874,13 @@ void Tick() {
             if (a.h != m.wHour || a.m != m.wMinute) continue;
             int dayBit = 1 << ((m.wDayOfWeek + 6) % 7);   // Monday = bit 0
             if (a.days != 0 && !(a.days & dayBit)) continue;
-            ring.push_back({a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label, Two(a.h) + L":" + Two(a.m)});
+            ring.push_back({a.label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : a.label, Two(a.h) + L":" + Two(a.m), a.sound});
             if (a.days == 0) { a.on = false; changed = true; }   // a one-time alarm turns itself off
             break;
         }
     }
     if (changed) Save();
-    for (auto& r : ring) Ring(r.first, r.second);
+    for (auto& r : ring) Ring(r.label, r.time, r.sound);
     if (!ring.empty() && g_app && g_app->isOpen()) g_app->invalidate();
 }
 
@@ -898,6 +931,11 @@ void TestCmd(const std::wstring& cmd) {
         size_t before = (Load(), g_alarms.size());
         ht[4] = HitAndClick(g_app, g_app->addBtn, true);
         Log(L"clock clicktest: hit %d %d %d %d add %d, tab now %d, alarms %d -> %d", ht[0], ht[1], ht[2], ht[3], ht[4], g_app->tab, (int)before, (int)g_alarms.size());
+    }
+    else if (op == L"sound") {   // the selected alarm's sound, as the menu sets it
+        int k = std::clamp(_wtoi(rest.c_str()), 1, 10);
+        for (auto& x : g_alarms) if (x.id == g_app->sel) x.sound = k;
+        Save();
     }
     else if (op == L"ringcheck") { g_lastMinute = 0; Tick(); }   // as at start: this minute is checked again
     else if (op == L"durtest") {   // the duration parser against a fixed table
