@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "qapps.h"
 #include "notes.h"
+#include "shortcuts.h"
 #include "reminders.h"
 #include "calendar.h"
 #include "textfield.h"
@@ -346,6 +347,16 @@ public:
                     r.icon = L"quasaros:reminders";
                     std::wstring id = h.id;
                     r.open = [id] { qapps::Open(L"reminders", id); };
+                    results.push_back(r);
+                }
+                for (auto& h : shortcuts::Search(field.text, 3)) {   // 3.1: run a shortcut
+                    Result r;
+                    r.section = T(L"Kurzbefehle", L"Shortcuts");
+                    r.title = h.name;
+                    r.subtitle = T(L"Kurzbefehl ausführen", L"Run shortcut");
+                    r.icon = L"quasaros:shortcuts";
+                    std::wstring id = h.id;
+                    r.open = [id] { shortcuts::Run(id); };
                     results.push_back(r);
                 }
                 for (auto& o : calendar::Search(field.text, 3)) {

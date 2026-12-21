@@ -26,6 +26,7 @@ Q_APP_MODULE(calendar)
 Q_APP_MODULE(screentime)
 Q_APP_MODULE(account)
 #include "account.h"
+#include "shortcuts.h"
 
 namespace q::qapps {
 
@@ -47,6 +48,7 @@ static const Def kApps[] = {
     {L"calculator", L"Rechner", L"Calculator", calculator::Open, calculator::IsOpen, calculator::Close, calculator::Window, calculator::TestCmd},
     {L"activity", L"Aktivitätsanzeige", L"Activity Monitor", activity::Open, activity::IsOpen, activity::Close, activity::Window, activity::TestCmd},
     {L"screentime", L"Bildschirmzeit", L"Screen Time", screentime::Open, screentime::IsOpen, screentime::Close, screentime::Window, screentime::TestCmd},
+    {L"shortcuts", L"Kurzbefehle", L"Shortcuts", shortcuts::Open, shortcuts::IsOpen, shortcuts::Close, shortcuts::Window, shortcuts::TestCmd},
     {L"account", L"QuasarOS-Account", L"QuasarOS Account", account::Open, account::IsOpen, account::Close, account::Window, account::TestCmd},
 };
 
@@ -110,6 +112,7 @@ void Tick() {
     ++n;
     if (n == 1) account::Start();
     account::Tick();
+    shortcuts::Tick();
     if (n % 5 == 0) screentime::Sample();
     if (n % 30 == 3) { reminders::Tick(); calendar::Tick(); }
     // dynamic wallpaper: a new light when the time of day changes
@@ -241,6 +244,28 @@ void DrawIcon(ID2D1DeviceContext* dc, const std::wstring& idIn, const D2D1_RECT_
         s2->EndFigure(D2D1_FIGURE_END_CLOSED);
         s2->Close();
         dc->FillGeometry(sand.Get(), Brush(dc, Hex(0xFFD60A)));
+    } else if (id == L"shortcuts") {
+        Plate(dc, r, Hex(0x5E5CE6), b);
+        s = b.right - b.left;
+        // two stacked tiles with a lightning bolt
+        D2D1_RECT_F back = RectF(b.left + s * 0.30f, b.top + s * 0.18f, s * 0.48f, s * 0.48f);
+        FillSquircle(dc, back, s * 0.12f, Rgba(1, 1, 1, 0.35f));
+        D2D1_RECT_F front = RectF(b.left + s * 0.20f, b.top + s * 0.32f, s * 0.50f, s * 0.50f);
+        FillSquircle(dc, front, s * 0.12f, Hex(0xFFFFFF));
+        float fx = front.left, fy = front.top, fs = front.right - front.left;
+        ComPtr<ID2D1PathGeometry> g;
+        ComPtr<ID2D1GeometrySink> k;
+        if (SUCCEEDED(gfx.d2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k))) {
+            k->BeginFigure(D2D1::Point2F(fx + fs * 0.58f, fy + fs * 0.14f), D2D1_FIGURE_BEGIN_FILLED);
+            k->AddLine(D2D1::Point2F(fx + fs * 0.26f, fy + fs * 0.56f));
+            k->AddLine(D2D1::Point2F(fx + fs * 0.48f, fy + fs * 0.56f));
+            k->AddLine(D2D1::Point2F(fx + fs * 0.40f, fy + fs * 0.88f));
+            k->AddLine(D2D1::Point2F(fx + fs * 0.76f, fy + fs * 0.42f));
+            k->AddLine(D2D1::Point2F(fx + fs * 0.54f, fy + fs * 0.42f));
+            k->EndFigure(D2D1_FIGURE_END_CLOSED);
+            k->Close();
+            dc->FillGeometry(g.Get(), Brush(dc, Hex(0x5E5CE6)));
+        }
     } else if (id == L"account") {
         Plate(dc, r, Hex(0x0A84FF), b);
         s = b.right - b.left;
