@@ -46,6 +46,7 @@ int WorldClockCityCount();
 std::wstring WorldClockCityName(int i);
 std::vector<int> WorldClockCities(const std::wstring& opt);
 bool WorldClockTime(int i, SYSTEMTIME& out);   // the city's local time now
+int WorldClockFind(const std::wstring& lowerName); // a city by its German or English name (lower case), or -1
 bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r);   // lx/ly: inside r (0,0 = top left)
 bool KeyExtra(UINT vk);
 bool CharExtra(wchar_t c);

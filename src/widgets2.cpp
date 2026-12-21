@@ -607,6 +607,12 @@ bool NeedCity(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const Pal& p, const 
 int WorldClockCityCount() { return (int)Zones().size(); }
 std::wstring WorldClockCityName(int i) { auto& z = Zones(); return i >= 0 && i < (int)z.size() ? std::wstring(T(z[i].de, z[i].en)) : L""; }
 std::vector<int> WorldClockCities(const std::wstring& opt) { return CitiesOf(opt); }
+int WorldClockFind(const std::wstring& lowerName) {
+    auto& z = Zones();
+    for (int i = 0; i < (int)z.size(); ++i)
+        if (lowerName == ToLower(z[i].de) || lowerName == ToLower(z[i].en) || lowerName == ToLower(T(z[i].de, z[i].en))) return i;
+    return -1;
+}
 bool WorldClockTime(int i, SYSTEMTIME& out) {
     auto& z = Zones();
     SYSTEMTIME utc;

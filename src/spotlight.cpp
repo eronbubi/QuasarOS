@@ -552,6 +552,45 @@ public:
                     }
                 }
             }
+            // "Uhrzeit in Tokio", "time in London": the time there, from the Clock's world clock cities
+            {
+                std::wstring lq = ToLower(field.text);
+                while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
+                while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
+                std::wstring city;
+                for (const wchar_t* pre : {L"uhrzeit in ", L"zeit in ", L"wie spät ist es in ", L"time in ", L"what time is it in ", L"uhrzeit ", L"time "}) {
+                    std::wstring p = pre;
+                    if (lq.size() > p.size() && lq.compare(0, p.size(), p) == 0) { city = lq.substr(p.size()); break; }
+                }
+                while (!city.empty() && (city.back() == L'?' || iswspace(city.back()))) city.pop_back();
+                int ci = city.empty() ? -1 : wk::WorldClockFind(city);
+                SYSTEMTIME there;
+                if (ci >= 0 && wk::WorldClockTime(ci, there)) {
+                    SYSTEMTIME here;
+                    GetLocalTime(&here);
+                    // the difference in hours (also half hours, e.g. Mumbai)
+                    FILETIME a, b;
+                    SystemTimeToFileTime(&there, &a);
+                    SystemTimeToFileTime(&here, &b);
+                    long long d = ((long long)ULARGE_INTEGER{{a.dwLowDateTime, a.dwHighDateTime}}.QuadPart - (long long)ULARGE_INTEGER{{b.dwLowDateTime, b.dwHighDateTime}}.QuadPart) / 10000000LL;
+                    long long mins = (d + (d >= 0 ? 30 : -30)) / 60;
+                    wchar_t hm[8], diff[32];
+                    swprintf_s(hm, L"%02d:%02d", there.wHour, there.wMinute);
+                    if (mins == 0) diff[0] = 0;
+                    else if (mins % 60 == 0) swprintf_s(diff, L"%+lld Std.", mins / 60);
+                    else swprintf_s(diff, L"%+lld:%02lld Std.", mins / 60, (mins < 0 ? -mins : mins) % 60);
+                    std::wstring diffS = diff;
+                    if (g.lang == Lang::en) for (size_t k = diffS.find(L" Std."); k != std::wstring::npos; k = std::wstring::npos) diffS.replace(k, 5, L" h");
+                    double dayKey = store::Now() + (double)d;
+                    Result r;
+                    r.section = T(L"Uhrzeit", L"Time");
+                    r.title = std::wstring(hm) + L" \u00B7 " + wk::WorldClockCityName(ci);
+                    r.subtitle = store::LongDate(dayKey, false) + (diffS.empty() ? std::wstring(T(L" \u00B7 gleiche Zeit wie hier", L" \u00B7 same time as here")) : L" \u00B7 " + diffS);
+                    r.icon = L"quasaros:clock";
+                    r.open = [] { qapps::Open(L"clock", L"world"); };
+                    results.push_back(r);
+                }
+            }
             std::wstring conv, from;
             if (units::TryQuery(field.text, conv, from)) {
                 Result r;
