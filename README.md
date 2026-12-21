@@ -13,7 +13,7 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
   <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Dateien-000000?style=for-the-badge&logo=rust&logoColor=white">
   <img alt="Direct3D 11" src="https://img.shields.io/badge/Direct3D-11-5E5E5E?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/Version-3.0.0-34C759?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/Version-3.0.1-34C759?style=for-the-badge">
   <a href="LICENSE"><img alt="Lizenz: nutzen und teilen" src="https://img.shields.io/badge/Lizenz-nutzen_%26_teilen-FF9500?style=for-the-badge"></a>
 </p>
 
@@ -39,6 +39,17 @@ Darunter bleibt alles Windows, und ein Tastendruck bringt Windows genau so zurü
 <img src="docs/desktop.jpg" alt="QuasarOS-Schreibtisch mit Menüleiste, Dock, Dateien und QuasarOS-Einstellungen" width="100%">
 
 <br>
+
+## Neu in 3.0.1
+
+Mehr Kontrolle über den QuasarOS-Account, in der App und auf der Website:
+
+* **Passwort ändern**: mit dem aktuellen Passwort. Alle anderen Geräte werden abgemeldet; der Datenschlüssel
+  bleibt gleich, nichts muss neu hochgeladen werden.
+* **Neuer Wiederherstellungsschlüssel**: ersetzt den alten sofort, zum Beispiel wenn er irgendwo gelandet ist,
+  wo er nicht hingehört. Wird einmal angezeigt.
+* **Geräte**: Die App zeigt alle angemeldeten PCs und Browser und kann alle anderen abmelden.
+* Auf der Website lassen sich die Notizen nach dem Neuladen mit dem Passwort wieder entsperren.
 
 ## Neu in 3.0
 
@@ -72,7 +83,10 @@ sie offen sind.
   Runden). Einer meldet an, der andere öffnet den Datenschlüssel. Jede Datei wird auf dem PC mit AES-256-GCM
   verschlüsselt; der Server sieht weder Passwort noch Inhalte.
 * **Wiederherstellungsschlüssel**: Beim Erstellen einmal angezeigt. Wer Passwort und Schlüssel verliert, kommt
-  nicht mehr an die Daten im Account; auf den PCs bleibt alles.
+  nicht mehr an die Daten im Account; auf den PCs bleibt alles. Wer den Schlüssel und die E-Mail kennt, kann die
+  Daten lesen: offline aufbewahren. Ein neuer Schlüssel (App → Sicherheit) macht den alten sofort ungültig.
+* **Passwort und Geräte**: App → Sicherheit ändert das Passwort und meldet dabei alle anderen Geräte ab;
+  App → Geräte zeigt, wo der Account angemeldet ist.
 * **Was synchronisiert wird**: pro PC wählbar. KI, Stimme und was nur zu einem PC gehört, bleibt dort. Ändern
   zwei PCs gleichzeitig, wird pro Einstellung und pro Eintrag zusammengeführt.
 * Die Anmeldung liegt mit Windows-DPAPI geschützt in `account.dat` im Datenordner.
