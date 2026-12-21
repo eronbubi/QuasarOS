@@ -62,10 +62,11 @@ void IslandStopTimer();
 bool IslandTimerActive();
 // The island's timer now: false when none runs. end: when it rings (running), left: seconds (paused).
 bool IslandTimerNow(bool& paused, double& end, double& left, int& total);
-void IslandStartStopwatch(const std::wstring& label = L"");
+void IslandStartStopwatch(const std::wstring& label = L"", double already = 0);   // already: seconds counted before
 void IslandPauseStopwatch(bool pause);
 void IslandStopStopwatch();
 bool IslandStopwatchActive();
+bool IslandStopwatchPaused();
 double IslandStopwatchSeconds();
 
 // ---- Developer -----------------------------------------------------------------------------

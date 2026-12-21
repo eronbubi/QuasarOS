@@ -1396,10 +1396,10 @@ bool IslandTimerNow(bool& paused, double& end, double& left, int& total) {
     return true;
 }
 
-void IslandStartStopwatch(const std::wstring& label) {
+void IslandStartStopwatch(const std::wstring& label, double already) {
     st.swOn = true;
     st.swPaused = false;
-    st.swAccum = 0;
+    st.swAccum = std::max(0.0, already);
     st.swStart = NowSeconds();
     st.swLabel = label;
     if (g_island) g_island->refresh();
@@ -1412,6 +1412,7 @@ void IslandPauseStopwatch(bool pause) {
 }
 void IslandStopStopwatch() { st.swOn = false; if (g_island) g_island->refresh(); }
 bool IslandStopwatchActive() { return st.swOn; }
+bool IslandStopwatchPaused() { return st.swOn && st.swPaused; }
 double IslandStopwatchSeconds() { return StopwatchNow(); }
 
 // ---- --island-demo ---------------------------------------------------------------------------

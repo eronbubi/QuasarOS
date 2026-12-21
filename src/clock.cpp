@@ -30,7 +30,8 @@ static std::vector<double> g_laps;   // lap times (seconds), newest last
 static double g_tEnd = 0, g_tLeft = 0, g_tTotal = 0;
 static bool g_tRun = false;
 static bool g_tIsland = false;   // the countdown is shown in the Dynamic Island (its pause and stop count too)
-static bool g_tAdopted = false;  // started in the island (by the assistant): the island rings it, not the app
+static bool g_tAdopted = false;
+static bool g_swIsland = false;  // the stopwatch is shown in the Dynamic Island too  // started in the island (by the assistant): the island rings it, not the app
 
 static bool IslandTimerOn() { return g.shellRunning && SettingI(L"islandOn", 1) && SettingI(L"islandTimer", 1); }
 
@@ -211,10 +212,24 @@ bool StopwatchRunning() { return g_swRun; }
 double StopwatchElapsed() { return g_swAcc + (g_swRun ? NowSeconds() - g_swStart : 0); }
 void StopwatchToggle() {
     double now = NowSeconds();
-    if (g_swRun) { g_swAcc += now - g_swStart; g_swRun = false; }
-    else { g_swStart = now; g_swRun = true; }
+    if (g_swRun) {
+        g_swAcc += now - g_swStart;
+        g_swRun = false;
+        if (g_swIsland) IslandPauseStopwatch(true);
+    } else {
+        g_swStart = now;
+        g_swRun = true;
+        if (g_swIsland) IslandPauseStopwatch(false);
+        else if (IslandTimerOn()) { IslandStartStopwatch(T(L"Stoppuhr", L"Stopwatch"), g_swAcc); g_swIsland = true; }
+    }
 }
-void StopwatchReset() { g_swRun = false; g_swAcc = 0; g_laps.clear(); }
+void StopwatchReset() {
+    g_swRun = false;
+    g_swAcc = 0;
+    g_laps.clear();
+    if (g_swIsland) IslandStopStopwatch();
+    g_swIsland = false;
+}
 void StopwatchLap() {
     double sum = 0;
     for (double l : g_laps) sum += l;
@@ -776,6 +791,20 @@ void Tick() {
             }
             if (g_app && g_app->isOpen()) g_app->invalidate();
         }
+    }
+    // the stopwatch in the island: its pause counts; its stop button ends the display and pauses here
+    if (g_swIsland) {
+        if (!IslandStopwatchActive()) {
+            g_swAcc = StopwatchElapsed();
+            g_swRun = false;
+            g_swIsland = false;
+        } else {
+            double elapsed = IslandStopwatchSeconds();
+            g_swRun = !IslandStopwatchPaused();
+            g_swAcc = elapsed;
+            g_swStart = NowSeconds();
+        }
+        if (g_app && g_app->isOpen()) g_app->invalidate();
     }
     if (g_tRun && NowSeconds() >= g_tEnd) {
         bool adopted = g_tAdopted;
