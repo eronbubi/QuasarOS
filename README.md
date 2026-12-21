@@ -82,7 +82,7 @@ sie offen sind.
 | **Notizen** | Ordner, angeheftete Notizen, Checklisten, Suche, „Zuletzt gelöscht“ (30 Tage). Die erste Zeile ist der Titel. |
 | **Erinnerungen** | Listen mit Farben, intelligente Listen (Heute, Geplant, Alle, Markiert, Erledigt), Datum und Uhrzeit, Priorität, Markierung. Fällige Erinnerungen melden sich in der Dynamic Island. Die Einträge des alten Erinnerungen-Widgets ziehen einmal in die App um. |
 | **Kalender** | Monat, Woche und Tag, eigene Kalender und Termine mit Wiederholung und Hinweis. Termine per Maus verschieben, „+“ legt einen schnellen Termin aus einem Satz an („Freitag 14 Uhr Team“). Kalender aus Outlook, Google oder iCloud per ICS-Link abonnieren (alle 30 Minuten neu, nur lesen). |
-| **Rechner** | Einfach und wissenschaftlich, Verlauf, Speicher, Grad und Bogenmaß. Rechnen geht auch über die Tastatur, zum Beispiel `2(3+4)^2`. |
+| **Rechner** | Einfach, wissenschaftlich und für Programmierer (Hex, Dezimal, Oktal, AND/OR/XOR, Verschieben, 64-Bit-Raster), Verlauf, Speicher, Grad und Bogenmaß. Rechnen geht auch über die Tastatur, zum Beispiel `2(3+4)^2`. |
 | **Aktivitätsanzeige** | Prozesse mit CPU, Speicher, GPU, Datenträger und Netzwerk, Verläufe, Prozesse beenden (mit Rückfrage). |
 | **Bildschirmzeit** | Wie lange welche App vorne war, pro Tag und Woche, Limits mit Hinweis. Die Daten bleiben auf dem PC; aufzeichnen lässt sich ausschalten. |
 | **QuasarOS-Account** | Einstellungen, Dock, Glas, Widgets, Notizen, Erinnerungen und Kalender auf allen PCs. Siehe unten. |
