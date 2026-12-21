@@ -330,7 +330,24 @@ std::vector<Zone>& Zones() {
                                   {L"India Standard Time", L"Mumbai", L"Mumbai", {}, false},
                                   {L"China Standard Time", L"Peking", L"Beijing", {}, false},
                                   {L"Singapore Standard Time", L"Singapur", L"Singapore", {}, false},
-                                  {L"E. South America Standard Time", L"São Paulo", L"São Paulo", {}, false}};
+                                  {L"E. South America Standard Time", L"São Paulo", L"São Paulo", {}, false},
+                                  // 3.1 (Clock app): appended, so the numbers saved in settings stay valid
+                                  {L"W. Europe Standard Time", L"Berlin", L"Berlin", {}, false},
+                                  {L"Romance Standard Time", L"Paris", L"Paris", {}, false},
+                                  {L"Romance Standard Time", L"Madrid", L"Madrid", {}, false},
+                                  {L"Turkey Standard Time", L"Istanbul", L"Istanbul", {}, false},
+                                  {L"Egypt Standard Time", L"Kairo", L"Cairo", {}, false},
+                                  {L"South Africa Standard Time", L"Johannesburg", L"Johannesburg", {}, false},
+                                  {L"E. Africa Standard Time", L"Nairobi", L"Nairobi", {}, false},
+                                  {L"SE Asia Standard Time", L"Bangkok", L"Bangkok", {}, false},
+                                  {L"Korea Standard Time", L"Seoul", L"Seoul", {}, false},
+                                  {L"China Standard Time", L"Hongkong", L"Hong Kong", {}, false},
+                                  {L"Eastern Standard Time", L"Toronto", L"Toronto", {}, false},
+                                  {L"Central Standard Time", L"Chicago", L"Chicago", {}, false},
+                                  {L"Central Standard Time (Mexico)", L"Mexiko-Stadt", L"Mexico City", {}, false},
+                                  {L"Hawaiian Standard Time", L"Honolulu", L"Honolulu", {}, false},
+                                  {L"New Zealand Standard Time", L"Auckland", L"Auckland", {}, false},
+                                  {L"Argentina Standard Time", L"Buenos Aires", L"Buenos Aires", {}, false}};
     static bool init = false;
     if (!init) {
         init = true;
