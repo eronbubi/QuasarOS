@@ -2357,6 +2357,9 @@ impl App {
         m.push(MItem::new(tr(T::GetInfo), 4).key("Alt+Enter"));
         m.push(MItem::new(tr(T::Rename), 5).key("F2").off(!single));
         m.push(MItem::new(tr(T::Duplicate), 6).key(&i18n::key("Ctrl+D")));
+        if matches!(self.loc, Loc::Dir(_)) && !paths.is_empty() {
+            m.push(MItem::new(&f1(T::NewFolderWithItems, &i18n::int(paths.len() as u64)), 41).key(&i18n::key("Ctrl+Alt+N")));
+        }
         m.push(MItem::new(tr(T::MakeAlias), 7));
         m.push(MItem::sep());
         m.push(MItem::new(tr(T::Cut), 8).key(&i18n::key("Ctrl+X")));
@@ -2556,6 +2559,19 @@ impl App {
             15 => {
                 if let Some(d) = dir {
                     ops::terminal(&d);
+                }
+            }
+            41 => {
+                // the folder is selected (not renamed at once: the items are still being moved in)
+                if let (Some(d), true) = (dir, matches!(self.loc, Loc::Dir(_)) && !paths.is_empty()) {
+                    let inside: Vec<String> = paths.iter().filter(|p| fsys::parent(p).map(|q| q.eq_ignore_ascii_case(&d)).unwrap_or(false)).cloned().collect();
+                    if !inside.is_empty() {
+                        if let Some(f) = ops::new_folder_named(&d, tr(T::NewFolderItemsName)) {
+                            ops::run(self.hwnd, ops::Op::Move(inside, f.clone()));
+                            self.pending_select = Some(f);
+                            self.reload();
+                        }
+                    }
                 }
             }
             16 => self.set_mode(Mode::List),
@@ -2775,6 +2791,10 @@ impl App {
         let shift = down(VK_SHIFT);
         // global shortcuts
         if alt {
+            if vk == VK_N && down(VK_CONTROL) {   // Ctrl+Alt+N: new folder with the selection
+                self.on_menu(41);
+                return true;
+            }
             match vk {
                 VK_LEFT => self.go_back(),
                 VK_RIGHT => self.go_fwd(),
@@ -3729,6 +3749,17 @@ impl App {
                 }
             }
             "ql" => self.ql_open(),
+            "selectadd" => {
+                if let Some(v) = (0..self.view.len()).find(|&v| self.items[self.view[v]].name.eq_ignore_ascii_case(arg)) {
+                    let i = self.view[v];
+                    self.sel[i] = true;
+                }
+            }
+            "menu" => {
+                if let Ok(id) = arg.parse::<u32>() {
+                    self.on_menu(id);
+                }
+            }
             "tagrename" => {
                 let k: usize = arg.parse().unwrap_or(0);
                 if let Some(i) = self.side.iter().position(|x| matches!(x.kind, SideKind::Tag(t) if t == k)) {

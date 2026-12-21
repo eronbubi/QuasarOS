@@ -521,6 +521,13 @@ pub fn new_folder(dir: &str) -> Option<String> {
     Some(p)
 }
 
+/// Finder's "New Folder with Selection": an empty folder for the items (they are moved in by Op::Move).
+pub fn new_folder_named(dir: &str, name: &str) -> Option<String> {
+    let p = unique_name(dir, name, "");
+    std::fs::create_dir(&p).ok()?;
+    Some(p)
+}
+
 pub fn new_text(dir: &str) -> Option<String> {
     let p = unique_name(dir, tr(T::NewTextDoc), ".txt");
     std::fs::write(&p, b"").ok()?;
