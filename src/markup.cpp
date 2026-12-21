@@ -846,6 +846,21 @@ void TestCmd(const std::wstring& cmd) {
     }
     else if (op == L"state") Log(L"markup: state open=%d shapes=%d dirty=%d", w.isOpen() ? 1 : 0, (int)w.shapes.size(), w.dirty ? 1 : 0);
     else if (op == L"close") w.closeApp();
+    else if (op == L"mouse") {   // mouse <tool> ax ay bx by: a real drag (down, moves, up) in image coordinates; needs one shot first (layout)
+        int t = 0;
+        float a, b, c, d;
+        ws >> t >> a >> b >> c >> d;
+        auto at = [&](float ix, float iy) { return D2D1::Point2F(w.view.left + ix * w.sc, w.view.top + iy * w.sc); };
+        // choose the tool with a click on its toolbar button, as a user does
+        D2D1_RECT_F tb = w.toolRc[std::clamp(t, 0, kTools - 1)];
+        w.onMouseDown((tb.left + tb.right) / 2, (tb.top + tb.bottom) / 2, 0);
+        w.onMouseUp((tb.left + tb.right) / 2, (tb.top + tb.bottom) / 2, 0);
+        D2D1_POINT_2F p0 = at(a, b), p1 = at(c, d);
+        w.onMouseDown(p0.x, p0.y, 0);
+        for (int i = 1; i <= 8; ++i) w.onMouseMove(p0.x + (p1.x - p0.x) * i / 8, p0.y + (p1.y - p0.y) * i / 8);
+        w.onMouseUp(p1.x, p1.y, 0);
+        Log(L"markup: mouse tool %d -> shapes=%d tool=%d", t, (int)w.shapes.size(), (int)w.tool);
+    }
     else if (op == L"undo") w.undo();
     else if (op == L"redo") w.redoOne();
     else if (op == L"save") Log(L"markup: save %s", w.save() ? L"ok" : L"failed");
