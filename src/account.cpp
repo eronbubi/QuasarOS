@@ -635,7 +635,9 @@ static Res SyncFileOnce(const SyncFile& f, int remoteVer, const Acct& a, KeyFile
     if (!localChanged && !remoteChanged) return Res::kOk;
     if (remoteVer == 0 && !localExists) return Res::kOk;   // nothing anywhere
 
-    std::string remote = haveBase ? base : std::string();
+    // the base as it is synced: one left by 3.0.0 still holds this PC's subscription fetch times, and
+    // taken raw it would look like an account change on every sync (the file rewritten again and again)
+    std::string remote = haveBase ? SyncText(f, base) : std::string();
     int ver = remoteVer;
     if (remoteVer > 0 && (remoteChanged || !haveBase)) {
         net::Response r = Call(L"GET", L"/api/items?name=" + std::wstring(f.name), "", a.token);
@@ -1782,6 +1784,28 @@ static void SyncSelfTest(const std::wstring& outFile) {
     pc(L'A');
     SyncNow();
     ok(g_fake["calendar.txt"].version == v0 && has(get(L"calendar.txt"), "\t111\n"), "another PC's fetch changes nothing here");
+
+    // 6b. a base left by 3.0.0 still holds this PC's fetch time: one sync settles it, no rewrite after rewrite
+    pc(L'A');
+    {
+        const SyncFile* cal = nullptr;
+        for (auto& f : kFiles) if (IsCalFile(f)) cal = &f;
+        std::string raw = get(L"calendar.txt");
+        WriteBytes(BasePath(*cal), raw);
+        KeyFile st = LoadState();
+        st.set(L"hash.calendar.txt", Utf8ToWide(HashText(Canon(*cal, raw))));
+        SaveState(st);
+        int vBefore = g_fake["calendar.txt"].version;
+        SyncNow();
+        WIN32_FILE_ATTRIBUTE_DATA t1{}, t2{};
+        GetFileAttributesExW((g.dataDir + L"\\calendar.txt").c_str(), GetFileExInfoStandard, &t1);
+        Sleep(30);
+        SyncNow();
+        GetFileAttributesExW((g.dataDir + L"\\calendar.txt").c_str(), GetFileExInfoStandard, &t2);
+        ok(!has(ReadBytes(BasePath(*cal)), "\t111") && CompareFileTime(&t1.ftLastWriteTime, &t2.ftLastWriteTime) == 0 &&
+           has(get(L"calendar.txt"), "\t111\n") && g_fake["calendar.txt"].version == vBefore,
+           "a 3.0.0 base with a fetch time settles after one sync");
+    }
 
     // 7. signing out and in again keeps what was changed in between
     pc(L'A');
