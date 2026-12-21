@@ -22,6 +22,8 @@ pub struct MItem {
     pub checked: bool,
     pub shortcut: String,
     pub sub: Vec<MItem>,
+    /// a coloured dot before the text (colour tags), 0xRRGGBB
+    pub dot: Option<u32>,
 }
 
 impl MItem {
@@ -103,7 +105,7 @@ fn layout(items: &[MItem], g: &Gfx) -> (Vec<(f32, f32)>, f32, f32) {
         rows.push((y, h));
         y += h;
         if !it.sep {
-            maxw = maxw.max(g.text_w(&it.text, s(13.0), Weight::Regular));
+            maxw = maxw.max(g.text_w(&it.text, s(13.0), Weight::Regular) + if it.dot.is_some() { s(19.0) } else { 0.0 });
             if !it.shortcut.is_empty() {
                 maxk = maxk.max(g.text_w(&it.shortcut, s(13.0), Weight::Regular));
             }
@@ -405,7 +407,16 @@ fn paint(hwnd: HWND) {
             if it.checked {
                 g.text("\u{2713}", ltrb(s(9.0), y, s(24.0), y + h), s(12.0), Weight::Semibold, c, Align::Left);
             }
-            g.text(&it.text, ltrb(s(24.0), y, w - s(16.0), y + h), s(13.0), Weight::Regular, c, Align::Left);
+            let tx = if let Some(col) = it.dot {
+                g.fill_circle(s(31.0), y + h / 2.0, s(5.5), hex(col, 1.0));
+                if hot {
+                    g.stroke_circle(s(31.0), y + h / 2.0, s(5.5), hex(0xFFFFFF, 0.9), s(1.2));
+                }
+                s(43.0)
+            } else {
+                s(24.0)
+            };
+            g.text(&it.text, ltrb(tx, y, w - s(16.0), y + h), s(13.0), Weight::Regular, c, Align::Left);
             if !it.shortcut.is_empty() {
                 g.text(&it.shortcut, ltrb(s(24.0), y, w - s(12.0), y + h), s(13.0), Weight::Regular, if hot { c } else { t.text2 }, Align::Right);
             }

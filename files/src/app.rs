@@ -2308,6 +2308,7 @@ impl App {
             let all = !paths.is_empty() && paths.iter().all(|p| tags::get(p) & (1 << k) != 0);
             let mut it = MItem::new(tr(*t), 300 + k as u32);
             it.checked = all;
+            it.dot = Some(tags::COLORS[k]);
             sub.push(it);
         }
         m.push(MItem::submenu(tr(T::Tags), sub));
