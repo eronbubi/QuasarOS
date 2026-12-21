@@ -27,6 +27,7 @@ Q_APP_MODULE(screentime)
 Q_APP_MODULE(account)
 #include "account.h"
 #include "shortcuts.h"
+#include "clock.h"
 
 namespace q::qapps {
 
@@ -49,6 +50,7 @@ static const Def kApps[] = {
     {L"activity", L"Aktivitätsanzeige", L"Activity Monitor", activity::Open, activity::IsOpen, activity::Close, activity::Window, activity::TestCmd},
     {L"screentime", L"Bildschirmzeit", L"Screen Time", screentime::Open, screentime::IsOpen, screentime::Close, screentime::Window, screentime::TestCmd},
     {L"shortcuts", L"Kurzbefehle", L"Shortcuts", shortcuts::Open, shortcuts::IsOpen, shortcuts::Close, shortcuts::Window, shortcuts::TestCmd},
+    {L"clock", L"Uhr", L"Clock", clock::Open, clock::IsOpen, clock::Close, clock::Window, clock::TestCmd},
     {L"account", L"QuasarOS-Account", L"QuasarOS Account", account::Open, account::IsOpen, account::Close, account::Window, account::TestCmd},
 };
 
@@ -127,6 +129,7 @@ void Tick() {
     if (n == 1) account::Start();
     account::Tick();
     shortcuts::Tick();
+    clock::Tick();
     if (n % 5 == 0) screentime::Sample();
     if (n % 30 == 3) { reminders::Tick(); calendar::Tick(); }
     // dynamic wallpaper: a new light when the time of day changes
@@ -258,6 +261,21 @@ void DrawIcon(ID2D1DeviceContext* dc, const std::wstring& idIn, const D2D1_RECT_
         s2->EndFigure(D2D1_FIGURE_END_CLOSED);
         s2->Close();
         dc->FillGeometry(sand.Get(), Brush(dc, Hex(0xFFD60A)));
+    } else if (id == L"clock") {
+        // a black plate with a white dial (like the Clock app)
+        Plate(dc, r, Hex(0x1C1C1E), b);
+        s = b.right - b.left;
+        D2D1_POINT_2F c = D2D1::Point2F((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+        float rad = s * 0.36f;
+        dc->FillEllipse(D2D1::Ellipse(c, rad, rad), Brush(dc, Hex(0xFFFFFF)));
+        for (int i = 0; i < 12; ++i) {
+            float a = i * 3.14159265f / 6, r1 = rad * 0.78f, r2 = rad * 0.9f;
+            dc->DrawLine(D2D1::Point2F(c.x + sinf(a) * r1, c.y - cosf(a) * r1), D2D1::Point2F(c.x + sinf(a) * r2, c.y - cosf(a) * r2), Brush(dc, Hex(0x1C1C1E)), s * 0.012f);
+        }
+        dc->DrawLine(c, D2D1::Point2F(c.x + rad * 0.32f, c.y - rad * 0.28f), Brush(dc, Hex(0x1C1C1E)), s * 0.04f);
+        dc->DrawLine(c, D2D1::Point2F(c.x - rad * 0.08f, c.y - rad * 0.72f), Brush(dc, Hex(0x1C1C1E)), s * 0.03f);
+        dc->DrawLine(c, D2D1::Point2F(c.x - rad * 0.55f, c.y + rad * 0.45f), Brush(dc, Hex(0xFF9F0A)), s * 0.014f);
+        dc->FillEllipse(D2D1::Ellipse(c, s * 0.025f, s * 0.025f), Brush(dc, Hex(0xFF9F0A)));
     } else if (id == L"shortcuts") {
         Plate(dc, r, Hex(0x5E5CE6), b);
         s = b.right - b.left;
