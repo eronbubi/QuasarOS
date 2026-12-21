@@ -550,7 +550,7 @@ public:
         if (h) CloseHandle(h);
         Log(L"activity: quit pid %u %s", confirmPid, ok ? L"ok" : L"refused");
         if (!ok) IslandNotify(T(L"Aktivitätsanzeige", L"Activity Monitor"), TF(L"„%s“ konnte nicht beendet werden", L"Could not quit \u201C%s\u201D", confirmName),
-                              T(L"Windows erlaubt es nicht (Systemprozess oder fehlende Rechte).", L"Windows does not allow it (system process or missing rights)."));
+                              T(L"Windows erlaubt es nicht (Systemprozess oder fehlende Rechte).", L"Windows does not allow it (system process or missing rights)."), L"quasaros:activity");
         selPid = 0;
     }
 
