@@ -211,7 +211,19 @@ unsafe fn execute(h: SendHwnd, op: Op, silent: bool) -> &'static str {
         Op::Rename(..) => None,
     };
     let sink: Option<IFileOperationProgressSink> = label.map(|l| Progress::new(h, l));
+    // colour tags follow a rename or a move (only for what really arrived at the new place)
+    let join = |dir: &str, name: &str| if dir.ends_with('\\') { format!("{dir}{name}") } else { format!("{dir}\\{name}") };
+    let tag_moves: Vec<(String, String)> = match &op {
+        Op::Rename(p, name) => fsys::parent(p).map(|d| vec![(p.clone(), join(&d, name))]).unwrap_or_default(),
+        Op::Move(ps, dest) => ps.iter().map(|p| (p.clone(), join(dest, &fsys::leaf(p)))).collect(),
+        _ => Vec::new(),
+    };
     let res = perform(h.get(), op, sink.as_ref(), silent);
+    for (from, to) in &tag_moves {
+        if !fsys::exists(from) && fsys::exists(to) {
+            crate::tags::moved(from, to);
+        }
+    }
     let state = match &res {
         Ok(false) => "done",
         Ok(true) => "cancel",

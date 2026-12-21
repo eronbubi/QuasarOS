@@ -16,6 +16,7 @@ mod menu;
 mod ops;
 mod quicklook;
 mod scroll;
+mod tags;
 mod theme;
 
 use app::App;

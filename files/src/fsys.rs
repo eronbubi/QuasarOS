@@ -31,6 +31,8 @@ pub enum Loc {
     Pc,
     Dir(String),
     Search { root: String, query: String },
+    /// everything with one colour tag (tags.rs)
+    Tag(u8),
 }
 
 impl Loc {
@@ -82,6 +84,18 @@ fn visible(d: &WIN32_FIND_DATAW, show_hidden: bool) -> bool {
         return !(a & FILE_ATTRIBUTE_HIDDEN.0 != 0 && a & FILE_ATTRIBUTE_SYSTEM.0 != 0);
     }
     a & FILE_ATTRIBUTE_HIDDEN.0 == 0
+}
+
+/// One file or folder by its full path (for the tag lists); None when it is gone.
+pub fn item_for(path: &str) -> Option<Item> {
+    let p = path.trim_end_matches('\\');
+    let dir = parent(p)?;
+    let mut d = WIN32_FIND_DATAW::default();
+    let h = unsafe { FindFirstFileW(&HSTRING::from(p), &mut d) }.ok()?;
+    unsafe {
+        let _ = FindClose(h);
+    }
+    Some(item_from(&dir, &d))
 }
 
 /// Lists one folder. Fast path: FindFirstFileEx with large fetch and no short names.

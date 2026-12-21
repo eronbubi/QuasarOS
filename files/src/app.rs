@@ -9,6 +9,7 @@ use crate::menu::{self, MItem};
 use crate::ops;
 use crate::quicklook::{QlHot, QuickLook};
 use crate::scroll::Scroller;
+use crate::tags;
 use crate::theme::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -164,6 +165,7 @@ enum SideKind {
     Pc,
     Drive(String, bool),
     Trash,
+    Tag(usize),
 }
 
 #[derive(Clone)]
@@ -461,6 +463,10 @@ impl App {
             v.push(Side { label: d.name.clone(), kind: SideKind::Drive(d.root.clone(), d.removable) });
         }
         v.push(Side { label: tr(T::Trash).into(), kind: SideKind::Trash });
+        v.push(Side { label: tr(T::Tags).into(), kind: SideKind::Header });
+        for (i, t) in TAG_NAMES.iter().enumerate() {
+            v.push(Side { label: tr(*t).into(), kind: SideKind::Tag(i) });
+        }
         self.side = v;
     }
 
@@ -504,6 +510,7 @@ impl App {
             SideKind::Place(p, _) => Some(Loc::Dir(p.clone())),
             SideKind::Pc => Some(Loc::Pc),
             SideKind::Drive(r, _) => Some(Loc::Dir(r.clone())),
+            SideKind::Tag(i) => Some(Loc::Tag(*i as u8)),
             _ => None,
         }
     }
@@ -588,6 +595,18 @@ impl App {
                 std::thread::spawn(move || {
                     let drives = fsys::drives();
                     let _ = tx.send(Data::Pc { gen, drives });
+                    post(hw, WM_DATA);
+                });
+            }
+            Loc::Tag(c) => {
+                self.items.clear();
+                self.keys.clear();
+                self.sel.clear();
+                self.view.clear();
+                std::thread::spawn(move || {
+                    let items: Vec<Item> = tags::tagged(c as usize).iter().filter_map(|p| fsys::item_for(p)).collect();
+                    let _ = tx.send(Data::Found { gen, items, done: false });
+                    let _ = tx.send(Data::Found { gen, items: Vec::new(), done: true });
                     post(hw, WM_DATA);
                 });
             }
@@ -703,6 +722,9 @@ impl App {
             Loc::Search { root, query } => {
                 c.push((f2(T::SearchIn, query, &fsys::leaf(root)), self.loc.clone()));
             }
+            Loc::Tag(t) => {
+                c.push((tag_name(*t as usize), self.loc.clone()));
+            }
             Loc::Pc => {}
         }
         self.crumbs = c;
@@ -719,6 +741,7 @@ impl App {
                 }
             }
             Loc::Search { query, .. } => f1(T::SearchTitle, query),
+            Loc::Tag(t) => tag_name(*t as usize),
         };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, &HSTRING::from(t));
@@ -749,7 +772,7 @@ impl App {
                 let r = root.clone();
                 self.go(Loc::Dir(r), true);
             }
-            Loc::Pc => {}
+            Loc::Pc | Loc::Tag(_) => {}
         }
     }
 
@@ -1053,6 +1076,11 @@ impl App {
         } else {
             c.top + self.s(8.0)
         }
+    }
+
+    /// Search results and tag lists: items from many folders, shown as a list with "Where".
+    fn results(&self) -> bool {
+        matches!(self.loc, Loc::Search { .. } | Loc::Tag(_))
     }
 
     fn list_mode(&self) -> bool {
@@ -1405,6 +1433,7 @@ impl App {
                 (SideKind::Place(p, _), Loc::Dir(d)) => p.eq_ignore_ascii_case(d),
                 (SideKind::Drive(p, _), Loc::Dir(d)) => p.eq_ignore_ascii_case(d),
                 (SideKind::Pc, Loc::Pc) => true,
+                (SideKind::Tag(a), Loc::Tag(b)) => *a == *b as usize,
                 _ => false,
             };
             if selected {
@@ -1433,6 +1462,7 @@ impl App {
                     g.stroke_rr(ltrb(cx - s(5.0), cy - s(5.0), cx + s(5.0), cy + s(7.0)), s(1.5), gc, s(1.5));
                     g.line(cx - s(2.0), cy - s(7.0), cx + s(2.0), cy - s(7.0), gc, s(1.5));
                 }
+                SideKind::Tag(i) => g.fill_circle(cx, cy, s(5.5), hex(tags::COLORS[*i], 1.0)),
                 SideKind::Header => {}
             }
             g.text(&sd.label, ltrb(r.left + s(34.0), r.top, r.right - s(4.0), r.bottom), s(13.0), Weight::Regular, t.text, Align::Left);
@@ -1653,6 +1683,8 @@ impl App {
                 f1(T::CantOpen, e)
             } else if self.loading {
                 if matches!(self.loc, Loc::Search { .. }) { tr(T::Searching).into() } else { String::new() }
+            } else if matches!(self.loc, Loc::Tag(_)) {
+                tr(T::NoTagged).into()
             } else if !self.search.text.is_empty() || matches!(self.loc, Loc::Search { .. }) {
                 tr(T::NoResults).into()
             } else {
@@ -1685,7 +1717,7 @@ impl App {
         let c = self.content();
         let edges = self.col_edges();
         let s = self.gfx.scale;
-        let search = matches!(self.loc, Loc::Search { .. });
+        let search = self.results();
         let row_h = ROW_H * s;
         let top = self.rows_top();
         let first = (((self.scroll) / row_h).floor().max(0.0)) as usize;
@@ -1712,8 +1744,15 @@ impl App {
             draw_icon(&self.gfx, &mut self.icons, &mut self.assoc, &self.glyphs, &it, ir, t.dark);
             let name = self.display_name(&it);
             let renaming = self.focus == Focus::Rename && it.path.eq_ignore_ascii_case(&self.rename_path);
+            let bits = tags::get(&it.path);
             if !renaming {
-                self.gfx.text(&name, ltrb(r.left + 34.0 * s, r.top, edges[1] - 8.0 * s, r.bottom), 13.0 * s, Weight::Regular, txt, Align::Left);
+                let dots = if bits != 0 { bits.count_ones() as f32 * 7.0 * s + 12.0 * s } else { 0.0 };
+                let right = edges[1] - 8.0 * s - dots;
+                self.gfx.text(&name, ltrb(r.left + 34.0 * s, r.top, right, r.bottom), 13.0 * s, Weight::Regular, txt, Align::Left);
+                if bits != 0 {
+                    let nw = self.gfx.text_w(&name, 13.0 * s, Weight::Regular).min(right - (r.left + 34.0 * s));
+                    draw_tag_dots(&self.gfx, bits, r.left + 34.0 * s + nw + 10.0 * s, (r.top + r.bottom) / 2.0, s, sel && self.active);
+                }
             }
             self.gfx.text(&fsys::fmt_date(if self.sort == Sort::Added { it.ctime } else { it.mtime }), ltrb(edges[1] + 4.0 * s, r.top, edges[2] - 6.0 * s, r.bottom), 13.0 * s, Weight::Regular, sub, Align::Left);
             let third = if search { fsys::parent(&it.path).unwrap_or_default() } else { self.type_of(i) };
@@ -1799,6 +1838,11 @@ impl App {
             }
             let tc = if sel && self.active { hex(0xFFFFFF, 1.0) } else { t.text };
             self.gfx.text_with(&name, lr, &fmt, tc);
+            let bits = tags::get(&it.path);
+            if bits != 0 {
+                let w = bits.count_ones() as f32 * 7.0 * s;
+                draw_tag_dots(&self.gfx, bits, (ir.left + ir.right) / 2.0 - w / 2.0 + 3.5 * s, ir.bottom + 2.0 * s, s, false);
+            }
         }
     }
 
@@ -1964,7 +2008,7 @@ impl App {
                     let text = match &self.loc {
                         Loc::Dir(d) => d.clone(),
                         Loc::Search { root, .. } => root.clone(),
-                        Loc::Pc => String::new(),
+                        Loc::Pc | Loc::Tag(_) => String::new(),
                     };
                     self.path_edit = TextEdit::new(&text);
                     self.path_edit.select_all();
@@ -2254,6 +2298,16 @@ impl App {
         m.push(MItem::new(&copy, 9).key(&i18n::key("Ctrl+C")));
         m.push(MItem::new(tr(T::CopyPath), 11));
         m.push(MItem::sep());
+        // colour tags: checked when every selected item has the colour
+        let mut sub = Vec::new();
+        for (k, t) in TAG_NAMES.iter().enumerate() {
+            let all = !paths.is_empty() && paths.iter().all(|p| tags::get(p) & (1 << k) != 0);
+            let mut it = MItem::new(tr(*t), 300 + k as u32);
+            it.checked = all;
+            sub.push(it);
+        }
+        m.push(MItem::submenu(tr(T::Tags), sub));
+        m.push(MItem::sep());
         m.push(MItem::new(tr(T::MoreOptions), 12));
         m
     }
@@ -2353,6 +2407,15 @@ impl App {
         let dir = self.current_dir();
         let hwnd = self.hwnd;
         match id {
+            300..=306 => {
+                let k = (id - 300) as usize;
+                let all = !paths.is_empty() && paths.iter().all(|p| tags::get(p) & (1 << k) != 0);
+                tags::set(&paths, k, !all);
+                if matches!(self.loc, Loc::Tag(_)) {
+                    self.reload();
+                }
+                self.inv();
+            }
             1 => self.open_selection(),
             2 => {
                 if let Some(p) = paths.first().cloned() {
@@ -3589,6 +3652,16 @@ impl App {
                 self.set_language(l);
             }
             "pc" => self.go(Loc::Pc, true),
+            "tag" => {
+                if let Ok(n) = arg.parse::<u32>() {
+                    self.on_menu(300 + n.min(6));
+                }
+            }
+            "tagview" => {
+                if let Ok(n) = arg.parse::<u8>() {
+                    self.go(Loc::Tag(n.min(6)), true);
+                }
+            }
             "search" => {
                 self.search.set(arg);
                 self.rebuild_view();
@@ -3663,5 +3736,25 @@ impl App {
             let _ = KillTimer(self.hwnd, T_RENDER);
             PostQuitMessage(0);
         }
+    }
+}
+
+// ---- colour tags (tags.rs) ------------------------------------------------------------
+const TAG_NAMES: [T; tags::COUNT] = [T::TagRed, T::TagOrange, T::TagYellow, T::TagGreen, T::TagBlue, T::TagPurple, T::TagGrey];
+
+fn tag_name(i: usize) -> String {
+    TAG_NAMES.get(i).map(|t| tr(*t).to_string()).unwrap_or_default()
+}
+
+/// Small overlapping dots, one per colour, starting at x (centre of the first dot).
+fn draw_tag_dots(g: &Gfx, bits: u8, x: f32, cy: f32, s: f32, on_accent: bool) {
+    let mut cx = x;
+    for k in 0..tags::COUNT {
+        if bits & (1 << k) == 0 {
+            continue;
+        }
+        g.fill_circle(cx, cy, 4.6 * s, if on_accent { hex(0xFFFFFF, 1.0) } else { hex(0xFFFFFF, 0.9) });
+        g.fill_circle(cx, cy, 3.6 * s, hex(tags::COLORS[k], 1.0));
+        cx += 7.0 * s;
     }
 }

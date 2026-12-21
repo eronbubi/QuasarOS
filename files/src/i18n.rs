@@ -163,6 +163,15 @@ pub enum T {
     OpticalDrive,
     Today,
     Yesterday,
+    Tags,
+    TagRed,
+    TagOrange,
+    TagYellow,
+    TagGreen,
+    TagBlue,
+    TagPurple,
+    TagGrey,
+    NoTagged,
 }
 
 /// Translations in the order en, de, ru, zh, hi, ar.
@@ -271,6 +280,15 @@ fn row(t: T) -> [&'static str; 6] {
         OpticalDrive => ["CD Drive", "CD-Laufwerk", "CD-дисковод", "CD 驱动器", "CD ड्राइव", "محرك أقراص مضغوطة"],
         Today => ["Today", "Heute", "Сегодня", "今天", "आज", "اليوم"],
         Yesterday => ["Yesterday", "Gestern", "Вчера", "昨天", "कल", "أمس"],
+        Tags => ["Tags", "Tags", "Теги", "标签", "टैग", "الوسوم"],
+        TagRed => ["Red", "Rot", "Красный", "红色", "लाल", "أحمر"],
+        TagOrange => ["Orange", "Orange", "Оранжевый", "橙色", "नारंगी", "برتقالي"],
+        TagYellow => ["Yellow", "Gelb", "Жёлтый", "黄色", "पीला", "أصفر"],
+        TagGreen => ["Green", "Grün", "Зелёный", "绿色", "हरा", "أخضر"],
+        TagBlue => ["Blue", "Blau", "Синий", "蓝色", "नीला", "أزرق"],
+        TagPurple => ["Purple", "Lila", "Фиолетовый", "紫色", "बैंगनी", "بنفسجي"],
+        TagGrey => ["Grey", "Grau", "Серый", "灰色", "धूसर", "رمادي"],
+        NoTagged => ["Nothing has this tag yet. Right-click a file or folder and choose Tags.", "Noch nichts hat dieses Tag. Rechtsklick auf eine Datei oder einen Ordner und Tags wählen.", "С этим тегом пока ничего нет. Нажмите правой кнопкой на файл или папку и выберите «Теги».", "还没有项目带有此标签。右键点按文件或文件夹并选择“标签”。", "इस टैग वाला अभी कुछ नहीं है। किसी फ़ाइल या फ़ोल्डर पर राइट-क्लिक करके टैग चुनें।", "لا يوجد شيء بهذا الوسم بعد. انقر بزر الماوس الأيمن على ملف أو مجلد واختر الوسوم."],
     }
 }
 
