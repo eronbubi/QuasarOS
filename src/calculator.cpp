@@ -293,7 +293,7 @@ public:
         resizeKeep();
     }
     void setBase(int b) {
-        base = b;
+        base = b == 8 || b == 16 ? b : 10;   // InBase divides by it
         pEntering = false;   // the next digit starts a new number in the new base
         SetSettingI(L"calcBase", b);
     }
@@ -475,7 +475,7 @@ public:
         sci = SettingI(L"calcSci", 0) != 0;
         prog = SettingI(L"calcProg", 0) != 0;
         if (prog) sci = false;
-        base = SettingI(L"calcBase", 10);
+        base = SettingI(L"calcBase", 10);   // checked below
         if (base != 8 && base != 16) base = 10;
         conv = SettingI(L"calcConv", 0) != 0;
         convCat = std::clamp(SettingI(L"calcConvCat", 0), 0, units::kCategories - 1);

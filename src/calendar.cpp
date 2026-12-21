@@ -1219,7 +1219,7 @@ public:
         } else if (dragResize) {   // the end, on the event's own day, at least 15 minutes after the start
             double d = DayStart(dragNew);
             double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
-            double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, AddDays(d, 1));
+            double end = std::clamp(d + std::round(hours * 4) * 900.0, dragNew + 900, std::max(dragNew + 900, AddDays(d, 1)));
             dragDur = end - dragNew;
         } else if (pointerTime(px, py, t)) {
             double ns = Snap15(t - dragGrab);

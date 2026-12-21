@@ -160,6 +160,13 @@ class QuickLookWin : public AppWindow {
 public:
     std::vector<std::wstring> items;
     int index = 0;
+    // "can Markup open it" asked once per shown file, not on every paint (a dropped share would stall the UI)
+    std::wstring markPath;
+    bool markOk = false;
+    bool markOkFor(const std::wstring& p) {
+        if (p != markPath) { markPath = p; markOk = markup::CanOpen(p); }
+        return markOk;
+    }
     Kind kind = kNone;
     // picture
     std::atomic<int> loadGen{0};
@@ -386,7 +393,7 @@ public:
         DrawPushButton(dc, openBtn, label, false, hot(openBtn));
         // pictures: Markup draws on a copy (QuasarOS 3.1)
         markBtn = textBtn = {};
-        if (kind == kImage && markup::CanOpen(items[index])) {
+        if (kind == kImage && markOkFor(items[index])) {
             std::wstring ml = T(L"Markieren", L"Markup");
             float mw = MeasureText(ml, Font(S(12.5f), Weight::Medium, true)).width + S(26);
             markBtn = D2D1::RectF(openBtn.left - S(8) - mw, cy - S(13), openBtn.left - S(8), cy + S(13));

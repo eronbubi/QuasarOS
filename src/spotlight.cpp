@@ -13,6 +13,7 @@
 #include "clock.h"
 #include "widgetkit.h"
 #include <thread>
+#include <map>
 #include <mutex>
 #include <atomic>
 
@@ -162,16 +163,36 @@ static bool BaseQuery(const std::wstring& text, std::wstring& shown, std::wstrin
 }
 
 // Own names the user gave the colours in Dateien (file-tag-names.txt: "<index> <name>" per line).
-static std::wstring OwnTagName(int color) {
+// The files Dateien writes, read again only when they change: Spotlight asks on every keystroke.
+static const std::wstring& DataFileText(const std::wstring& name) {
+    struct Entry { FILETIME t{}; ULONGLONG size = ~0ULL; bool exists = false; std::wstring text; };
+    static std::map<std::wstring, Entry> cache;
+    Entry& e = cache[name];
+    std::wstring path = g.dataDir + L"\\" + name;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) { e.exists = false; e.text.clear(); return e.text; }
+    ULONGLONG size = ((ULONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    if (e.exists && size == e.size && CompareFileTime(&fad.ftLastWriteTime, &e.t) == 0) return e.text;
     std::string bytes;
-    HANDLE f = CreateFileW((g.dataDir + L"\\file-tag-names.txt").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return L"";
-    char buf[4096];
-    DWORD got = 0;
-    if (ReadFile(f, buf, sizeof(buf), &got, nullptr)) bytes.assign(buf, got);
-    CloseHandle(f);
-    std::wstring text = Utf8ToWide(bytes);
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (size > 0 && size < 8 * 1024 * 1024) {
+            bytes.resize((size_t)size);
+            DWORD got = 0;
+            if (!ReadFile(f, bytes.data(), (DWORD)bytes.size(), &got, nullptr)) got = 0;
+            bytes.resize(got);
+        }
+        CloseHandle(f);
+    }
+    e.text = Utf8ToWide(bytes);
+    e.t = fad.ftLastWriteTime;
+    e.size = size;
+    e.exists = true;
+    return e.text;
+}
+
+static std::wstring OwnTagName(int color) {
+    const std::wstring& text = DataFileText(L"file-tag-names.txt");
     size_t a = 0;
     while (a < text.size()) {
         size_t b = text.find(L'\n', a);
@@ -209,19 +230,20 @@ static int TagColorOf(std::wstring q) {
 // Paths with that colour from file-tags.txt (written by Dateien), only those that still exist.
 static std::vector<std::wstring> TaggedFiles(int color, size_t max) {
     std::vector<std::wstring> out;
-    HANDLE f = CreateFileW((g.dataDir + L"\\file-tags.txt").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           nullptr, OPEN_EXISTING, 0, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return out;
-    std::string bytes;
-    LARGE_INTEGER sz{};
-    if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < 8 * 1024 * 1024) {
-        bytes.resize((size_t)sz.QuadPart);
-        DWORD got = 0;
-        if (!ReadFile(f, bytes.data(), (DWORD)bytes.size(), &got, nullptr)) got = 0;
-        bytes.resize(got);
-    }
-    CloseHandle(f);
-    std::wstring text = Utf8ToWide(bytes);
+    const std::wstring& text = DataFileText(L"file-tags.txt");
+    // a file on a network share is listed without asking the share: an offline NAS would hold the UI for seconds
+    int remote[26];
+    for (int& r : remote) r = -1;
+    auto isRemote = [&](const std::wstring& p) {
+        if (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\') return true;
+        if (p.size() >= 2 && p[1] == L':' && iswalpha(p[0])) {
+            int k = towupper(p[0]) - L'A';
+            if (k < 0 || k >= 26) return false;
+            if (remote[k] < 0) { wchar_t root[4] = {(wchar_t)towupper(p[0]), L':', L'\\', 0}; remote[k] = GetDriveTypeW(root) == DRIVE_REMOTE ? 1 : 0; }
+            return remote[k] == 1;
+        }
+        return false;
+    };
     size_t a = 0;
     while (a < text.size() && out.size() < max) {
         size_t b = text.find(L'\n', a);
@@ -231,10 +253,11 @@ static std::vector<std::wstring> TaggedFiles(int color, size_t max) {
         size_t sp = line.find(L' ');
         if (sp == std::wstring::npos) continue;
         int bits = _wtoi(line.substr(0, sp).c_str());
+        if (!(bits & (1 << color))) continue;
         std::wstring path = line.substr(sp + 1);
         std::replace(path.begin(), path.end(), L'/', L'\\');
         if (path.size() == 2 && path[1] == L':') path += L'\\';   // a drive root ("C:" alone means the current folder)
-        if ((bits & (1 << color)) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) out.push_back(path);
+        if (isRemote(path) || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) out.push_back(path);
     }
     std::sort(out.begin(), out.end(), [](const std::wstring& x, const std::wstring& y) { return _wcsicmp(PathFindFileNameW(x.c_str()), PathFindFileNameW(y.c_str())) < 0; });
     return out;
