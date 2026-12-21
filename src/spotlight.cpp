@@ -761,6 +761,49 @@ public:
                     r.open = [id] { shortcuts::Run(id); };
                     results.push_back(r);
                 }
+                // "heute" / "today" / "morgen" / "tomorrow" alone: that day's events
+                {
+                    std::wstring lq = ToLower(field.text);
+                    while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
+                    while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
+                    int off = -1;
+                    if (lq == L"heute" || lq == L"today" || lq == ToLower(T(L"Heute", L"Today"))) off = 0;
+                    else if (lq == L"morgen" || lq == L"tomorrow" || lq == ToLower(T(L"Morgen", L"Tomorrow"))) off = 1;
+                    if (off >= 0) {
+                        SYSTEMTIME st;
+                        GetLocalTime(&st);
+                        st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
+                        double d0 = store::FromLocal(st) + off * 86400.0;
+                        SYSTEMTIME dst = store::ToLocal(d0 + 3 * 3600);   // the day itself (a clock change moves midnight by an hour)
+                        dst.wHour = dst.wMinute = dst.wSecond = dst.wMilliseconds = 0;
+                        d0 = store::FromLocal(dst);
+                        std::wstring dayLabel = off == 0 ? std::wstring(T(L"Heute", L"Today")) : std::wstring(T(L"Morgen", L"Tomorrow"));
+                        auto occ = calendar::Between(d0, d0 + 86400);
+                        int shown = 0;
+                        for (auto& o : occ) {
+                            if (!o.allDay && o.end <= d0) continue;
+                            if (++shown > 6) break;
+                            Result r;
+                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
+                            r.title = o.title;
+                            r.subtitle = (o.allDay ? std::wstring(T(L"ganztägig", L"all-day")) : store::TimeText(o.start) + L"\u2013" + store::TimeText(o.end)) +
+                                         (o.location.empty() ? L"" : L" \u00B7 " + o.location);
+                            r.icon = L"quasaros:calendar";
+                            std::wstring day = store::DayKey(o.start);
+                            r.open = [day] { qapps::Open(L"calendar", day); };
+                            results.push_back(r);
+                        }
+                        if (shown == 0) {
+                            Result r;
+                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
+                            r.title = T(L"Keine Termine", L"No events");
+                            r.icon = L"quasaros:calendar";
+                            std::wstring day = store::DayKey(d0 + 3600);
+                            r.open = [day] { qapps::Open(L"calendar", day); };
+                            results.push_back(r);
+                        }
+                    }
+                }
                 for (auto& o : calendar::Search(field.text, 3)) {
                     Result r;
                     r.section = T(L"Kalender", L"Calendar");
