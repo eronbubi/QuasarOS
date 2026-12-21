@@ -860,7 +860,7 @@ public:
         quick = false;
         focus(nullptr);
         if (ParseQuick(text, t, s, e, ad)) {
-            AddEvent(t, s, e, ad);
+            if (Ev* n = FindEv(AddEvent(t, s, e, ad))) remember(*n, true);
             shownDay = selDay = DayStart(s);
             weekScroll = -1;
         } else if (text.find_first_not_of(L" \t") != std::wstring::npos) {
@@ -1151,6 +1151,7 @@ public:
         undoValid = false;
         Ev* e = FindEv(undoEv.id);
         if (!e) return false;
+        if (Cal* c = FindCal(undoEv.cal); c && c->deleted) return false;
         double now = store::Now();
         if (undoWasNew) {
             e->deleted = e->modified = now;   // a new or duplicated event goes again
@@ -1369,7 +1370,8 @@ public:
         if (!fAllDay && e <= s) e = AddDays(e, 1);   // ends after midnight
         Ev* ev = FindEv(editId);
         bool isNew = !ev;
-        if (ev) remember(*ev);
+        Ev before;
+        if (ev) before = *ev;
         if (!ev) {
             Ev n;
             n.id = store::NewId();
@@ -1382,6 +1384,9 @@ public:
         ev->cal = fCal.empty() ? L"default" : fCal; ev->alert = fAlert; ev->rrule = fRepeat;
         ev->modified = store::Now();
         if (isNew) remember(*ev, true);
+        else if (before.title != ev->title || before.location != ev->location || before.notes != ev->notes || before.allDay != ev->allDay ||
+                 before.start != ev->start || before.end != ev->end || before.cal != ev->cal || before.alert != ev->alert || before.rrule != ev->rrule)
+            remember(before);   // Save without a change keeps the step before it
         Save();
         g_alerted.clear();
         editing = false;
@@ -1574,6 +1579,7 @@ public:
                 double now = store::Now();
                 for (auto& e : g_events) if (e.cal == id && !e.deleted) { e.deleted = now; e.modified = now; }
                 if (Cal* x = FindCal(id)) { x->deleted = now; x->modified = now; }
+                undoValid = false;   // no undo into a calendar that is gone
                 g_ics.erase(id);
                 DeleteFileW(IcsPath(id).c_str());
                 Save();
@@ -1817,7 +1823,7 @@ public:
             }
             return false;
         }
-        if (ctrl && vk == 'Z') { undo(); return true; }
+        if (ctrl && vk == 'Z') { if (dragKey.empty() && !createArmed) undo(); return true; }
         if (ctrl && vk == 'N') { startNew(selDay, 9); return true; }
         if (ctrl && vk == 'D') { duplicateSelected(); return true; }
         if (ctrl && vk == 'T') { shownDay = selDay = DayStart(store::Now()); return true; }
@@ -1922,7 +1928,15 @@ void TestCmd(const std::wstring& cmd) {
         if (count() != n0 - 1) ++fails;
         g_app->undo();   // what Ctrl+Z calls
         if (count() != n0 || !FindEv(id) || FindEv(id)->deleted || FindEv(id)->start != start) ++fails;
-        if (Ev* x = FindEv(id)) { g_app->remember(*x); x->start += 3600; x->end += 3600; Save(); }
+        if (Ev* x = FindEv(id)) {   // a drag one hour later, as the mouse ends it
+            g_app->dragKey = id + L"@" + std::to_wstring((long long)start);
+            g_app->dragId = id;
+            g_app->dragMoving = true;
+            g_app->dragNew = start + 3600;
+            g_app->dragDur = x->end - x->start;
+            g_app->endDrag(true);
+        }
+        if (!FindEv(id) || FindEv(id)->start != start + 3600) ++fails;
         g_app->undo();
         if (!FindEv(id) || FindEv(id)->start != start) ++fails;
         g_app->selKey = id + L"@" + std::to_wstring((long long)start);
@@ -1931,7 +1945,7 @@ void TestCmd(const std::wstring& cmd) {
         g_app->undo();
         if (count() != n0) ++fails;
         if (g_app->undo()) ++fails;   // one step only
-        Log(L"calendar undotest: %d of 6 failed (%d events titled like it)", fails, count());
+        Log(L"calendar undotest: %d of 7 failed (%d events titled like it)", fails, count());
         return;
     }
     if (op == L"duptest") {   // select the first event on screen, Ctrl+D, count events with its title
