@@ -68,6 +68,8 @@ Mehr Kontrolle über den QuasarOS-Account, in der App und auf der Website:
   Text über den neuen. Dock-Pins und Widgets werden als Ganzes zusammengeführt (keine Lücken mehr), eine Datei,
   die gerade gesperrt ist, kommt beim nächsten Mal dran, statt als „gelöscht“ zu gelten, und Abmelden und wieder
   Anmelden behält, was dazwischen geändert wurde.
+* Die Widgets „Nächste Termine“, „Notizen“ und „Bildschirmzeit“ verschwanden nach einem Neustart von QuasarOS;
+  sie bleiben jetzt erhalten.
 
 ## Neu in 3.0
 
