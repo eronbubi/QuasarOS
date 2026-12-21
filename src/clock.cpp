@@ -29,6 +29,10 @@ static std::vector<double> g_laps;   // lap times (seconds), newest last
 // timer
 static double g_tEnd = 0, g_tLeft = 0, g_tTotal = 0;
 static bool g_tRun = false;
+static bool g_tIsland = false;   // the countdown is shown in the Dynamic Island (its pause and stop count too)
+static bool g_tAdopted = false;  // started in the island (by the assistant): the island rings it, not the app
+
+static bool IslandTimerOn() { return g.shellRunning && SettingI(L"islandOn", 1) && SettingI(L"islandTimer", 1); }
 
 static std::wstring FilePath() { return store::Path(L"clock-alarms.txt"); }
 
@@ -168,6 +172,29 @@ void StartTimer(double seconds) {
     g_tTotal = g_tLeft = seconds;
     g_tEnd = NowSeconds() + seconds;
     g_tRun = true;
+    g_tAdopted = false;
+    g_tIsland = IslandTimerOn();
+    if (g_tIsland) IslandStartTimer((int)std::lround(seconds), T(L"Timer", L"Timer"), true);
+}
+
+// pause/resume/cancel from the app: the island follows
+static void PauseTimer(bool pause) {
+    if (pause && g_tRun) {
+        double left = g_tEnd - NowSeconds();
+        if (left <= 0.05) return;   // already over: Tick() rings it
+        g_tLeft = left;
+        g_tRun = false;
+    } else if (!pause && !g_tRun && g_tLeft > 0) {
+        g_tEnd = NowSeconds() + g_tLeft;
+        g_tRun = true;
+    } else return;
+    if (g_tIsland) IslandPauseTimer(pause);
+}
+static void CancelTimer() {
+    g_tRun = false;
+    g_tLeft = 0;
+    if (g_tIsland) IslandStopTimer();
+    g_tIsland = g_tAdopted = false;
 }
 
 // ---- the window ----
@@ -620,15 +647,8 @@ public:
             if (PtIn(rightBtn, px, py)) startOwn();
             return;
         }
-        if (PtIn(leftBtn, px, py)) { g_tRun = false; g_tLeft = 0; invalidate(); return; }
-        if (PtIn(rightBtn, px, py)) {
-            if (g_tRun) {
-                double left = g_tEnd - NowSeconds();
-                if (left > 0.05) { g_tLeft = left; g_tRun = false; }   // already over: Tick() rings it
-            }
-            else { g_tEnd = NowSeconds() + g_tLeft; g_tRun = true; }
-            invalidate();
-        }
+        if (PtIn(leftBtn, px, py)) { CancelTimer(); invalidate(); return; }
+        if (PtIn(rightBtn, px, py)) { PauseTimer(g_tRun); invalidate(); }
     }
 
     void startOwn() {
@@ -695,11 +715,36 @@ static SYSTEMTIME FromMinuteIndex(int64_t idx) {
 }
 
 void Tick() {
-    // the timer
+    // the timer in the island: its pause and stop buttons count, and a timer started there
+    // (by the assistant) shows here too
+    {
+        bool paused = false;
+        double end = 0, left = 0;
+        int total = 0;
+        bool on = IslandTimerOn() && IslandTimerNow(paused, end, left, total);
+        if (on && !g_tIsland && !g_tRun && g_tLeft <= 0) { g_tIsland = g_tAdopted = true; g_tTotal = total; }
+        if (g_tIsland) {
+            if (on) {
+                if (paused) { g_tRun = false; g_tLeft = left; }
+                else { g_tRun = true; g_tEnd = end; }
+            } else if (g_tRun && g_tEnd - NowSeconds() > 1.0) {   // stopped in the island
+                g_tRun = false;
+                g_tLeft = 0;
+                g_tIsland = g_tAdopted = false;
+            } else if (!g_tRun) {
+                g_tLeft = 0;
+                g_tIsland = g_tAdopted = false;
+            }
+            if (g_app && g_app->isOpen()) g_app->invalidate();
+        }
+    }
     if (g_tRun && NowSeconds() >= g_tEnd) {
+        bool adopted = g_tAdopted;
+        if (g_tIsland) IslandStopTimer();
+        g_tIsland = g_tAdopted = false;
         g_tRun = false;
         g_tLeft = 0;
-        Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
+        if (!adopted) Ring(T(L"Timer abgelaufen", L"Timer done"), TimerText(g_tTotal));
         if (g_app && g_app->isOpen()) g_app->invalidate();
     }
     // alarms: every local minute since the last tick is checked once. A repeated hour (the clock

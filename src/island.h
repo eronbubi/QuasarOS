@@ -55,10 +55,13 @@ bool IslandShape(D2D1_RECT_F& screenRect, float& radius, bool& notch);
 void IslandSetCovered(bool covered);
 
 // ---- Timer and stopwatch (AI assistant, Spotlight) --------------------------------------
-void IslandStartTimer(int seconds, const std::wstring& label);
+// quiet: the island shows the countdown but does not ring at the end (the Clock app rings it)
+void IslandStartTimer(int seconds, const std::wstring& label, bool quiet = false);
 void IslandPauseTimer(bool pause);
 void IslandStopTimer();
 bool IslandTimerActive();
+// The island's timer now: false when none runs. end: when it rings (running), left: seconds (paused).
+bool IslandTimerNow(bool& paused, double& end, double& left, int& total);
 void IslandStartStopwatch(const std::wstring& label = L"");
 void IslandPauseStopwatch(bool pause);
 void IslandStopStopwatch();

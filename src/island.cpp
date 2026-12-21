@@ -89,7 +89,7 @@ static struct State {
     double notifAt = 0, notifUntil = 0;
     std::deque<NotifyItem> recent;   // newest first
     // timer / stopwatch
-    bool timerOn = false, timerPaused = false;
+    bool timerOn = false, timerPaused = false, timerQuiet = false;
     double timerEnd = 0, timerLeft = 0;
     int timerTotal = 0;
     std::wstring timerLabel;
@@ -1006,7 +1006,10 @@ void Island::tick() {
     double now = NowSeconds();
     if (!demo && opt.on && !g.headless) SysTrackForeground();
     // Finished timer
-    if (st.timerOn && !st.timerPaused && st.timerEnd - now <= 0) {
+    if (st.timerOn && !st.timerPaused && st.timerEnd - now <= 0 && st.timerQuiet) {
+        st.timerOn = false;   // the Clock app rings it (sound and a notification)
+        refresh();
+    } else if (st.timerOn && !st.timerPaused && st.timerEnd - now <= 0) {
         st.timerOn = false;
         st.hud = H_TIMERDONE;
         st.hudAt = now;
@@ -1367,9 +1370,10 @@ void IslandNotify(const std::wstring& app, const std::wstring& title, const std:
     OnNotification(n, true);
 }
 
-void IslandStartTimer(int seconds, const std::wstring& label) {
+void IslandStartTimer(int seconds, const std::wstring& label, bool quiet) {
     st.timerOn = true;
     st.timerPaused = false;
+    st.timerQuiet = quiet;
     st.timerTotal = std::max(1, seconds);
     st.timerEnd = NowSeconds() + seconds;
     st.timerLabel = label;
@@ -1383,6 +1387,14 @@ void IslandPauseTimer(bool pause) {
 }
 void IslandStopTimer() { st.timerOn = false; if (g_island) g_island->refresh(); }
 bool IslandTimerActive() { return st.timerOn; }
+bool IslandTimerNow(bool& paused, double& end, double& left, int& total) {
+    if (!st.timerOn) return false;
+    paused = st.timerPaused;
+    end = st.timerEnd;
+    left = st.timerPaused ? st.timerLeft : st.timerEnd - NowSeconds();
+    total = st.timerTotal;
+    return true;
+}
 
 void IslandStartStopwatch(const std::wstring& label) {
     st.swOn = true;
