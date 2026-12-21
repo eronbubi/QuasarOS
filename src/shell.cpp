@@ -130,7 +130,8 @@ void ShellSuppressTaskbarCreated(bool on) { g_suppressTbc = on; }
 
 // ---- Hot corners (macOS): the pointer rests in a screen corner, an action runs. ----------
 // Settings corner.tl / corner.tr / corner.bl / corner.br: 0 none, 1 Mission Control, 2 Apps,
-// 3 desktop, 4 Spotlight, 5 Notification Center, 6 lock screen, 7 Quasar assistant, 8 DesktopAppy.
+// 3 desktop, 4 Spotlight, 5 Notification Center, 6 lock screen, 7 Quasar assistant, 8 DesktopAppy,
+// 9 Quick Note (a new note in Notes).
 static int g_corner[4] = {0, 0, 0, 3};
 static int g_cornerAt = -1;
 static double g_cornerSince = 0;
@@ -140,7 +141,7 @@ static void LoadCorners() {
     const wchar_t* keys[4] = {L"corner.tl", L"corner.tr", L"corner.bl", L"corner.br"};
     int defs[4] = {0, 0, 0, 3};   // bottom right: show the desktop (like Windows' corner)
     bool any = false;
-    for (int i = 0; i < 4; ++i) { g_corner[i] = std::clamp(SettingI(keys[i], defs[i]), 0, 7); any |= g_corner[i] != 0; }
+    for (int i = 0; i < 4; ++i) { g_corner[i] = std::clamp(SettingI(keys[i], defs[i]), 0, 9); any |= g_corner[i] != 0; }
     if (any && !g.testMode) SetTimer(g.mainWnd, kCornerTimer, 80, nullptr);
     else KillTimer(g.mainWnd, kCornerTimer);
 }
@@ -174,6 +175,7 @@ static void CornerTick() {
     case 6: LockWorkStation(); break;
     case 7: AiToggleAssistant(); break;
     case 8: macdesk::ToggleAppy(); break;
+    case 9: qapps::Open(L"notes", L"*new"); break;
     default: break;
     }
 }

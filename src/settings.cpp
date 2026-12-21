@@ -901,13 +901,14 @@ public:
         case 6: return T(L"Bildschirm sperren", L"Lock Screen");
         case 7: return T(L"Quasar-Assistent", L"Quasar assistant");
         case 8: return L"DesktopAppy";
+        case 9: return T(L"Schnelle Notiz", L"Quick Note");
         default: return L"–";
         }
     }
     void cornerMenu(const wchar_t* key, int def) {
         int cur = geti(key, def);
         std::vector<MenuItem> items;
-        for (int a = 0; a <= 8; ++a) {
+        for (int a = 0; a <= 9; ++a) {
             MenuItem it;
             it.text = cornerName(a);
             it.checked = cur == a;

@@ -760,6 +760,12 @@ static void AppReloaded() { if (g_app && g_app->isOpen()) g_app->reloaded(); }
 void Open(const std::wstring& arg) {
     if (!g_app) g_app = new NotesApp();
     g_app->openApp();
+    if (arg == L"*new") {   // Quick Note (hot corner, Spotlight): a new note, ready for typing
+        g_app->newNote();
+        g_app->focus(&g_app->editor);
+        g_app->invalidate();
+        return;
+    }
     if (!arg.empty() && FindNote(arg)) {
         Note* n = FindNote(arg);
         g_app->folderSel = n->deleted ? L"*trash" : L"*all";
@@ -826,6 +832,9 @@ void TestCmd(const std::wstring& cmd) {
         g_app->collect();
         g_app->noteSel.clear();
         g_app->select(g_app->shown.empty() ? L"" : g_app->shown.front());
+    } else if (op == L"quick") {   // Quick Note as the hot corner opens it, then typing
+        Open(L"*new");
+        for (wchar_t c : rest) g_app->onChar(c);
     } else if (op == L"new") {
         g_app->openApp();
         g_app->newNote();
