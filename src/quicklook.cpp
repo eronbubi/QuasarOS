@@ -7,6 +7,7 @@
 #include "qapps.h"
 #include "textfield.h"
 #include "shell.h"
+#include "markup.h"
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <exdisp.h>
@@ -178,7 +179,7 @@ public:
     std::wstring openWith;
     // media
     Player player;
-    D2D1_RECT_F playBtn{}, scrub{}, openBtn{}, closeBtn{};
+    D2D1_RECT_F playBtn{}, scrub{}, openBtn{}, closeBtn{}, markBtn{};
     bool scrubbing = false;
 
     QuickLookWin() { key = L"quasaros.quicklook"; toolbarH = 44; contentW = 760; contentH = 520; }
@@ -371,7 +372,7 @@ public:
 
     bool animating() const override { return player.engine && player.playing(); }
     void update(float) override {}
-    bool toolbarControl(float px2, float py2) const override { return PtIn(openBtn, px2, py2) || PtIn(closeBtn, px2, py2); }
+    bool toolbarControl(float px2, float py2) const override { return PtIn(openBtn, px2, py2) || PtIn(closeBtn, px2, py2) || PtIn(markBtn, px2, py2); }
 
     void drawToolbar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
         AppPal p = Pal();
@@ -380,9 +381,17 @@ public:
         float bw = std::min(S(260), MeasureText(label, Font(S(12.5f), Weight::Medium, true)).width + S(26));
         openBtn = D2D1::RectF(r.right - S(14) - bw, cy - S(13), r.right - S(14), cy + S(13));
         DrawPushButton(dc, openBtn, label, false, hot(openBtn));
+        // pictures: Markup draws on a copy (QuasarOS 3.1)
+        markBtn = {};
+        if (kind == kImage && markup::CanOpen(items[index])) {
+            std::wstring ml = T(L"Markieren", L"Markup");
+            float mw = MeasureText(ml, Font(S(12.5f), Weight::Medium, true)).width + S(26);
+            markBtn = D2D1::RectF(openBtn.left - S(8) - mw, cy - S(13), openBtn.left - S(8), cy + S(13));
+            DrawPushButton(dc, markBtn, ml, false, hot(markBtn));
+        }
         std::wstring t = windowTitle();
         if (items.size() > 1) t += L"  (" + std::to_wstring(index + 1) + L"/" + std::to_wstring(items.size()) + L")";
-        DrawText(dc, t, Font(S(13), Weight::Semibold), D2D1::RectF(r.left + S(84), r.top, openBtn.left - S(12), r.bottom), p.text, true);
+        DrawText(dc, t, Font(S(13), Weight::Semibold), D2D1::RectF(r.left + S(84), r.top, (markBtn.right > markBtn.left ? markBtn.left : openBtn.left) - S(12), r.bottom), p.text, true);
     }
 
     void drawBody(ID2D1DeviceContext* dc, const D2D1_RECT_F& b) override {
@@ -504,6 +513,7 @@ public:
 
     void down(float px2, float py2, int button) override {
         if (PtIn(openBtn, px2, py2)) { std::wstring pth = items[index]; closeApp(); apps::Open(pth); return; }
+        if (PtIn(markBtn, px2, py2)) { std::wstring pth = items[index]; closeApp(); markup::Open(pth, false); return; }
         if (PtIn(playBtn, px2, py2)) { player.toggle(); return; }
         if (PtIn(scrub, px2, py2)) { scrubbing = true; seekTo(px2); return; }
         if (button == 1) {

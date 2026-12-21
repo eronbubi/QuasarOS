@@ -309,25 +309,26 @@ public:
         }
     }
 
+    // A curved arrow over the top; undo points to the left, redo to the right.
     void drawUndoIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, bool forward, bool enabled) {
         AppPal p = Pal();
         D2D1_COLOR_F c = p.text;
         if (!enabled) c.a *= 0.3f;
-        float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, rad = S(6);
+        float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2 + S(2), rad = S(6.5f);
         float dir = forward ? 1.0f : -1.0f;
+        D2D1_POINT_2F from = D2D1::Point2F(cx - dir * rad, cy), to = D2D1::Point2F(cx + dir * rad, cy);
         ComPtr<ID2D1PathGeometry> g;
         ComPtr<ID2D1GeometrySink> k;
         if (FAILED(gfx.d2d->CreatePathGeometry(&g)) || FAILED(g->Open(&k))) return;
-        D2D1_POINT_2F a = D2D1::Point2F(cx - dir * rad, cy - S(1));
-        k->BeginFigure(a, D2D1_FIGURE_BEGIN_HOLLOW);
-        k->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + dir * rad * 0.2f, cy + rad), D2D1::SizeF(rad, rad), 0,
-                                   forward ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        k->BeginFigure(from, D2D1_FIGURE_BEGIN_HOLLOW);
+        k->AddArc(D2D1::ArcSegment(to, D2D1::SizeF(rad, rad), 0, forward ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
         k->EndFigure(D2D1_FIGURE_END_OPEN);
         k->Close();
         auto* b = Brush(dc, c);
         dc->DrawGeometry(g.Get(), b, S(1.7f), RoundStroke());
-        dc->DrawLine(a, D2D1::Point2F(a.x, a.y - S(5)), b, S(1.7f), RoundStroke());
-        dc->DrawLine(a, D2D1::Point2F(a.x + dir * S(5), a.y), b, S(1.7f), RoundStroke());
+        D2D1_POINT_2F tip = D2D1::Point2F(to.x, to.y + S(3.5f));
+        dc->DrawLine(tip, D2D1::Point2F(to.x - S(3.5f), to.y - S(0.5f)), b, S(1.7f), RoundStroke());
+        dc->DrawLine(tip, D2D1::Point2F(to.x + S(3.5f), to.y - S(0.5f)), b, S(1.7f), RoundStroke());
     }
 
     void drawToolbar(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) override {
