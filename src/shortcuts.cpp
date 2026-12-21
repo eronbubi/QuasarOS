@@ -10,6 +10,7 @@
 #include "shell.h"
 #include "islandint.h"
 #include "textfield.h"
+#include "windowfx.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <sstream>
@@ -38,7 +39,7 @@ static std::vector<Shortcut> g_list;
 static bool g_loaded = false;
 static const uint32_t kColors[] = {0x0A84FF, 0xFF9F0A, 0x30D158, 0xBF5AF2, 0xFF375F, 0x5E5CE6};
 static const int kColorCount = 6;
-static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait"};
+static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait", L"screenshot", L"desktop"};
 // i18n-table: {de, en} pairs below are translated with T()
 static const wchar_t* kKindNames[][2] = {
     {L"App öffnen", L"Open App"},
@@ -50,8 +51,12 @@ static const wchar_t* kKindNames[][2] = {
     {L"PC sperren", L"Lock PC"},
     {L"Mitteilung zeigen", L"Show Notification"},
     {L"Warten", L"Wait"},
+    {L"Bildschirmfoto", L"Take Screenshot"},
+    {L"Schreibtisch zeigen", L"Show Desktop"},
 };
-static const int kKindCount = 9;
+static const int kKindCount = 11;
+// actions without a setting
+static bool NoArg(const std::wstring& k) { return k == L"standby" || k == L"lock" || k == L"screenshot" || k == L"desktop"; }
 static int KindIndex(const std::wstring& k) {
     for (int i = 0; i < kKindCount; ++i) if (k == kKindIds[i]) return i;
     return -1;
@@ -209,6 +214,10 @@ static void Exec(RunState& r, const Action& a) {
         standby::ShowNow();
     } else if (k == L"lock") {
         LockWorkStation();
+    } else if (k == L"screenshot") {
+        TakeScreenshot(false);
+    } else if (k == L"desktop") {
+        fx::ToggleShowDesktop();
     } else if (k == L"notify") {
         Notify(r.name, a.arg);
     }
@@ -578,7 +587,7 @@ public:
                 darkSeg.push_back(field);
             } else {
                 darkSeg.push_back({});
-                if (a.kind == L"standby" || a.kind == L"lock") {
+                if (NoArg(a.kind)) {
                     DrawText(dc, T(L"Ohne Einstellung", L"No setting needed"), Font(S(12)), field, p.sub, true);
                 } else if (i < fArgs.size()) {
                     std::wstring ph = a.kind == L"app" ? T(L"Name der App, z. B. Spotify", L"App name, e.g. Spotify")
@@ -634,7 +643,7 @@ public:
         s->actions.push_back(a);
         changed();
         rebuildArgs();
-        if (!fArgs.empty() && kind != L"dark" && kind != L"standby" && kind != L"lock") focus(fArgs.back().get());
+        if (!fArgs.empty() && kind != L"dark" && !NoArg(kind)) focus(fArgs.back().get());
         actScroll = 1e6f;
     }
 
