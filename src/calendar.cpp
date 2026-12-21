@@ -1030,7 +1030,7 @@ public:
                 ye = std::max(ye, ys + S(20));
                 float colW = (cw - S(4)) / cols[a];
                 D2D1_RECT_F er = D2D1::RectF(x + S(2) + colOf[a] * colW, ys + 1, x + S(2) + (colOf[a] + 1) * colW - S(2), ye - 1);
-                bool sel = o.key == selKey;
+                bool sel = o.key == selKey && !(dragMoving && o.key == dragKey);
                 dc->FillRoundedRectangle(D2D1::RoundedRect(er, S(5), S(5)), Brush(dc, sel ? Hex(o.color) : Hex(o.color, g.dark ? 0.32f : 0.2f)));
                 dc->FillRectangle(D2D1::RectF(er.left, er.top + S(2), er.left + S(3), er.bottom - S(2)), Brush(dc, Hex(o.color)));
                 D2D1_COLOR_F tc = sel ? Hex(0xFFFFFF) : p.text;
@@ -1043,6 +1043,22 @@ public:
             }
             dayHits.push_back({D2D1::RectF(x, grid.top, x + cw, grid.bottom), L"#grid", d});
         }
+        // the dragged event at its new place
+        if (dragMoving && !dragKey.empty())
+            if (Ev* e = FindEv(dragId))
+                for (auto& h : dayHits) {
+                    if (h.key != L"#grid" || !SameDay(h.day, dragNew)) continue;
+                    float ys = y0 + (float)((dragNew - h.day) / 3600.0) * hourH;
+                    float ye = std::max(ys + (float)(dragDur / 3600.0) * hourH, ys + S(20));
+                    D2D1_RECT_F gr = D2D1::RectF(h.r.left + S(2), ys + 1, h.r.right - S(4), ye - 1);
+                    Cal* c = FindCal(e->cal);
+                    uint32_t col = c ? c->color : 0x0A84FF;
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(gr, S(5), S(5)), Brush(dc, Hex(col, 0.92f)));
+                    DrawText(dc, e->title, Font(S(11.5f), Weight::Semibold), D2D1::RectF(gr.left + S(8), gr.top + S(2), gr.right - S(4), gr.top + S(18)), Hex(0xFFFFFF), true);
+                    DrawText(dc, store::TimeText(dragNew) + L"\u2013" + store::TimeText(dragNew + dragDur), Font(S(10.5f)),
+                             D2D1::RectF(gr.left + S(8), gr.top + S(18), gr.right - S(4), gr.top + S(33)), Hex(0xFFFFFF, 0.9f), true);
+                    break;
+                }
         // the current time
         double now = store::Now();
         for (int i = 0; i < days; ++i) {
@@ -1056,6 +1072,69 @@ public:
         gridTop = grid.top; gridY0 = y0; gridHour = hourH;
     }
     float gridTop = 0, gridY0 = 0, gridHour = 1;
+
+    // ---- dragging an event to another time or day (week and day view) ----
+    // Only one-off timed events of own calendars move; a click without moving opens the event.
+    std::wstring dragKey, dragId;
+    double dragGrab = 0, dragDur = 0, dragNew = 0, dragOrig = 0;   // grab: seconds from the event's start to the pointer
+    float dragX = 0, dragY = 0;
+    bool dragMoving = false;
+    Ev* draggable(const std::wstring& key) {
+        Ev* e = FindEv(key.substr(0, key.find(L'@')));
+        if (!e || e->deleted || e->allDay || !e->rrule.empty() || e->end <= e->start) return nullptr;
+        if (Cal* c = FindCal(e->cal); c && !c->url.empty()) return nullptr;   // subscribed calendars are read-only
+        return e;
+    }
+    // the time under the pointer in the week/day grid (columns from the last paint)
+    bool pointerTime(float px, float py, double& t) {
+        const Hit* best = nullptr;
+        float bestD = 1e9f;
+        for (auto& h : dayHits) {
+            if (h.key != L"#grid") continue;
+            float d = px < h.r.left ? h.r.left - px : px > h.r.right ? px - h.r.right : 0;
+            if (d < bestD) { bestD = d; best = &h; }
+        }
+        if (!best) return false;
+        double hours = std::clamp((double)((py - gridY0) / gridHour), 0.0, 24.0);
+        t = best->day + hours * 3600;
+        return true;
+    }
+    static double Snap15(double t) {
+        double d = DayStart(t);
+        return d + std::round((t - d) / 900.0) * 900.0;
+    }
+    void endDrag(bool apply) {
+        std::wstring key = dragKey, id = dragId;
+        bool moved = dragMoving;
+        dragKey.clear();
+        dragMoving = false;
+        if (!moved) { if (apply) openOcc(key); return; }
+        Ev* e = FindEv(id);
+        if (!apply || !e || dragNew == e->start) { invalidate(); return; }
+        e->start = dragNew;
+        e->end = dragNew + dragDur;
+        e->modified = store::Now();
+        Save();
+        selKey = e->id + L"@" + std::to_wstring((long long)e->start);
+        selDay = DayStart(e->start);
+        if (editing && editId == e->id) openOcc(selKey);   // the open editor shows the new time
+        invalidate();
+    }
+    void move(float px, float py) override {
+        if (dragKey.empty()) return;
+        if (!dragMoving && std::hypot(px - dragX, py - dragY) < S(4)) return;
+        dragMoving = true;
+        double t;
+        if (pointerTime(px, py, t)) {
+            double ns = Snap15(t - dragGrab);
+            double d = DayStart(ns);
+            dragNew = std::clamp(ns, d, d + 86400 - std::min(dragDur, 86400.0 - 900));   // stays on its day
+        }
+        invalidate();
+    }
+    void up(float px, float py, int button) override {
+        if (!dragKey.empty()) endDrag(true);
+    }
 
     // ---- editing ----
     static std::wstring TimeStr(double t) { SYSTEMTIME s = Lt(t); wchar_t b[16]; swprintf_s(b, L"%02d:%02d", s.wHour, s.wMinute); return b; }
@@ -1391,6 +1470,21 @@ public:
             if (PtIn(h.r, px, py)) {
                 selKey = h.key;
                 selDay = DayStart(h.day);
+                if (button == 0 && clicks < 2 && view != 2) {
+                    double t;
+                    if (Ev* e = draggable(h.key); e && pointerTime(px, py, t)) {   // opened on release, moved on drag
+                        dragKey = h.key;
+                        dragId = e->id;
+                        dragGrab = t - e->start;
+                        dragDur = e->end - e->start;
+                        dragNew = dragOrig = e->start;
+                        dragX = px;
+                        dragY = py;
+                        dragMoving = false;
+                        if (!g.headless) SetCapture(hwnd);
+                        return;
+                    }
+                }
                 if (clicks >= 2 || button == 0) openOcc(h.key);
                 if (button == 1) occMenu(h.key, px, py);
                 return;
@@ -1497,6 +1591,7 @@ public:
 
     bool keyDown(UINT vk) override {
         bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        if (!dragKey.empty() && vk == VK_ESCAPE) { endDrag(false); return true; }
         if (quick) {
             if (vk == VK_ESCAPE) { quick = false; focus(nullptr); invalidate(); return true; }
             if (vk == VK_RETURN) { commitQuick(); return true; }
@@ -1569,6 +1664,28 @@ void TestCmd(const std::wstring& cmd) {
     std::wstring rest;
     std::getline(ws, rest);
     if (!rest.empty() && rest[0] == L' ') rest.erase(0, 1);
+    if (op == L"dragtest") {   // drag the first own event one column right and 2 hours down; logs before and after
+        g_app->openApp();
+        for (auto& h : g_app->occHits) {
+            Ev* e = g_app->draggable(h.key);
+            if (!e) continue;
+            float cx = (h.r.left + h.r.right) / 2, cy = h.r.top + std::min(S(8), (h.r.bottom - h.r.top) / 2);
+            float cw = 0;
+            for (auto& d : g_app->dayHits) if (d.key == L"#grid") { cw = d.r.right - d.r.left; break; }
+            double before = e->start;
+            std::wstring id = e->id;
+            g_app->down(cx, cy, 0);
+            g_app->move(cx + cw / 2, cy + g_app->gridHour);
+            g_app->move(cx + cw, cy + 2 * g_app->gridHour);
+            g_app->up(cx + cw, cy + 2 * g_app->gridHour, 0);
+            Ev* after = FindEv(id);
+            Log(L"calendar dragtest: %s -> %s (%.0f h later)", store::LongDate(before, true).c_str(), after ? store::LongDate(after->start, true).c_str() : L"?",
+                after ? (after->start - before) / 3600.0 : 0.0);
+            return;
+        }
+        Log(L"calendar dragtest: no draggable event");
+        return;
+    }
     if (op == L"quickshow" || op == L"quickadd") {   // the quick event card with a text; quickadd also presses Return
         Open(L"");
         g_app->quick = true;
