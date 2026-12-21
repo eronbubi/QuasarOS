@@ -1060,7 +1060,7 @@ public:
             dayHits.push_back({D2D1::RectF(x, grid.top, x + cw, grid.bottom), L"#grid", d});
         }
         // the event being made in the editor, as a block at its time (like the Mac's "New Event")
-        if (editing && editId.empty() && !fAllDay && !creating) {
+        if (editing && editId.empty() && !editReadOnly() && !fAllDay && !creating) {
             int yy, mo, dd, h1, m1, h2, m2;
             if (ParseDate(fDate.text, yy, mo, dd) && ParseTime(fStart.text, h1, m1) && ParseTime(fEnd.text, h2, m2)) {
                 double s = Mk(yy, mo, dd, h1, m1), e = Mk(yy, mo, dd, h2, m2);
@@ -1269,7 +1269,9 @@ public:
     static std::wstring TimeStr(double t) { SYSTEMTIME s = Lt(t); wchar_t b[16]; swprintf_s(b, L"%02d:%02d", s.wHour, s.wMinute); return b; }
     static bool ParseTime(const std::wstring& s, int& h, int& m) {
         int a = -1, b = 0;
-        if (swscanf_s(s.c_str(), L"%d:%d", &a, &b) >= 1 || swscanf_s(s.c_str(), L"%d.%d", &a, &b) >= 1) {
+        // "14:30" or "14.30" ("14.30" used to stop after the hour)
+        bool colon = s.find(L':') != std::wstring::npos;
+        if (swscanf_s(s.c_str(), colon ? L"%d:%d" : L"%d.%d", &a, &b) >= 1) {
             if (a >= 0 && a < 24 && b >= 0 && b < 60) { h = a; m = b; return true; }
         }
         return false;
@@ -1281,6 +1283,7 @@ public:
         else if (s.find(L'/') != std::wstring::npos && swscanf_s(s.c_str(), L"%d/%d/%d", &a, &b, &c) >= 2) { m = a; d = b; y = c ? c : Lt(store::Now()).wYear; }
         else return false;
         if (y < 100) y += 2000;
+        if (y < 1601 || y > 9999) return false;   // "202" while typing 2027
         return m >= 1 && m <= 12 && d >= 1 && d <= DaysIn(y, m);
     }
     static std::wstring DateStr(double t) {
@@ -1292,6 +1295,7 @@ public:
     }
 
     void startNew(double day, int hour) {
+        roOcc = Occ();   // no longer the read-only view of a subscribed event
         Ev e;
         e.id = L"";
         editId.clear();

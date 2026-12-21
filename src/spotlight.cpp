@@ -731,6 +731,67 @@ public:
             }
             // 3.0: notes, reminders and events
             if (q.size() >= 2) {
+                // "heute" / "today" / "morgen" / "tomorrow" alone: that day's events
+                {
+                    std::wstring lq = ToLower(field.text);
+                    while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
+                    while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
+                    int off = -1;
+                    if (lq == L"heute" || lq == L"today" || lq == ToLower(T(L"Heute", L"Today"))) off = 0;
+                    else if (lq == L"morgen" || lq == L"tomorrow" || lq == ToLower(T(L"Morgen", L"Tomorrow"))) off = 1;
+                    if (off >= 0) {
+                        SYSTEMTIME st;
+                        GetLocalTime(&st);
+                        st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
+                        double d0 = store::FromLocal(st) + off * 86400.0;
+                        SYSTEMTIME dst = store::ToLocal(d0 + 3 * 3600);   // the day itself (a clock change moves midnight by an hour)
+                        dst.wHour = dst.wMinute = dst.wSecond = dst.wMilliseconds = 0;
+                        d0 = store::FromLocal(dst);
+                        std::wstring dayLabel = off == 0 ? std::wstring(T(L"Heute", L"Today")) : std::wstring(T(L"Morgen", L"Tomorrow"));
+                        auto occ = calendar::Between(d0, d0 + 86400);
+                        int shown = 0;
+                        for (auto& o : occ) {
+                            if (!o.allDay && o.end <= d0) continue;
+                            if (++shown > 6) break;
+                            Result r;
+                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
+                            r.title = o.title;
+                            r.subtitle = (o.allDay ? std::wstring(T(L"ganztägig", L"all-day")) : store::TimeText(o.start) + L"\u2013" + store::TimeText(o.end)) +
+                                         (o.location.empty() ? L"" : L" \u00B7 " + o.location);
+                            r.icon = L"quasaros:calendar";
+                            std::wstring day = store::DayKey(d0 + 3600);   // the listed day (an event may have started earlier)
+                            r.open = [day] { qapps::Open(L"calendar", day); };
+                            results.push_back(r);
+                        }
+                        if (shown == 0) {
+                            Result r;
+                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
+                            r.title = T(L"Keine Termine", L"No events");
+                            r.icon = L"quasaros:calendar";
+                            std::wstring day = store::DayKey(d0 + 3600);
+                            r.open = [day] { qapps::Open(L"calendar", day); };
+                            results.push_back(r);
+                        }
+                        if (off == 0) {   // today: the reminders due today first, then the overdue ones
+                            auto due = reminders::Today(12);
+                            std::stable_sort(due.begin(), due.end(), [&](const reminders::Item& x, const reminders::Item& y) { return (x.due >= d0) > (y.due >= d0); });
+                            double now = store::Now();
+                            int n = 0;
+                            for (auto& it : due) {
+                                if (++n > 4) break;
+                                Result r;
+                                r.section = std::wstring(T(L"Erinnerungen", L"Reminders")) + L" \u00B7 " + dayLabel;
+                                r.title = it.title.empty() ? std::wstring(T(L"Neue Erinnerung", L"New Reminder")) : it.title;
+                                bool overdue = it.hasTime ? it.due < now : it.due < d0;   // as the Reminders app counts it
+                                r.subtitle = overdue ? std::wstring(T(L"überfällig", L"overdue")) : it.hasTime ? store::TimeText(it.due) : std::wstring(T(L"heute", L"today"));
+                                r.icon = L"quasaros:reminders";
+                                std::wstring rid = it.id;
+                                r.open = [rid] { reminders::Open(rid); };
+                                results.push_back(r);
+                            }
+                        }
+                    }
+                }
                 for (auto& h : notes::Search(field.text, 3)) {
                     Result r;
                     r.section = T(L"Notizen", L"Notes");
@@ -760,61 +821,6 @@ public:
                     std::wstring id = h.id;
                     r.open = [id] { shortcuts::Run(id); };
                     results.push_back(r);
-                }
-                // "heute" / "today" / "morgen" / "tomorrow" alone: that day's events
-                {
-                    std::wstring lq = ToLower(field.text);
-                    while (!lq.empty() && iswspace(lq.back())) lq.pop_back();
-                    while (!lq.empty() && iswspace(lq.front())) lq.erase(lq.begin());
-                    int off = -1;
-                    if (lq == L"heute" || lq == L"today" || lq == ToLower(T(L"Heute", L"Today"))) off = 0;
-                    else if (lq == L"morgen" || lq == L"tomorrow" || lq == ToLower(T(L"Morgen", L"Tomorrow"))) off = 1;
-                    if (off >= 0) {
-                        SYSTEMTIME st;
-                        GetLocalTime(&st);
-                        st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
-                        double d0 = store::FromLocal(st) + off * 86400.0;
-                        SYSTEMTIME dst = store::ToLocal(d0 + 3 * 3600);   // the day itself (a clock change moves midnight by an hour)
-                        dst.wHour = dst.wMinute = dst.wSecond = dst.wMilliseconds = 0;
-                        d0 = store::FromLocal(dst);
-                        std::wstring dayLabel = off == 0 ? std::wstring(T(L"Heute", L"Today")) : std::wstring(T(L"Morgen", L"Tomorrow"));
-                        auto occ = calendar::Between(d0, d0 + 86400);
-                        int shown = 0;
-                        for (auto& o : occ) {
-                            if (!o.allDay && o.end <= d0) continue;
-                            if (++shown > 6) break;
-                            Result r;
-                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
-                            r.title = o.title;
-                            r.subtitle = (o.allDay ? std::wstring(T(L"ganztägig", L"all-day")) : store::TimeText(o.start) + L"\u2013" + store::TimeText(o.end)) +
-                                         (o.location.empty() ? L"" : L" \u00B7 " + o.location);
-                            r.icon = L"quasaros:calendar";
-                            std::wstring day = store::DayKey(o.start);
-                            r.open = [day] { qapps::Open(L"calendar", day); };
-                            results.push_back(r);
-                        }
-                        if (off == 0)   // today: the reminders due today or overdue too
-                            for (auto& it : reminders::Today(4)) {
-                                Result r;
-                                r.section = std::wstring(T(L"Erinnerungen", L"Reminders")) + L" \u00B7 " + dayLabel;
-                                r.title = it.title.empty() ? std::wstring(T(L"Neue Erinnerung", L"New Reminder")) : it.title;
-                                r.subtitle = it.hasTime ? store::TimeText(it.due) : std::wstring(T(L"heute", L"today"));
-                                if (it.due < d0) r.subtitle = T(L"überfällig", L"overdue");
-                                r.icon = L"quasaros:reminders";
-                                std::wstring rid = it.id;
-                                r.open = [rid] { reminders::Open(rid); };
-                                results.push_back(r);
-                            }
-                        if (shown == 0) {
-                            Result r;
-                            r.section = std::wstring(T(L"Kalender", L"Calendar")) + L" \u00B7 " + dayLabel;
-                            r.title = T(L"Keine Termine", L"No events");
-                            r.icon = L"quasaros:calendar";
-                            std::wstring day = store::DayKey(d0 + 3600);
-                            r.open = [day] { qapps::Open(L"calendar", day); };
-                            results.push_back(r);
-                        }
-                    }
                 }
                 for (auto& o : calendar::Search(field.text, 3)) {
                     Result r;
