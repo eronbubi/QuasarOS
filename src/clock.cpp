@@ -177,6 +177,33 @@ void StartTimer(double seconds) {
     if (g_tIsland) IslandStartTimer((int)std::lround(seconds), T(L"Timer", L"Timer"), true);
 }
 
+bool NextAlarm(int& h, int& m, std::wstring& label, double& inSeconds) {
+    Load();
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    int nowMin = now.wHour * 60 + now.wMinute;
+    int todayBit = (now.wDayOfWeek + 6) % 7;   // Monday = 0
+    int best = -1;
+    for (const auto& a : g_alarms) {
+        if (!a.on) continue;
+        int at = a.h * 60 + a.m;
+        for (int d = 0; d <= 7; ++d) {
+            if (d == 0 && at <= nowMin) continue;   // this minute or earlier: next time
+            if (a.days != 0 && !(a.days & (1 << ((todayBit + d) % 7)))) continue;
+            int mins = d * 1440 + at - nowMin;
+            if (best < 0 || mins < best) { best = mins; h = a.h; m = a.m; label = a.label; }
+            break;
+        }
+    }
+    if (best < 0) return false;
+    inSeconds = best * 60.0 - now.wSecond;
+    return true;
+}
+int AlarmsOn() {
+    Load();
+    return (int)std::count_if(g_alarms.begin(), g_alarms.end(), [](const Alarm& a) { return a.on; });
+}
+
 bool TimerActive() { return g_tRun || g_tLeft > 0; }
 bool TimerRunning() { return g_tRun; }
 double TimerLeft() { return g_tRun ? std::max(0.0, g_tEnd - NowSeconds()) : g_tLeft; }

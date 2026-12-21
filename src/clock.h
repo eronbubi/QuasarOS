@@ -26,6 +26,9 @@ double StopwatchElapsed();
 void StopwatchToggle();                      // start or stop
 void StopwatchReset();                       // also clears the laps
 void StopwatchLap();
+// The next alarm that rings (the Alarms widget): false when none is on. inSeconds: from now.
+bool NextAlarm(int& h, int& m, std::wstring& label, double& inSeconds);
+int AlarmsOn();                              // how many alarms are switched on
 // "7:30", "07.30", "7" -> a one-time alarm; false if the time does not parse
 bool AddAlarm(const std::wstring& time, const std::wstring& label, int& h, int& m);
 

@@ -52,6 +52,8 @@ enum X {
     xHardware,
     // 3.0: the built-in apps
     xEvents, xNotes, xScreenTime,
+    // 3.1
+    xAlarms,
     xCount
 };
 // widgets.ini entries with a higher type are dropped on load: the count must cover every widget
@@ -1234,6 +1236,28 @@ void DrawExtra(ID2D1DeviceContext* dc, int type, const D2D1_RECT_F& r, const Pal
         }
         break;
     }
+    case xAlarms: {
+        Title(dc, r, T(L"Wecker", L"Alarms"), p.dim ? p.fg : Hex(0xFF9F0A));
+        int h = 0, m = 0;
+        std::wstring label;
+        double in = 0;
+        if (!clock::NextAlarm(h, m, label, in)) {
+            Center(dc, T(L"Kein Wecker an", L"No alarm on"), S(12), Weight::Regular, D2D1::RectF(r.left + S(8), r.top + S(58), r.right - S(8), r.top + S(76)), p.sub);
+            Center(dc, T(L"Klick öffnet die Uhr", L"Click to open Clock"), S(10.5f), Weight::Regular, D2D1::RectF(r.left + S(8), r.top + S(80), r.right - S(8), r.top + S(96)), p.sub);
+            break;
+        }
+        wchar_t hm[8];
+        swprintf_s(hm, L"%02d:%02d", h, m);
+        DrawText(dc, hm, Font(S(32), Weight::Semibold), Local(r, S(16), S(34), W - S(10), S(74)), p.fg, true);
+        DrawText(dc, label.empty() ? std::wstring(T(L"Wecker", L"Alarm")) : label, Font(S(12), Weight::Medium), Local(r, S(16), S(78), W - S(10), S(94)), p.fg, true);
+        int mins = (int)std::ceil(in / 60);
+        std::wstring when = mins < 60 ? TF(L"in %s Min.", L"in %s min", std::to_wstring(mins))
+                                      : TF(L"in %s Std.", L"in %s h", std::to_wstring(mins / 60) + (mins % 60 ? L":" + std::wstring(mins % 60 < 10 ? L"0" : L"") + std::to_wstring(mins % 60) : L""));
+        DrawText(dc, when, Font(S(11)), Local(r, S(16), S(96), W - S(10), S(112)), p.sub, true);
+        int more = clock::AlarmsOn() - 1;
+        if (more > 0) DrawText(dc, TF(L"und %s weitere", L"and %s more", std::to_wstring(more)), Font(S(10.5f)), Local(r, S(16), H - S(24), W - S(10), H - S(10)), p.sub, true);
+        break;
+    }
     case xHardware: {
         hw::Poll();
         hw::Stats h = hw::Get();
@@ -1474,6 +1498,7 @@ bool ClickExtra(int type, float lx, float ly, const D2D1_RECT_F& r) {
         break;
     }
     case xScreenTime: qapps::Open(L"screentime"); break;
+    case xAlarms: qapps::Open(L"clock", L"alarm"); break;
     case xQuote: case xMoon: case xYear: case xDay: case xDigital: case xWorld: break;
     default: return false;
     }
@@ -1503,7 +1528,7 @@ bool LiveExtra(int type) {
     switch (x) {
     case xCpu: case xRam: case xNet: case xTop: case xWorld: case xDigital: case xStopwatch: case xTimer: case xPomodoro: case xDay:
     case xVolume: case xMic: case xMusicBig: case xPhotos: case xRecentApps: case xWifi: case xUptime: case xHardware:
-    case xEvents: case xNotes: case xScreenTime:
+    case xEvents: case xNotes: case xScreenTime: case xAlarms:
         return true;
     default: return g_remEditing;
     }

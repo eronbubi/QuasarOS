@@ -16,7 +16,7 @@ std::wstring CatName(int cat);
 const int kFirstExtra = 7;
 // widgets2.cpp: 50 of 2.3, the hardware widget of 2.5 and the three app widgets of 3.0
 // (a static_assert there keeps this in step with the list)
-const int kExtraCount = 54;
+const int kExtraCount = 55;
 
 void Ring(ID2D1DeviceContext* dc, float cx, float cy, float rad, float frac, D2D1_COLOR_F c, D2D1_COLOR_F track, float wdt);
 void Refresh();                              // redraw the desktop
