@@ -321,10 +321,11 @@ public:
     void drawNew31(ID2D1DeviceContext* dc, const D2D1_RECT_F& c, float cx) {
         AppPal p = Pal();
         title(dc, c, T(L"Neu in QuasarOS 3.1", L"New in QuasarOS 3.1"), L"");
-        float y = c.top + S(108), x = cx - S(290);
+        float y = c.top + S(100), x = cx - S(290);
         auto row = [&](int kind, const std::wstring& t1, const std::wstring& t2) {
             D2D1_RECT_F ir = RectF(x, y, S(50), S(50));
             if (kind == 0) qapps::DrawIcon(dc, L"shortcuts", ir);
+            else if (kind == 4) qapps::DrawIcon(dc, L"clock", ir);
             else {
                 FillSquircle(dc, D2D1::RectF(ir.left + S(3.5f), ir.top + S(3.5f), ir.right - S(3.5f), ir.bottom - S(3.5f)), S(10),
                              kind == 1 ? Hex(0xFF9500) : kind == 3 ? Hex(0x0A84FF) : Hex(0x2C2C2E));
@@ -351,7 +352,7 @@ public:
             }
             DrawText(dc, t1, Font(S(15), Weight::Semibold), D2D1::RectF(x + S(66), y + S(4), x + S(600), y + S(26)), p.text, true);
             DrawText(dc, t2, Font(S(12.5f)), D2D1::RectF(x + S(66), y + S(27), x + S(600), y + S(48)), p.sub, true);
-            y += S(72);
+            y += S(64);
         };
         row(1, T(L"Markieren", L"Markup"), T(L"Klick auf das Vorschaubild nach einem Bildschirmfoto: Pfeile, Text, Verpixeln, Zuschneiden",
                                           L"Click the thumbnail after a screenshot: arrows, text, pixelate, crop"));
@@ -359,10 +360,12 @@ public:
                                                L"Copy the text from pictures and screenshots, recognised on the PC"));
         row(0, T(L"Kurzbefehle", L"Shortcuts"), T(L"Mehrere Schritte auf einmal, von Hand, beim Start oder jeden Tag zur gleichen Zeit",
                                                L"Several steps at once, by hand, at start or every day at the same time"));
+        row(4, T(L"Uhr", L"Clock"), T(L"Weltuhr, Wecker, Stoppuhr und Timer, der Timer auch in der Dynamic Island",
+                                    L"World clock, alarms, stopwatch and timer, the timer also in the Dynamic Island"));
         row(2, T(L"Farb-Tags in Dateien", L"Colour tags in Files"), T(L"Rechtsklick → Tags; alles mit einer Farbe in der Seitenleiste",
                                                                     L"Right-click > Tags; everything with one colour in the sidebar"));
-        DrawText(dc, T(L"Dazu: die App Uhr, Umrechnen in Spotlight und im Rechner, Schnelle Notiz, sicherer synchronisieren.",
-                       L"Plus: the Clock app, conversions in Spotlight and Calculator, Quick Note, safer syncing."),
+        DrawText(dc, T(L"Dazu: Notizen, Termine und Timer direkt aus Spotlight, Umrechnen, Schnelle Notiz, sicherer synchronisieren.",
+                       L"Plus: notes, events and timers right from Spotlight, conversions, Quick Note, safer syncing."),
                  Font(S(12.5f), Weight::Regular, true), D2D1::RectF(c.left + S(40), y + S(2), c.right - S(40), y + S(24)), p.sub, true);
     }
 
