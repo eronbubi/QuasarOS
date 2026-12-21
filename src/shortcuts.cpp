@@ -38,26 +38,27 @@ static std::vector<Shortcut> g_list;
 static bool g_loaded = false;
 static const uint32_t kColors[] = {0x0A84FF, 0xFF9F0A, 0x30D158, 0xBF5AF2, 0xFF375F, 0x5E5CE6};
 static const int kColorCount = 6;
+static const wchar_t* kKindIds[] = {L"app", L"url", L"open", L"dark", L"volume", L"standby", L"lock", L"notify", L"wait"};
 // i18n-table: {de, en} pairs below are translated with T()
-static const wchar_t* kKinds[][3] = {
-    {L"app", L"App öffnen", L"Open App"},
-    {L"url", L"Website öffnen", L"Open Website"},
-    {L"open", L"Datei oder Ordner öffnen", L"Open File or Folder"},
-    {L"dark", L"Erscheinungsbild", L"Appearance"},
-    {L"volume", L"Lautstärke", L"Volume"},
-    {L"standby", L"StandBy starten", L"Start StandBy"},
-    {L"lock", L"PC sperren", L"Lock PC"},
-    {L"notify", L"Mitteilung zeigen", L"Show Notification"},
-    {L"wait", L"Warten", L"Wait"},
+static const wchar_t* kKindNames[][2] = {
+    {L"App öffnen", L"Open App"},
+    {L"Website öffnen", L"Open Website"},
+    {L"Datei oder Ordner öffnen", L"Open File or Folder"},
+    {L"Erscheinungsbild", L"Appearance"},
+    {L"Lautstärke", L"Volume"},
+    {L"StandBy starten", L"Start StandBy"},
+    {L"PC sperren", L"Lock PC"},
+    {L"Mitteilung zeigen", L"Show Notification"},
+    {L"Warten", L"Wait"},
 };
 static const int kKindCount = 9;
 static int KindIndex(const std::wstring& k) {
-    for (int i = 0; i < kKindCount; ++i) if (k == kKinds[i][0]) return i;
+    for (int i = 0; i < kKindCount; ++i) if (k == kKindIds[i]) return i;
     return -1;
 }
 static std::wstring KindName(const std::wstring& k) {
     int i = KindIndex(k);
-    return i < 0 ? k : T(kKinds[i][1], kKinds[i][2]);
+    return i < 0 ? k : std::wstring(T(kKindNames[i][0], kKindNames[i][1]));
 }
 
 static std::wstring FilePath() { return store::Path(L"shortcuts.txt"); }
@@ -177,7 +178,9 @@ static void Exec(RunState& r, const Action& a) {
     }
     if (g.headless) { Log(L"shortcuts: %s would run %s \"%s\"", r.name.c_str(), k.c_str(), a.arg.c_str()); return; }
     if (k == L"app") {
-        if (const AppEntry* e = FindApp(a.arg)) apps::Launch(*e);
+        std::wstring own = qapps::IdForName(a.arg);   // QuasarOS's own apps, in any language
+        if (!own.empty()) qapps::Open(own);
+        else if (const AppEntry* e = FindApp(a.arg)) apps::Launch(*e);
         else Notify(r.name, TF(L"Keine App namens „%s“ gefunden.", L"No app named “%s” was found.", a.arg));
     } else if (k == L"url") {
         std::wstring u = UrlOf(a.arg);
@@ -537,10 +540,12 @@ public:
                                     : T(L"Text der Mitteilung", L"Notification text");
                     DrawField(dc, field, *fArgs[i], ph, 13);
                     if (a.kind == L"app" && !fArgs[i]->text.empty() && !fArgs[i]->focus) {
-                        const AppEntry* e = FindApp(fArgs[i]->text);
-                        std::wstring hint = e ? L"→ " + e->name : T(L"nicht gefunden", L"not found");
+                        std::wstring own = qapps::IdForName(fArgs[i]->text);
+                        const AppEntry* e = own.empty() ? FindApp(fArgs[i]->text) : nullptr;
+                        bool found = !own.empty() || e;
+                        std::wstring hint = !own.empty() ? L"→ " + qapps::NameOf(own) : e ? L"→ " + e->name : std::wstring(T(L"nicht gefunden", L"not found"));
                         float hw = MeasureText(hint, Font(S(11))).width;
-                        DrawText(dc, hint, Font(S(11)), D2D1::RectF(field.right - hw - S(10), field.top, field.right - S(8), field.bottom), e ? p.sub : Hex(0xFF3B30), true);
+                        DrawText(dc, hint, Font(S(11)), D2D1::RectF(field.right - hw - S(10), field.top, field.right - S(8), field.bottom), found ? p.sub : Hex(0xFF3B30), true);
                     }
                 }
             }
@@ -626,8 +631,8 @@ public:
             std::vector<MenuItem> m;
             for (int i = 0; i < kKindCount; ++i) {
                 MenuItem it;
-                it.text = T(kKinds[i][1], kKinds[i][2]);
-                std::wstring k = kKinds[i][0];
+                it.text = T(kKindNames[i][0], kKindNames[i][1]);
+                std::wstring k = kKindIds[i];
                 it.action = [this, k] { addAction(k); invalidate(); };
                 m.push_back(it);
             }

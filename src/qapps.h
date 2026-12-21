@@ -9,6 +9,8 @@ namespace q::qapps {
 std::vector<AppEntry> Entries();             // for apps::All()
 bool Has(const std::wstring& key);           // key = quasaros.<id>
 std::wstring KeyFor(const std::wstring& id); // notes -> quasaros.notes
+std::wstring IdForName(const std::wstring& name);   // "Kalender", "Calendar" or the name in the UI language -> calendar
+std::wstring NameOf(const std::wstring& id);         // the app's name in the UI language
 void Open(const std::wstring& id, const std::wstring& arg = L"");
 bool IsOpen(const std::wstring& key);
 void Close(const std::wstring& key);

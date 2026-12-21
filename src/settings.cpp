@@ -767,7 +767,7 @@ public:
         // Keyboard
         {
             SPage p{L"keyboard", T(L"Tastatur", L"Keyboard"), icKeyboard, 0x8E8E93, true};
-            SSection s{T(L"Kurzbefehle", L"Shortcuts")};
+            SSection s{T(L"Tastenkürzel", L"Keyboard Shortcuts")};
             auto sc = [&](const wchar_t* de, const wchar_t* en, const wchar_t* keys) {
                 std::wstring k = keys;
                 s.rows.push_back(info(T(de, en), [k] { return k; }));
@@ -879,7 +879,7 @@ public:
                 sp.rows.push_back(set);
             }
             p.sections.push_back(sp);
-            SSection k{T(L"Kurzbefehle", L"Shortcuts")};
+            SSection k{T(L"Tastenkürzel", L"Keyboard Shortcuts")};
             k.rows.push_back(info(T(L"Schreibwerkzeuge", L"Writing Tools"), [] { return std::wstring(T(L"Strg + Alt + W", L"Ctrl + Alt + W")); }));
             k.rows.push_back(toggle(T(L"Assistent: Strg zweimal drücken", L"Assistant: press Ctrl twice"), L"aiCtrlTwice", 1,
                                     T(L"Nicht in Vollbild-Apps und Spielen.", L"Not in fullscreen apps and games.")));
